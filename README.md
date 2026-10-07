@@ -1,0 +1,72 @@
+# dataset-hot
+
+This repo is for filtering the [hotosm/vhr-building-segmentation](https://huggingface.co/datasets/hotosm/vhr-building-segmentation)
+dataset with different methods, finding and cleaning up label errors to increase the quality of the training data.
+
+## Inference (`src/inference`)
+
+One of those methods compares the labels against predictions from a pinned ONNX export of the
+[dinov3-hot](https://github.com/lundaisociety/dinov3-hot) building segmentation model. The `inference`
+package runs that model without torch: image -> mask -> building polygons.
+
+## Pins
+
+| What | Pin |
+| --- | --- |
+| Model code | `lundaisociety/dinov3-hot` @ `dee030e` |
+| Checkpoint | `kshitijrajsharma/dinov3-hot-buildings` / `dinov3s_upernet_hot.ckpt` (ViT-S) |
+| ONNX files | sha256 in `src/inference/model.py`, checked on load |
+| Dataset | `hotosm/vhr-building-segmentation` @ `8d3e64e5` |
+| Preprocessing | mean/std + threshold 0.5 in `src/inference/model.py` (from `dinov3_hot/serve.py`) |
+
+## Model files
+
+`models/*.onnx*` are gitignored. To recreate them, from a dinov3-hot checkout at the pinned commit:
+
+```bash
+uv run dinov3-hot export -c conf/experiments/v5s.yaml \
+  --ckpt outputs/hf/dinov3s_upernet_hot.ckpt \
+  --out ~/HOTdataset/dataset-hot/models/dinov3s_upernet_hot.onnx
+```
+
+The export is deterministic only up to toolchain versions; if the sha256 differs, update `MODEL_SHA256`
+after checking the new export.
+
+ONNX I/O: input `image` `[8, 3, 256, 256]` float32 (static batch 8), output `logits`
+`[8, 3, 256, 256]` (mask, boundary, distance). Only the mask channel is used here.
+
+## Usage
+
+```bash
+uv sync
+uv run filter-hot --split train --out outputs/scores_train.csv
+```
+
+The CSV has one row per tile: `index, iou, gt_frac, pred_frac`.
+
+Single image (any size; >256px uses a Gaussian-blended sliding window):
+
+```bash
+uv run predict-hot path/to/image.png                       # -> path/to/image_mask.png (0/255)
+uv run predict-hot image.tif --out mask.png --prob prob.npy  # also save float probabilities
+```
+
+## Python: image -> mask -> polygons
+
+```python
+import numpy as np, rasterio
+from PIL import Image
+from inference.model import load_session, predict_image_maps
+from inference.postprocess import maps_to_polygons, instance_separate
+
+session = load_session()
+rgb = np.asarray(Image.open("tile.png").convert("RGB"))
+mask_prob, distance = predict_image_maps(session, rgb)        # [H, W] each
+mask = mask_prob > 0.5                                         # binary building mask
+labels = instance_separate(mask_prob, distance)                # per-building instance ids
+transform = rasterio.transform.from_bounds(west, south, east, north, rgb.shape[1], rgb.shape[0])
+polys = maps_to_polygons(mask_prob, distance, transform, "EPSG:4326")  # GeoDataFrame
+```
+
+`postprocess.py` is a copy of the dinov3-hot watershed + vectorize/regularize step with the
+`v5s.yaml` defaults; on 32 test tiles it produces the same polygons as the PyTorch pipeline.

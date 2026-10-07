@@ -1,0 +1,31 @@
+[project]
+name = "dataset-hot"
+version = "0.1.0"
+description = "Filter the HOT VHR building dataset to clean up label errors and improve training data quality"
+requires-python = ">=3.13"
+dependencies = [
+    "datasets>=4.0",
+    "geopandas>=1.2.0",
+    "numpy>=2.0",
+    "onnxruntime>=1.18",
+    "pillow>=11.0",
+    "rasterio>=1.5.2",
+    "scikit-image>=0.26.0",
+    "scipy>=1.18.1",
+    "shapely>=2.2.0",
+]
+
+[project.scripts]
+filter-hot = "inference.filter:main"
+predict-hot = "inference.predict:main"
+
+[build-system]
+requires = ["uv_build>=0.11.0,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "inference"
+
+[dependency-groups]
+dev = []
+
