@@ -7,6 +7,7 @@ export type LayerSpec =
   | { readonly kind: "oam" }
   | { readonly kind: "imagery"; readonly dataset?: string }
   | { readonly kind: "gt"; readonly dataset?: string }
+  | { readonly kind: "coverage"; readonly dataset?: string }
   | { readonly kind: "pred"; readonly set: string; readonly channel: ChannelName }
   | { readonly kind: "diff"; readonly a: LayerSpec; readonly b: LayerSpec };
 
@@ -22,6 +23,7 @@ export function layerKey(s: LayerSpec): string {
       return `pred:${s.set}:${s.channel}`;
     case "imagery":
     case "gt":
+    case "coverage":
       return s.dataset ? `${s.kind}@${s.dataset}` : s.kind;
     case "diff":
       return `diff:${layerKey(s.a)}|${layerKey(s.b)}`;
@@ -41,12 +43,13 @@ export const LAYER_GROUPS: readonly { readonly id: LayerGroup; readonly title: s
 
 export function layerGroup(s: LayerSpec): LayerGroup {
   if (s.kind === "pred" || s.kind === "diff") return "model";
-  return s.kind === "gt" ? "dataset" : "map";
+  return s.kind === "gt" || s.kind === "coverage" ? "dataset" : "map";
 }
 
 export const defaultLayers = (): PaneLayer[] => [
   { spec: { kind: "osm" }, visible: true, opacity: 1 },
   { spec: { kind: "oam" }, visible: true, opacity: 1 },
   { spec: { kind: "imagery" }, visible: false, opacity: 1 },
+  { spec: { kind: "coverage" }, visible: true, opacity: 1 },
   { spec: { kind: "gt" }, visible: true, opacity: 0.6 },
 ];

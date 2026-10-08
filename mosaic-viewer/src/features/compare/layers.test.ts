@@ -47,7 +47,7 @@ describe("commonChannels", () => {
 describe("compareLayers", () => {
   it("draws each side's model channel over the same base", () => {
     const l = compareLayers(config(), { a: "asym", b: "hotv5" }, "mask", "v0");
-    expect(l.a.map((x) => layerKey(x.spec))).toEqual(["osm", "oam", "imagery@v0", "pred:asym:mask"]);
+    expect(l.a.map((x) => layerKey(x.spec))).toEqual(["osm", "oam", "imagery@v0", "coverage@v0", "pred:asym:mask"]);
     expect(l.b.at(-1)?.spec).toEqual({ kind: "pred", set: "hotv5", channel: "mask" });
     expect(l.a.find((x) => x.spec.kind === "oam")?.visible).toBe(true);
     expect(l.a.find((x) => x.spec.kind === "imagery")?.visible).toBe(false);
@@ -59,12 +59,23 @@ describe("compareLayers", () => {
     expect(l.b.at(-1)?.spec).toEqual({ kind: "gt", dataset: "v1" });
   });
 
+  it("greys out what each side's own dataset lacks", () => {
+    const veil = (stack: { spec: Parameters<typeof layerKey>[0] }[]): string[] =>
+      stack.filter((x) => x.spec.kind === "coverage").map((x) => layerKey(x.spec));
+    const datasets = compareLayers(config({ subject: "datasets" }), { a: "v0", b: "v1" }, "mask", "v0");
+    expect(veil(datasets.a)).toEqual(["coverage@v0"]);
+    expect(veil(datasets.b)).toEqual(["coverage@v1"]);
+    // comparing models there is one dataset, so both sides share its veil
+    const models = compareLayers(config(), { a: "asym", b: "hotv5" }, "mask", "v0");
+    expect(veil(models.a)).toEqual(veil(models.b));
+  });
+
   it("puts ground truth under the models only when asked", () => {
     expect(compareLayers(config(), { a: "asym", b: "hotv5" }, "mask", "v0").a.map((x) => x.spec.kind)).not.toContain(
       "gt",
     );
     const l = compareLayers(config({ groundTruth: true }), { a: "asym", b: "hotv5" }, "mask", "v0");
-    expect(l.a.map((x) => x.spec.kind)).toEqual(["osm", "oam", "imagery", "gt", "pred"]);
+    expect(l.a.map((x) => x.spec.kind)).toEqual(["osm", "oam", "imagery", "coverage", "gt", "pred"]);
   });
 
   it("makes one difference layer from both sides", () => {

@@ -1,3 +1,4 @@
+import { OUTSIDE_TILE } from "@/core/outside";
 import { type BuildingRef, type LabelTile, type RgbaTile } from "@/core/raster";
 import { fillPolygon, type Ring } from "@/core/rasterize";
 import { TILE_PX, type TileKey, tileKeyId, toTile } from "@/core/tile";
@@ -103,6 +104,7 @@ export class HfDataset implements DatasetProvider {
   readonly label: string;
   readonly imagery: TileSource<RgbaTile>;
   readonly groundTruth: TileSource<LabelTile>;
+  readonly coverage: TileSource<RgbaTile>;
   private readonly index: Promise<DatasetIndex>;
 
   constructor(private readonly spec: HfDatasetSpec) {
@@ -110,6 +112,11 @@ export class HfDataset implements DatasetProvider {
     this.label = spec.label;
     this.index = this.load();
     this.imagery = { id: `${spec.id}/imagery`, label: "Dataset imagery", getTile: (k) => this.imageTile(k) };
+    this.coverage = {
+      id: `${spec.id}/coverage`,
+      label: "Outside the dataset",
+      getTile: async (k) => ((await this.index).tiles.has(tileKeyId(k)) ? null : OUTSIDE_TILE),
+    };
     this.groundTruth = { id: `${spec.id}/gt`, label: "Ground truth", getTile: (k) => this.labelTile(k) };
   }
 

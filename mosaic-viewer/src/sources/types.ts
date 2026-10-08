@@ -28,6 +28,8 @@ export interface DatasetProvider {
   tileXY(projectId: number): Promise<readonly (readonly [number, number])[]>;
   imagery: TileSource;
   groundTruth: TileSource;
+  // the grey veil: a tile for every place the dataset has no tile of the project, null where it does
+  coverage: TileSource;
 }
 
 export interface PredictionInfo {

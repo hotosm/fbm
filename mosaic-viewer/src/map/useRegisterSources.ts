@@ -25,6 +25,7 @@ export function registerDataset(dataset: DatasetProvider): {
   }
   registerSource(layerKey({ kind: "imagery", dataset: dataset.id }), s.imagery);
   registerSource(layerKey({ kind: "gt", dataset: dataset.id }), s.gt);
+  registerSource(layerKey({ kind: "coverage", dataset: dataset.id }), dataset.coverage);
   return s;
 }
 
@@ -38,6 +39,7 @@ export function useRegisterSources(
     const { imagery, gt } = registerDataset(dataset);
     registerSource("imagery", imagery);
     registerSource("gt", gt);
+    registerSource("coverage", dataset.coverage);
     cachedGt.set(dataset, gt);
   }, [dataset]);
 

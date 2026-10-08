@@ -38,23 +38,33 @@ export interface CompareLayers {
 // every layer stack of the comparison from one configuration. `datasetId` is the dataset behind the base imagery and, when comparing
 // models, behind the ground truth that can be shown under them
 export function compareLayers(c: CompareConfig, sides: Sides, channel: ChannelName, datasetId: string): CompareLayers {
+  // comparing datasets, each side greys out what its own dataset lacks; comparing models they share one dataset
+  const datasetOf = (side: "a" | "b"): string => (c.subject === "datasets" ? sides[side] : datasetId);
   const base = [
     layer({ kind: "osm" }, true, 1),
     layer({ kind: "oam" }, c.base === "oam", 1),
     layer({ kind: "imagery", dataset: datasetId }, c.base === "imagery", 1),
   ];
+  const veil = (side: "a" | "b", visible = true): PaneLayer =>
+    layer({ kind: "coverage", dataset: datasetOf(side) }, visible, 1);
   const under = c.subject === "models" && c.groundTruth ? [layer({ kind: "gt", dataset: datasetId }, true, 0.5)] : [];
   const a = contentSpec(c, sides.a, channel);
   const b = contentSpec(c, sides.b, channel);
-  const stack = (...content: PaneLayer[]): PaneLayer[] => [...base, ...under, ...content];
+  const stack = (veils: PaneLayer[], ...content: PaneLayer[]): PaneLayer[] => [...base, ...veils, ...under, ...content];
   return {
-    a: stack(layer(a, true, c.opacity)),
-    b: stack(layer(b, true, c.opacity)),
-    diff: stack(layer({ kind: "diff", a, b }, true, c.opacity)),
+    a: stack([veil("a")], layer(a, true, c.opacity)),
+    b: stack([veil("b")], layer(b, true, c.opacity)),
+    diff: stack([veil("a")], layer({ kind: "diff", a, b }, true, c.opacity)),
     // both stacks on one map, one hidden; with the same thing on both sides there is only one layer to show
     blink: (showsB) =>
       layerKey(a) === layerKey(b)
-        ? stack(layer(a, true, c.opacity))
-        : stack(layer(a, !showsB, c.opacity), layer(b, showsB, c.opacity)),
+        ? stack([veil("a")], layer(a, true, c.opacity))
+        : stack(
+            layerKey(veil("a").spec) === layerKey(veil("b").spec)
+              ? [veil("a")]
+              : [veil("a", !showsB), veil("b", showsB)],
+            layer(a, !showsB, c.opacity),
+            layer(b, showsB, c.opacity),
+          ),
   };
 }
