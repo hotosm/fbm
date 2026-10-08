@@ -28,14 +28,6 @@ export function TopBar({ onPickProject }: { onPickProject: (id: number) => void 
     <header className="z-30 flex h-12 shrink-0 items-center gap-1 border-b border-line bg-surface-solid px-3">
       <span className="mr-3 text-sm font-semibold tracking-wide">HOT mosaic</span>
       <Dropdown
-        icon={Database}
-        title="Dataset"
-        options={datasets}
-        value={datasetId}
-        onChange={(id) => void selectDataset(id)}
-        width="w-64"
-      />
-      <Dropdown
         icon={MapPin}
         title="Project"
         options={projectOptions}
@@ -46,6 +38,14 @@ export function TopBar({ onPickProject }: { onPickProject: (id: number) => void 
         disabled={projects.length === 0}
         noneLabel={projects.length === 0 ? "Loading…" : "Choose a project"}
         width="w-96"
+      />
+      <Dropdown
+        icon={Database}
+        title="Dataset"
+        options={datasets}
+        value={datasetId}
+        onChange={(id) => void selectDataset(id)}
+        width="w-64"
       />
       <Dropdown
         icon={Box}
