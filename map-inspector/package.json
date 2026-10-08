@@ -1,5 +1,5 @@
 {
-  "name": "mosaic-viewer",
+  "name": "map-inspector",
   "version": "0.1.0",
   "description": "slippy-map viewer for comparing HOT building dataset tiles, ground truth and model predictions",
   "scripts": {

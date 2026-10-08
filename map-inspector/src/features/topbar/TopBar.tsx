@@ -29,7 +29,7 @@ export function TopBar({ onPickProject }: { onPickProject: (id: number) => void 
 
   return (
     <header className="z-30 flex h-12 shrink-0 items-center gap-1 border-b border-line bg-surface-solid px-3">
-      <span className="mr-3 text-sm font-semibold tracking-wide">HOT mosaic</span>
+      <span className="mr-3 text-sm font-semibold tracking-wide">HOT Map Inspector</span>
       <Segmented<View>
         label="View"
         value={view}
