@@ -81,7 +81,7 @@ export function LayerPanel(): React.JSX.Element {
   const layers = useSession((s) => s.layers);
   const updateLayer = useSession((s) => s.updateLayer);
   return (
-    <Panel className="w-11 overflow-hidden p-1 transition-[width] duration-200 focus-within:w-60 hover:w-60">
+    <Panel className="w-11 overflow-hidden rounded-r-none border-r-0 p-1 transition-[width] duration-200 focus-within:w-60 hover:w-60">
       {LAYER_GROUPS.map(({ id, title }) => {
         const group = layers.filter((l) => layerGroup(l.spec) === id);
         if (group.length === 0) return null;

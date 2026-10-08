@@ -102,7 +102,7 @@ export function App(): React.JSX.Element {
           onCamera={s.setCamera}
           onClick={(lat, lon) => void onClick(lat, lon)}
         />
-        <div className="absolute right-3 top-3 z-10">
+        <div className="absolute right-0 top-3 z-10">
           <LayerPanel />
         </div>
         {picked && (
