@@ -88,11 +88,11 @@ export function LayerPanel(): React.JSX.Element {
   const open = hovered || keyboard;
 
   return (
-    // the same chrome as the top bar: solid, flat, a hairline border, no corners; it sits against the map's right edge, halfway down
+    // the same chrome as the top bar: solid, flat, a hairline border, left corners rounded; it sits against the map's right edge, halfway down
     <div
       role="group"
       aria-label="Layers"
-      className={`${open ? OPEN : COLLAPSED} border-y border-l border-line bg-surface-solid px-3 py-3 transition-[width] duration-200`}
+      className={`${open ? OPEN : COLLAPSED} rounded-l-2xl border-y border-l border-line bg-surface-solid px-3 py-3 transition-[width] duration-200`}
       onPointerEnter={() => {
         setHovered(true);
       }}
