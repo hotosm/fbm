@@ -62,7 +62,7 @@ function RailRow({
         aria-hidden={!open}
         className={`w-36 shrink-0 transition-opacity duration-150 ${open ? "opacity-100" : "pointer-events-none opacity-0"}`}
       >
-        <div className={`mb-2 truncate text-xs leading-4 ${l.visible ? "" : "text-muted"}`}>{label(l)}</div>
+        <div className={`mb-[6.8px] truncate text-xs leading-4 ${l.visible ? "" : "text-muted"}`}>{label(l)}</div>
         <Slider
           label={`${label(l)} opacity`}
           value={l.opacity}
