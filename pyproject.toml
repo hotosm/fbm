@@ -18,13 +18,14 @@ dependencies = [
 [project.scripts]
 filter-hot = "inference.filter:main"
 predict-hot = "inference.predict:main"
+run-pipeline = "pipeline.run:main"
 
 [build-system]
 requires = ["uv_build>=0.11.0,<0.12.0"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-module-name = "inference"
+module-name = ["inference", "pipeline"]
 
 [dependency-groups]
 dev = []

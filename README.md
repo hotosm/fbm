@@ -70,3 +70,33 @@ polys = maps_to_polygons(mask_prob, distance, transform, "EPSG:4326")  # GeoData
 
 `postprocess.py` is a copy of the dinov3-hot watershed + vectorize/regularize step with the
 `v5s.yaml` defaults; on 32 test tiles it produces the same polygons as the PyTorch pipeline.
+
+## Pipeline (`src/pipeline`)
+
+Runs a list of steps over every tile in a split. Each step lives in its own file in `src/pipeline/steps/`
+and has the signature
+
+```python
+def my_step(image: np.ndarray, geojson: dict, meta: TileMeta) -> StepResult:  # StepResult(geojson, confidence, drop)
+```
+
+`image` is HWC uint8 RGB, `geojson` is the tile's label FeatureCollection (CRS84) as returned by the previous
+step, and `meta` has the tile id and bbox (`meta.transform` maps pixels to lon/lat). Steps run in the order of
+`STEPS` in `src/pipeline/run.py`; a tile is dropped at the first step that returns `drop=True`.
+
+```bash
+uv run run-pipeline --split train            # -> outputs/pipeline_train/{results.csv,labels.jsonl}
+uv run run-pipeline --sample 500 --seed 0    # 500 random tiles instead of the whole split
+```
+
+`results.csv` has one row per tile with `dropped`, `dropped_by`, each step's confidence and its `info` dict as JSON; `labels.jsonl`
+has the final GeoJSON for each kept tile.
+
+Tiles are processed in chunks of `--batch` (default 64). A step can set a `prefetch(images, metas)` attribute,
+which is called once per chunk before the step runs on its tiles, to batch expensive work like model inference.
+
+### Steps
+
+- `align_shift`: shifts all label polygons of a tile by the whole-pixel translation (within ±6 m) that maximises
+  tile IoU against the model's predicted buildings, if it gains at least 0.02 IoU. Confidence is the IoU after
+  the shift. Ported from `best_shift` in dinov3-hot `notebooks/Categories.ipynb`. ~0.4 s/tile on CPU.
