@@ -1,4 +1,5 @@
 import { Image as ImageIcon, Link2, Map as MapIcon, Satellite, Shapes, Square, SquareDashed } from "lucide-react";
+import { useState } from "react";
 
 import { LAYER_GROUPS, layerGroup, layerKey, type PaneLayer } from "@/state/layers";
 import { useSession } from "@/state/session";
@@ -43,7 +44,7 @@ type Change = (key: string, patch: Partial<Pick<PaneLayer, "visible" | "opacity"
 function RailRow({ layer: l, onChange }: { layer: PaneLayer; onChange: Change }): React.JSX.Element {
   const key = layerKey(l.spec);
   return (
-    <li className="flex h-9 items-center justify-end gap-2">
+    <li className="flex h-9 items-center justify-end gap-2 pl-3">
       <div className="w-36 shrink-0">
         <div className={`flex items-baseline justify-between text-xs leading-4 ${l.visible ? "" : "text-muted"}`}>
           <span className="truncate">{label(l)}</span>
@@ -77,11 +78,42 @@ function RailRow({ layer: l, onChange }: { layer: PaneLayer; onChange: Change })
   );
 }
 
+// widths of the collapsed rail (one 36 px button plus the panel's 1 px left border) and of the open one (12 + 144 + 8 + 36 + 1)
+const COLLAPSED = "w-[37px]";
+const OPEN = "w-[201px]";
+
 export function LayerPanel(): React.JSX.Element {
   const layers = useSession((s) => s.layers);
   const updateLayer = useSession((s) => s.updateLayer);
+  const [hovered, setHovered] = useState(false);
+  const [keyboard, setKeyboard] = useState(false);
+  // toggling a layer is the end of the interaction, so the rail gets out of the way until the pointer leaves and comes back
+  const [dismissed, setDismissed] = useState(false);
+  const open = (hovered && !dismissed) || keyboard;
+
+  const change: Change = (key, patch) => {
+    updateLayer(key, patch);
+    if (patch.visible !== undefined) setDismissed(true);
+  };
+
   return (
-    <Panel className="w-11 overflow-hidden rounded-r-none border-r-0 p-1 transition-[width] duration-200 focus-within:w-60 hover:w-60">
+    <Panel
+      className={`${open ? OPEN : COLLAPSED} overflow-hidden rounded-r-none border-r-0 py-2 transition-[width] duration-200`}
+      onPointerEnter={() => {
+        setHovered(true);
+      }}
+      onPointerLeave={() => {
+        setHovered(false);
+        setDismissed(false);
+      }}
+      // only keyboard focus keeps it open; a mouse click leaves a focused button behind that must not
+      onFocus={(e) => {
+        if (e.target.matches(":focus-visible")) setKeyboard(true);
+      }}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) setKeyboard(false);
+      }}
+    >
       {LAYER_GROUPS.map(({ id, title }) => {
         const group = layers.filter((l) => layerGroup(l.spec) === id);
         if (group.length === 0) return null;
@@ -89,11 +121,11 @@ export function LayerPanel(): React.JSX.Element {
           <section
             key={id}
             aria-label={title}
-            className="border-t border-line first:border-t-0 [&:not(:first-child)]:mt-1 [&:not(:first-child)]:pt-1"
+            className="border-t border-line first:border-t-0 [&:not(:first-child)]:mt-2 [&:not(:first-child)]:pt-2"
           >
-            <ul className="space-y-0.5">
+            <ul className="space-y-2">
               {[...group].reverse().map((l) => (
-                <RailRow key={layerKey(l.spec)} layer={l} onChange={updateLayer} />
+                <RailRow key={layerKey(l.spec)} layer={l} onChange={change} />
               ))}
             </ul>
           </section>

@@ -1,9 +1,9 @@
 import { type LucideIcon } from "lucide-react";
-import { type ButtonHTMLAttributes, type ReactNode } from "react";
+import { type ButtonHTMLAttributes, type HTMLAttributes } from "react";
 
-export function Panel({ className = "", children }: { className?: string; children: ReactNode }): React.JSX.Element {
+export function Panel({ className = "", children, ...rest }: HTMLAttributes<HTMLDivElement>): React.JSX.Element {
   return (
-    <div className={`rounded-2xl border border-line bg-surface shadow-xl backdrop-blur-xl ${className}`}>
+    <div className={`rounded-2xl border border-line bg-surface shadow-xl backdrop-blur-xl ${className}`} {...rest}>
       {children}
     </div>
   );
