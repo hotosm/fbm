@@ -87,10 +87,20 @@ step, and `meta` has the tile id and bbox (`meta.transform` maps pixels to lon/l
 ```bash
 uv run run-pipeline --split train            # -> outputs/pipeline_train/{results.csv,labels.jsonl}
 uv run run-pipeline --sample 500 --seed 0    # 500 random tiles instead of the whole split
+uv run run-pipeline --full-dataset           # every split + HF export -> outputs/full_dataset/
 ```
 
 `results.csv` has one row per tile with `dropped`, `dropped_by`, each step's confidence and its `info` dict as JSON; `labels.jsonl`
 has the final GeoJSON for each kept tile.
+
+`--full-dataset` runs train, validation and test into `outputs/full_dataset/<split>/` and then writes
+`outputs/full_dataset/hf/`: a copy of the pinned dataset with the same schema and parquet shard naming, containing
+only the kept tiles, with `label_geojson`, `num_buildings` and `mask` rewritten for tiles whose labels changed (mask =
+labels rasterised as 0/255 TIFF, like the source), plus the source dataset card with updated split sizes. Upload it with
+
+```bash
+hf upload <user>/<repo> outputs/full_dataset/hf --repo-type dataset
+```
 
 Tiles are processed in chunks of `--batch` (default 64). A step can set a `prefetch(images, metas)` attribute,
 which is called once per chunk before the step runs on its tiles, to batch expensive work like model inference.

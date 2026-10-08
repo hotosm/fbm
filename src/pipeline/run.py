@@ -8,10 +8,14 @@ attribute is called with the chunk's images, so steps can batch expensive work s
 
 `--sample N` runs on N random tiles (seeded by `--seed`) instead of the whole split.
 
+`--full-dataset` runs on every split and then exports the result as a copy of the HF dataset with the cleaned
+labels (see `pipeline.export`), ready to upload with `hf upload <repo> <out>/hf --repo-type dataset`.
+
 Outputs in `--out`:
   results.csv   one row per tile: index, tile_id, dropped, dropped_by, <step>_confidence..., <step>_info...
                 (`index` is the row number in the split; `<step>_info` is the step's `info` dict as JSON)
   labels.jsonl  final GeoJSON for every kept tile: {"index", "tile_id", "geojson"}
+With `--full-dataset` (default out: outputs/full_dataset) these go in `<out>/<split>/`, plus the export in `<out>/hf/`.
 """
 
 import argparse
@@ -23,7 +27,10 @@ from pathlib import Path
 
 from pipeline.base import Step
 from pipeline.dataset import iter_tiles, split_size
+from pipeline.export import export_split, write_card
 from pipeline.steps.align_shift import align_shift
+
+SPLITS = ("train", "validation", "test")
 
 STEPS: list[Step] = [
     align_shift,
@@ -77,6 +84,16 @@ def run(
     print(f"\n{n_kept}/{n_total} kept; wrote {out_dir}")
 
 
+def run_full_dataset(out_dir: Path, batch: int = 64) -> None:
+    """Run every split, then export the kept tiles with their final labels to `out_dir/hf`."""
+    for split in SPLITS:
+        print(f"== {split}")
+        run(split, out_dir / split, batch=batch)
+    sizes = {split: export_split(split, out_dir / split / "labels.jsonl", out_dir / "hf") for split in SPLITS}
+    write_card(out_dir / "hf", sizes)
+    print(f"exported {sizes} to {out_dir / 'hf'}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--split", default="train")
@@ -85,7 +102,13 @@ def main() -> None:
     parser.add_argument("--sample", type=int, default=None, help="Run on this many random tiles")
     parser.add_argument("--seed", type=int, default=0, help="Seed for --sample")
     parser.add_argument("--batch", type=int, default=64, help="Tiles per chunk (for prefetch)")
+    parser.add_argument("--full-dataset", action="store_true", help="Run every split and export an HF dataset")
     args = parser.parse_args()
+    if args.full_dataset:
+        if args.limit is not None or args.sample is not None:
+            parser.error("--full-dataset runs every tile; it can't be combined with --limit or --sample")
+        run_full_dataset(args.out or Path("outputs/full_dataset"), batch=args.batch)
+        return
     indices = None
     if args.sample is not None:
         indices = sorted(random.Random(args.seed).sample(range(split_size(args.split)), args.sample))
