@@ -9,8 +9,8 @@ import { Dropdown } from "@/ui/Dropdown";
 import { Segmented } from "@/ui/primitives";
 
 export function TopBar({ onPickProject }: { onPickProject: (id: number) => void }): React.JSX.Element {
-  const { view, datasetId, projects, projectId, predictionList, modelId, folderName, error } = useSession();
-  const { setView, selectDataset, selectModel, openFolder } = useSession.getState();
+  const { view, datasetId, projects, projectId, starred, predictionList, modelId, folderName, error } = useSession();
+  const { setView, selectDataset, selectModel, openFolder, toggleStar } = useSession.getState();
   const datasets = useMemo(() => DATASETS.map((d) => ({ id: d.id, label: d.label })), []);
   const projectOptions = useMemo(
     () =>
@@ -18,8 +18,9 @@ export function TopBar({ onPickProject }: { onPickProject: (id: number) => void 
         id: String(p.id),
         label: p.name || `Project ${p.id}`,
         hint: `${p.country} · ${p.tiles} tiles · #${p.id}`,
+        starred: starred.includes(p.id),
       })),
-    [projects],
+    [projects, starred],
   );
   const modelOptions = useMemo(
     () => predictionList.map((p) => ({ id: p.id, label: p.label, hint: p.channels.join(", ") })),
@@ -46,6 +47,9 @@ export function TopBar({ onPickProject }: { onPickProject: (id: number) => void 
         value={projectId === null ? null : String(projectId)}
         onChange={(id) => {
           onPickProject(Number(id));
+        }}
+        onToggleStar={(id) => {
+          toggleStar(Number(id));
         }}
         disabled={projects.length === 0}
         noneLabel={projects.length === 0 ? "Loading…" : "Choose a project"}

@@ -12,6 +12,8 @@ export interface Prefs {
   readonly datasetId?: string;
   readonly projectId?: number;
   readonly modelId?: string | null;
+  // projects the user starred, which the project list shows first
+  readonly starred: readonly number[];
   readonly layers: Readonly<Record<string, LayerPref>>;
 }
 
@@ -29,7 +31,7 @@ const isLayerPref = (v: unknown): v is LayerPref =>
 export function loadPrefs(): Prefs {
   try {
     const raw: unknown = JSON.parse(localStorage.getItem(KEY) ?? "null");
-    if (typeof raw !== "object" || raw === null) return { layers: {} };
+    if (typeof raw !== "object" || raw === null) return { layers: {}, starred: [] };
     const r = raw as Record<string, unknown>;
     const layers =
       typeof r.layers === "object" && r.layers !== null
@@ -40,9 +42,10 @@ export function loadPrefs(): Prefs {
       ...(typeof r.projectId === "number" && { projectId: r.projectId }),
       ...((typeof r.modelId === "string" || r.modelId === null) && { modelId: r.modelId }),
       layers: Object.fromEntries(layers),
+      starred: Array.isArray(r.starred) ? r.starred.filter((id): id is number => typeof id === "number") : [],
     };
   } catch {
-    return { layers: {} }; // unreadable or storage blocked: start from the defaults
+    return { layers: {}, starred: [] }; // unreadable or storage blocked: start from the defaults
   }
 }
 

@@ -1,10 +1,11 @@
-import { Check, ChevronDown, type LucideIcon, Search } from "lucide-react";
+import { Check, ChevronDown, type LucideIcon, Search, Star } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 export interface DropdownOption {
   readonly id: string;
   readonly label: string;
   readonly hint?: string;
+  readonly starred?: boolean;
 }
 
 interface DropdownProps {
@@ -16,6 +17,8 @@ interface DropdownProps {
   // when set, an entry that clears the choice is listed first
   readonly noneLabel?: string;
   readonly onClear?: () => void;
+  // when set, every entry gets a star button, and starred entries are listed first under their own heading
+  readonly onToggleStar?: (id: string) => void;
   readonly width?: string;
   readonly disabled?: boolean;
 }
@@ -31,6 +34,7 @@ export function Dropdown({
   onChange,
   noneLabel,
   onClear,
+  onToggleStar,
   width = "w-72",
   disabled = false,
 }: DropdownProps): React.JSX.Element {
@@ -59,12 +63,35 @@ export function Dropdown({
     const q = query.trim().toLowerCase();
     return q ? options.filter((o) => `${o.label} ${o.hint ?? ""}`.toLowerCase().includes(q)) : options;
   }, [options, query]);
+  const starred = useMemo(() => (onToggleStar ? shown.filter((o) => o.starred) : []), [shown, onToggleStar]);
+  const others = useMemo(() => (onToggleStar ? shown.filter((o) => !o.starred) : shown), [shown, onToggleStar]);
 
   const pick = (fn: () => void): void => {
     fn();
     setOpen(false);
     setQuery("");
   };
+
+  const row = (o: DropdownOption): React.JSX.Element => (
+    <Option
+      key={o.id}
+      label={o.label}
+      hint={o.hint}
+      selected={o.id === value}
+      starred={onToggleStar ? (o.starred ?? false) : undefined}
+      onToggleStar={
+        onToggleStar &&
+        (() => {
+          onToggleStar(o.id);
+        })
+      }
+      onSelect={() => {
+        pick(() => {
+          onChange(o.id);
+        });
+      }}
+    />
+  );
 
   return (
     <div ref={root} className="relative">
@@ -114,19 +141,10 @@ export function Dropdown({
                 }}
               />
             )}
-            {shown.map((o) => (
-              <Option
-                key={o.id}
-                label={o.label}
-                hint={o.hint}
-                selected={o.id === value}
-                onSelect={() => {
-                  pick(() => {
-                    onChange(o.id);
-                  });
-                }}
-              />
-            ))}
+            {starred.length > 0 && <Heading>Starred</Heading>}
+            {starred.map((o) => row(o))}
+            {starred.length > 0 && others.length > 0 && <Heading>All</Heading>}
+            {others.map((o) => row(o))}
             {shown.length === 0 && <li className="px-2 py-2 text-muted">Nothing matches</li>}
           </ul>
         </div>
@@ -135,23 +153,35 @@ export function Dropdown({
   );
 }
 
+function Heading({ children }: { children: string }): React.JSX.Element {
+  return (
+    <li role="presentation" className="px-2 pb-0.5 pt-1.5 text-[10px] font-medium uppercase tracking-wider text-muted">
+      {children}
+    </li>
+  );
+}
+
 function Option({
   label,
   hint,
   selected,
+  starred,
+  onToggleStar,
   onSelect,
 }: {
   label: string;
   hint?: string | undefined;
   selected: boolean;
+  starred?: boolean | undefined;
+  onToggleStar?: (() => void) | undefined;
   onSelect: () => void;
 }): React.JSX.Element {
   return (
-    <li role="option" aria-selected={selected}>
+    <li role="option" aria-selected={selected} className="group relative">
       <button
         type="button"
         onClick={onSelect}
-        className="flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-white/10"
+        className={`flex w-full items-start gap-2 rounded-lg py-1.5 pl-2 text-left hover:bg-white/10 ${onToggleStar ? "pr-9" : "pr-2"}`}
       >
         <Check size={14} className={`mt-0.5 shrink-0 ${selected ? "text-accent" : "invisible"}`} />
         <span className="min-w-0">
@@ -159,6 +189,17 @@ function Option({
           {hint && <span className="block truncate text-xs text-muted">{hint}</span>}
         </span>
       </button>
+      {onToggleStar && (
+        <button
+          type="button"
+          aria-pressed={starred}
+          aria-label={`${starred ? "Unstar" : "Star"} ${label}`}
+          onClick={onToggleStar}
+          className={`absolute right-1.5 top-1/2 grid size-7 -translate-y-1/2 place-items-center rounded-md transition hover:bg-white/10 focus-visible:opacity-100 ${starred ? "text-amber-300" : "text-muted opacity-0 group-hover:opacity-100"}`}
+        >
+          <Star size={14} className={starred ? "fill-current" : ""} />
+        </button>
+      )}
     </li>
   );
 }

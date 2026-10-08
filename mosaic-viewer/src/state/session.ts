@@ -28,11 +28,13 @@ interface Session {
   folderName: string | null;
   error: string | null;
   projectId: number | null;
+  starred: readonly number[];
   layers: readonly PaneLayer[];
   camera: Camera;
   init: () => Promise<void>;
   selectDataset: (id: string) => Promise<void>;
   selectProject: (id: number, camera?: Camera) => void;
+  toggleStar: (projectId: number) => void;
   setView: (view: View) => void;
   selectModel: (id: string) => void;
   openFolder: () => Promise<void>;
@@ -68,6 +70,7 @@ export const useSession = create<Session>((set, get) => ({
   folderName: null,
   error: null,
   projectId: saved.projectId ?? null,
+  starred: saved.starred,
   layers: applyLayerPrefs(defaultLayers(), saved),
   camera: { lat: 20, lon: 0, zoom: 2 },
 
@@ -96,6 +99,10 @@ export const useSession = create<Session>((set, get) => ({
 
   selectProject: (projectId, camera) => {
     set((s) => ({ projectId, camera: camera ?? s.camera }));
+  },
+
+  toggleStar: (id) => {
+    set((s) => ({ starred: s.starred.includes(id) ? s.starred.filter((x) => x !== id) : [...s.starred, id] }));
   },
 
   setView: (view) => {
@@ -135,6 +142,7 @@ useSession.subscribe((s) => {
     datasetId: s.datasetId,
     ...(s.projectId !== null && { projectId: s.projectId }),
     modelId: s.modelId,
+    starred: s.starred,
     layers: mergeLayerPrefs(loadPrefs().layers, s.layers),
   });
 });
