@@ -15,6 +15,8 @@ export default defineConfig(({ mode }) => {
     plugins: [react(), tailwindcss(), dataMount(dataDir)],
     resolve: { alias: { "@": new URL("./src", import.meta.url).pathname } },
     worker: { format: "es" },
+    // `vite preview` refuses requests for hostnames it does not know; VIEWER_HOSTS=a.example.org,b.example.org names the public ones
+    preview: { allowedHosts: (process.env.VIEWER_HOSTS ?? "").split(",").filter(Boolean) },
     // *.net.test.ts hit the network (HF); `pnpm test:net` runs them
     test: { exclude: process.env.NET_TESTS ? [] : ["**/node_modules/**", "**/*.net.test.ts"] },
   };
