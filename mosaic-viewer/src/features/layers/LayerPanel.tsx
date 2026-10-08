@@ -45,14 +45,26 @@ type Change = (key: string, patch: Partial<Pick<PaneLayer, "visible" | "opacity"
 
 // the rail is anchored to the right edge, so widening it only reveals more to the left: every icon keeps its place, and its name and
 // opacity slider show up beside it. Rows keep their height, so nothing moves vertically
-function RailRow({ layer: l, onChange }: { layer: PaneLayer; onChange: Change }): React.JSX.Element {
+function RailRow({
+  layer: l,
+  onChange,
+  open,
+}: {
+  layer: PaneLayer;
+  onChange: Change;
+  open: boolean;
+}): React.JSX.Element {
   const key = layerKey(l.spec);
   return (
-    <li className="flex h-9 items-center justify-end gap-2">
-      <div className="w-36 shrink-0">
+    <li className="flex h-10 items-center justify-end gap-2">
+      {/* laid out at full size at all times and faded, so nothing reflows or is cut off piece by piece while the panel widens */}
+      <div
+        aria-hidden={!open}
+        className={`w-36 shrink-0 transition-opacity duration-150 ${open ? "opacity-100 delay-75" : "pointer-events-none opacity-0"}`}
+      >
         <div className={`truncate text-xs leading-4 ${l.visible ? "" : "text-muted"}`}>{label(l)}</div>
         <Slider
-          className="mt-1"
+          className="mt-2"
           label={`${label(l)} opacity`}
           value={l.opacity}
           onChange={(opacity) => {
@@ -120,7 +132,7 @@ export function LayerPanel(): React.JSX.Element {
             >
               <ul className="space-y-3">
                 {[...group].reverse().map((l) => (
-                  <RailRow key={layerKey(l.spec)} layer={l} onChange={updateLayer} />
+                  <RailRow key={layerKey(l.spec)} layer={l} onChange={updateLayer} open={open} />
                 ))}
               </ul>
             </section>
