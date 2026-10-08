@@ -1,11 +1,18 @@
 import "maplibre-gl/dist/maplibre-gl.css";
 
-import { Map as MapLibre, type MapMouseEvent, setWorkerUrl } from "maplibre-gl";
+import type { Feature } from "geojson";
+import {
+  type GeoJSONSource,
+  Map as MapLibre,
+  type MapMouseEvent,
+  type RasterSourceSpecification,
+  setWorkerUrl,
+} from "maplibre-gl";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { useEffect, useRef } from "react";
 
 import { lat, lon, MIN_ZOOM, ZOOM } from "@/core/tile";
-import { layerKey, type PaneLayer } from "@/state/layers";
+import { layerKey, type LayerSpec, type PaneLayer } from "@/state/layers";
 import { type Camera } from "@/state/session";
 
 import { installTileProtocol, tileUrl } from "./protocol";
@@ -38,11 +45,47 @@ function rect([x, y]: readonly [number, number]): number[][] {
   ];
 }
 
-// one MapLibre map showing a stack of layers. Layers are reconciled by key, so toggling visibility or opacity never reloads tiles
+// the raster source a layer is drawn from, or null while it has nothing to draw (no project yet, or no imagery for the project)
+function sourceFor(
+  spec: LayerSpec,
+  projectId: number | null,
+  oamUrl: string | undefined,
+): RasterSourceSpecification | null {
+  switch (spec.kind) {
+    case "osm":
+      return { type: "raster", tiles: [OSM], tileSize: 256, maxzoom: 19, attribution: "© OpenStreetMap" };
+    case "oam":
+      return oamUrl
+        ? { type: "raster", tiles: [oamUrl], tileSize: 256, maxzoom: 22, attribution: "© OpenAerialMap" }
+        : null;
+    default:
+      // dataset tiles are z19; coarser ones down to MIN_ZOOM are composited from them, MapLibre overzooms beyond z19, and the
+      // footprint stands in below MIN_ZOOM
+      return projectId === null
+        ? null
+        : {
+            type: "raster",
+            tiles: [tileUrl(layerKey(spec), projectId)],
+            tileSize: 256,
+            minzoom: MIN_ZOOM,
+            maxzoom: ZOOM,
+          };
+  }
+}
+
+const footprintData = (footprint: MapViewProps["footprint"]): Feature => ({
+  type: "Feature",
+  properties: {},
+  geometry: { type: "MultiPolygon", coordinates: footprint.map((t) => [rect(t)]) },
+});
+
+// one MapLibre map showing a stack of layers. Layers are reconciled one by one against what is already on the map, so toggling visibility or opacity never reloads tiles, and replacing one layer (another channel, another model) leaves the others, basemap included, alone
 export function MapView(props: MapViewProps): React.JSX.Element {
   const host = useRef<HTMLDivElement>(null);
   const map = useRef<MapLibre | null>(null);
-  const applied = useRef("");
+  // layer key -> the source it was added with; a layer is rebuilt only when its source changes
+  const mounted = useRef(new Map<string, string>());
+  const footprintShown = useRef<MapViewProps["footprint"] | null>(null);
   const ready = useRef(false);
   const latest = useRef(props);
   useEffect(() => {
@@ -51,6 +94,7 @@ export function MapView(props: MapViewProps): React.JSX.Element {
 
   useEffect(() => {
     if (!host.current) return;
+    const layersMounted = mounted.current; // the Map itself never changes, only what is in it
     const m = new MapLibre({
       container: host.current,
       style: {
@@ -79,7 +123,8 @@ export function MapView(props: MapViewProps): React.JSX.Element {
     return () => {
       m.remove();
       map.current = null;
-      applied.current = "";
+      layersMounted.clear();
+      footprintShown.current = null;
       ready.current = false;
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps -- the map is created once; later camera changes go through the effect below
@@ -103,55 +148,36 @@ export function MapView(props: MapViewProps): React.JSX.Element {
     const m = map.current;
     if (!m) return;
     const sync = (): void => {
-      const signature = `${projectId}|${oamUrl}|${layers.map((l) => layerKey(l.spec)).join(",")}`;
-      if (signature !== applied.current) {
-        applied.current = signature;
-        for (const l of m.getStyle().layers) if (l.id !== "bg") m.removeLayer(l.id);
-        for (const id of Object.keys(m.getStyle().sources)) m.removeSource(id);
-        if (projectId !== null) {
-          m.addSource("footprint", {
-            type: "geojson",
-            data: {
-              type: "Feature",
-              properties: {},
-              geometry: { type: "MultiPolygon", coordinates: footprint.map((t) => [rect(t)]) },
-            },
-          });
-        }
-        for (const l of layers) {
-          const key = layerKey(l.spec);
-          const id = sourceId(key);
-          if (l.spec.kind === "osm")
-            m.addSource(id, {
-              type: "raster",
-              tiles: [OSM],
-              tileSize: 256,
-              maxzoom: 19,
-              attribution: "© OpenStreetMap",
-            });
-          else if (l.spec.kind === "oam") {
-            if (!oamUrl) continue;
-            m.addSource(id, {
-              type: "raster",
-              tiles: [oamUrl],
-              tileSize: 256,
-              maxzoom: 22,
-              attribution: "© OpenAerialMap",
-            });
-          } else {
-            if (projectId === null) continue;
-            // dataset tiles are z19; coarser ones down to MIN_ZOOM are composited from them, MapLibre overzooms beyond z19, and the footprint stands in below MIN_ZOOM
-            m.addSource(id, {
-              type: "raster",
-              tiles: [tileUrl(key, projectId)],
-              tileSize: 256,
-              minzoom: MIN_ZOOM,
-              maxzoom: ZOOM,
-            });
-          }
-          m.addLayer({ id: `lyr:${key}`, type: "raster", source: id, paint: { "raster-fade-duration": 0 } });
-        }
-        if (projectId !== null) {
+      const wanted = layers.flatMap((layer) => {
+        const source = sourceFor(layer.spec, projectId, oamUrl);
+        return source ? [{ layer, key: layerKey(layer.spec), source, token: JSON.stringify(source) }] : [];
+      });
+      const tokens = new Map(wanted.map((w) => [w.key, w.token]));
+      let restack = false;
+
+      for (const [key, token] of mounted.current) {
+        if (tokens.get(key) === token) continue;
+        m.removeLayer(`lyr:${key}`);
+        m.removeSource(sourceId(key));
+        mounted.current.delete(key);
+      }
+      for (const { key, source, token } of wanted) {
+        if (mounted.current.has(key)) continue;
+        m.addSource(sourceId(key), source);
+        m.addLayer({ id: `lyr:${key}`, type: "raster", source: sourceId(key), paint: { "raster-fade-duration": 0 } });
+        mounted.current.set(key, token);
+        restack = true;
+      }
+
+      // the project's outline, shown below the data's zooms; its data follows the project, the layer stays
+      if (projectId === null) {
+        if (m.getLayer("footprint-fill")) m.removeLayer("footprint-fill");
+        if (m.getSource("footprint")) m.removeSource("footprint");
+        footprintShown.current = null;
+      } else {
+        const source = m.getSource<GeoJSONSource>("footprint");
+        if (!source) {
+          m.addSource("footprint", { type: "geojson", data: footprintData(footprint) });
           m.addLayer({
             id: "footprint-fill",
             type: "fill",
@@ -159,13 +185,21 @@ export function MapView(props: MapViewProps): React.JSX.Element {
             maxzoom: MIN_ZOOM,
             paint: { "fill-color": "#3b82f6", "fill-opacity": 0.35, "fill-antialias": false },
           });
+          footprintShown.current = footprint;
+        } else if (footprintShown.current !== footprint) {
+          void source.setData(footprintData(footprint));
+          footprintShown.current = footprint;
         }
       }
-      for (const l of layers) {
-        const id = `lyr:${layerKey(l.spec)}`;
-        if (!m.getLayer(id)) continue;
-        m.setLayoutProperty(id, "visibility", l.visible ? "visible" : "none");
-        m.setPaintProperty(id, "raster-opacity", l.opacity);
+
+      // new layers land on top, so restack bottom to top in the order asked for, with the outline last
+      if (restack) {
+        for (const { key } of wanted) m.moveLayer(`lyr:${key}`);
+        if (m.getLayer("footprint-fill")) m.moveLayer("footprint-fill");
+      }
+      for (const { layer, key } of wanted) {
+        m.setLayoutProperty(`lyr:${key}`, "visibility", layer.visible ? "visible" : "none");
+        m.setPaintProperty(`lyr:${key}`, "raster-opacity", layer.opacity);
       }
     };
     // isStyleLoaded() is false whenever tiles are in flight, so it cannot gate changes; only the first load needs waiting for
