@@ -1,0 +1,28 @@
+import { useEffect } from "react";
+
+import { useSession } from "./session";
+
+// the project and camera live in the URL hash, so a view can be shared or reloaded: #p=<project>&c=<lat>,<lon>,<zoom>
+export function useUrlState(): void {
+  useEffect(() => {
+    const h = new URLSearchParams(location.hash.slice(1));
+    const c = h.get("c")?.split(",").map(Number);
+    const p = Number(h.get("p"));
+    const s = useSession.getState();
+    const [la, lo, z] = c ?? [];
+    if (la !== undefined && lo !== undefined && z !== undefined && [la, lo, z].every(Number.isFinite))
+      s.setCamera({ lat: la, lon: lo, zoom: z });
+    if (Number.isFinite(p) && p > 0) s.selectProject(p);
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    return useSession.subscribe(({ projectId, camera }) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        const next = new URLSearchParams();
+        if (projectId !== null) next.set("p", String(projectId));
+        next.set("c", [camera.lat.toFixed(6), camera.lon.toFixed(6), camera.zoom.toFixed(2)].join(","));
+        history.replaceState(null, "", `#${next.toString()}`);
+      }, 300);
+    });
+  }, []);
+}

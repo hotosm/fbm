@@ -1,0 +1,147 @@
+import { create } from "zustand";
+
+import { HfDataset } from "@/sources/hf/dataset";
+import { discoverPredictions } from "@/sources/local/discover";
+import { type DataFolder, httpFolder, pickFolder } from "@/sources/local/folder";
+import { ParquetPredictions } from "@/sources/predictions";
+import { type DatasetProvider, type PredictionInfo, type PredictionProvider, type ProjectInfo } from "@/sources/types";
+
+import { DATASETS } from "./datasets";
+import { defaultLayers, layerKey, type PaneLayer } from "./layers";
+import { applyLayerPrefs, loadPrefs, mergeLayerPrefs, savePrefs } from "./prefs";
+
+export interface Camera {
+  readonly lat: number;
+  readonly lon: number;
+  readonly zoom: number;
+}
+
+interface Session {
+  datasetId: string;
+  dataset: DatasetProvider | null;
+  projects: readonly ProjectInfo[];
+  predictions: PredictionProvider | null;
+  predictionList: readonly PredictionInfo[];
+  modelId: string | null;
+  folderName: string | null;
+  error: string | null;
+  projectId: number | null;
+  layers: readonly PaneLayer[];
+  camera: Camera;
+  init: () => Promise<void>;
+  selectDataset: (id: string) => Promise<void>;
+  selectProject: (id: number, camera?: Camera) => void;
+  selectModel: (id: string | null) => void;
+  openFolder: () => Promise<void>;
+  setCamera: (camera: Camera) => void;
+  updateLayer: (key: string, patch: Partial<Pick<PaneLayer, "visible" | "opacity">>) => void;
+}
+
+const fail = (e: unknown): void => {
+  useSession.setState({ error: e instanceof Error ? e.message : String(e) });
+};
+
+// the model's channels sit above the dataset layers; `mask` starts visible, the rest are one click away
+function withModel(layers: readonly PaneLayer[], model: PredictionInfo | undefined): PaneLayer[] {
+  const base = layers.filter((l) => l.spec.kind !== "pred");
+  const channels = (model?.channels ?? []).map((channel, i): PaneLayer => ({
+    spec: { kind: "pred", set: model?.id ?? "", channel },
+    visible: i === 0,
+    opacity: 0.85,
+  }));
+  return applyLayerPrefs([...base, ...channels], loadPrefs());
+}
+
+const saved = loadPrefs();
+
+export const useSession = create<Session>((set, get) => ({
+  datasetId: DATASETS.find((d) => d.id === saved.datasetId)?.id ?? DATASETS[0]?.id ?? "",
+  dataset: null,
+  projects: [],
+  predictions: null,
+  predictionList: [],
+  modelId: saved.modelId ?? null, // stays until a folder shows up that has it; saving must not forget it meanwhile
+  folderName: null,
+  error: null,
+  projectId: saved.projectId ?? null,
+  layers: applyLayerPrefs(defaultLayers(), saved),
+  camera: { lat: 20, lon: 0, zoom: 2 },
+
+  async init() {
+    try {
+      await get().selectDataset(get().datasetId);
+      const folder = await httpFolder();
+      if (folder) await attachFolder(folder);
+    } catch (e) {
+      fail(e);
+    }
+  },
+
+  async selectDataset(id) {
+    const spec = DATASETS.find((d) => d.id === id);
+    if (!spec) return;
+    const dataset = new HfDataset(spec);
+    set({ datasetId: id, dataset, projects: [], error: null });
+    try {
+      const projects = await dataset.listProjects();
+      // a slower, superseded load must not overwrite the dataset picked since
+      if (get().dataset === dataset) set({ projects });
+    } catch (e) {
+      fail(e);
+    }
+  },
+
+  selectProject: (projectId, camera) => {
+    set((s) => ({ projectId, camera: camera ?? s.camera }));
+  },
+
+  selectModel: (id) => {
+    set((s) => ({
+      modelId: id,
+      layers: withModel(
+        s.layers,
+        s.predictionList.find((p) => p.id === id),
+      ),
+    }));
+  },
+
+  async openFolder() {
+    try {
+      await attachFolder(await pickFolder());
+    } catch (e) {
+      if (!(e instanceof DOMException && e.name === "AbortError")) fail(e);
+    }
+  },
+
+  setCamera: (camera) => {
+    set({ camera });
+  },
+
+  updateLayer: (key, patch) => {
+    set((s) => ({ layers: s.layers.map((l) => (layerKey(l.spec) === key ? { ...l, ...patch } : l)) }));
+  },
+}));
+
+// every change is written straight away: a toggle followed by a quick reload must not be lost, and the writes are a few hundred bytes
+useSession.subscribe((s) => {
+  savePrefs({
+    datasetId: s.datasetId,
+    ...(s.projectId !== null && { projectId: s.projectId }),
+    modelId: s.modelId,
+    layers: mergeLayerPrefs(loadPrefs().layers, s.layers),
+  });
+});
+
+async function attachFolder(folder: DataFolder): Promise<void> {
+  const predictions = new ParquetPredictions(await discoverPredictions(folder));
+  const list = await predictions.list();
+  // the chosen (or remembered) model carries over if this folder has a model of that name, and is dropped if it does not
+  const model = list.find((p) => p.id === useSession.getState().modelId);
+  useSession.setState((s) => ({
+    predictions,
+    predictionList: list,
+    modelId: model?.id ?? null,
+    layers: withModel(s.layers, model),
+    folderName: folder.name,
+  }));
+}

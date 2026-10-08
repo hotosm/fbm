@@ -1,0 +1,42 @@
+import { type ChannelName } from "@/core/manifest";
+import { type Tile } from "@/core/raster";
+import { type TileKey } from "@/core/tile";
+
+// everything the map draws is a TileSource; where the bytes come from (server, HF range requests, a local folder) stays behind it
+export interface TileSource<T extends Tile = Tile> {
+  readonly id: string;
+  readonly label: string;
+  // resolves to null when this source has no tile there (outside the project, or no prediction yet), never throws for that
+  getTile(key: TileKey, signal?: AbortSignal): Promise<T | null>;
+}
+
+export interface ProjectInfo {
+  readonly id: number;
+  readonly name: string;
+  readonly country: string;
+  readonly tiles: number;
+  // slippy-map template of the project's source imagery on OpenAerialMap
+  readonly imageryUrl: string;
+}
+
+// the dataset side: imagery and ground truth for one dataset version
+export interface DatasetProvider {
+  readonly id: string;
+  readonly label: string;
+  listProjects(): Promise<readonly ProjectInfo[]>;
+  // z19 tile coordinates of a project's tiles, for drawing its footprint at zooms below the dataset's
+  tileXY(projectId: number): Promise<readonly (readonly [number, number])[]>;
+  imagery: TileSource;
+  groundTruth: TileSource;
+}
+
+export interface PredictionInfo {
+  readonly id: string;
+  readonly label: string;
+  readonly channels: readonly ChannelName[];
+}
+
+export interface PredictionProvider {
+  list(signal?: AbortSignal): Promise<readonly PredictionInfo[]>;
+  channel(id: string, channel: ChannelName): TileSource;
+}

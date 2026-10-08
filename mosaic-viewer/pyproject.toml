@@ -1,9 +1,0 @@
-[project]
-name = "mosaic-viewer"
-version = "0.1.0"
-description = "slippy-map viewer of hotosm/vhr-building-segmentation projects with model predictions and label shifts"
-requires-python = ">=3.13,<3.14"
-dependencies = ["huggingface-hub", "matplotlib", "numpy", "pandas", "pillow", "pyarrow", "rasterio", "shapely"]
-
-[tool.uv]
-package = false

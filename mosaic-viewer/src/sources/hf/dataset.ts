@@ -1,0 +1,150 @@
+import { type BuildingRef, type LabelTile, type RgbaTile } from "@/core/raster";
+import { fillPolygon, type Ring } from "@/core/rasterize";
+import { TILE_PX, type TileKey, tileKeyId, toTile } from "@/core/tile";
+
+import { decodeImagery } from "../imagery";
+import { openParquet, type ParquetFile, readRows } from "../parquet";
+import { type DatasetProvider, type ProjectInfo, type TileSource } from "../types";
+import { hfResolveUrl, KNOWN_FILES } from "./files";
+
+export interface HfDatasetSpec {
+  readonly id: string;
+  readonly label: string;
+  readonly repo: string;
+  readonly revision: string;
+  readonly files?: readonly string[];
+}
+
+interface TileLocation {
+  readonly file: ParquetFile;
+  readonly row: number;
+}
+
+interface DatasetIndex {
+  readonly tiles: Map<string, TileLocation>;
+  readonly projects: ProjectInfo[];
+  readonly tileXY: Map<number, [number, number][]>;
+}
+
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+const num = (v: unknown): number => Number(v);
+
+// one pass over the cheap columns of every file (about 5 KB each) tells where every (project, x, y) tile lives
+async function buildIndex(files: readonly ParquetFile[]): Promise<DatasetIndex> {
+  const tiles = new Map<string, TileLocation>();
+  const tileXY = new Map<number, [number, number][]>();
+  const meta = new Map<number, { name: string; country: string; imageryUrl: string }>();
+  await Promise.all(
+    files.map(async (file) => {
+      const rows = await readRows(
+        file,
+        ["project_id", "tile_x", "tile_y", "project_name", "country", "imagery_url"],
+        0,
+        file.numRows,
+      );
+      rows.forEach((r, row) => {
+        const projectId = num(r.project_id);
+        const x = num(r.tile_x);
+        const y = num(r.tile_y);
+        tiles.set(tileKeyId({ projectId, x, y }), { file, row });
+        let xy = tileXY.get(projectId);
+        if (!xy) tileXY.set(projectId, (xy = []));
+        xy.push([x, y]);
+        if (!meta.has(projectId))
+          meta.set(projectId, {
+            name: str(r.project_name).trim(),
+            country: str(r.country),
+            imageryUrl: str(r.imagery_url),
+          });
+      });
+    }),
+  );
+  const projects = [...tileXY].map(([id, xy]) => ({
+    id,
+    tiles: xy.length,
+    name: meta.get(id)?.name ?? "",
+    country: meta.get(id)?.country ?? "",
+    imageryUrl: meta.get(id)?.imageryUrl ?? "",
+  }));
+  projects.sort((a, b) => b.tiles - a.tiles);
+  return { tiles, projects, tileXY };
+}
+
+interface GeoFeature {
+  readonly geometry: { readonly type: string; readonly coordinates: unknown } | null;
+  readonly properties: { readonly osm_type?: string; readonly osm_id?: number };
+}
+
+// GeoJSON lon/lat rings -> pixel rings of tile (x, y); the polygons rasterised this way reproduce the dataset mask exactly
+function toPixelRings(coords: readonly (readonly (readonly [number, number])[])[], x: number, y: number): Ring[] {
+  return coords.map((ring) =>
+    ring.map(([lonDeg, latDeg]) => {
+      const t = toTile(latDeg, lonDeg);
+      return [(t.x - x) * TILE_PX, (t.y - y) * TILE_PX] as const;
+    }),
+  );
+}
+
+export function rasterizeLabels(geojson: string, x: number, y: number): LabelTile {
+  const features = (JSON.parse(geojson) as { features: GeoFeature[] }).features.filter((f) => f.geometry);
+  const data = new Uint16Array(TILE_PX * TILE_PX);
+  const buildings: BuildingRef[] = [];
+  features.forEach((f, i) => {
+    buildings.push({ osmType: f.properties.osm_type ?? "", osmId: f.properties.osm_id ?? 0 });
+    const g = f.geometry as { type: string; coordinates: never };
+    const polys = g.type === "MultiPolygon" ? (g.coordinates as never[][]) : [g.coordinates as never[]];
+    for (const poly of polys) fillPolygon(toPixelRings(poly, x, y), TILE_PX, i + 1, data);
+  });
+  return { kind: "label", size: TILE_PX, data, buildings };
+}
+
+export class HfDataset implements DatasetProvider {
+  readonly id: string;
+  readonly label: string;
+  readonly imagery: TileSource<RgbaTile>;
+  readonly groundTruth: TileSource<LabelTile>;
+  private readonly index: Promise<DatasetIndex>;
+
+  constructor(private readonly spec: HfDatasetSpec) {
+    this.id = spec.id;
+    this.label = spec.label;
+    this.index = this.load();
+    this.imagery = { id: `${spec.id}/imagery`, label: "Dataset imagery", getTile: (k) => this.imageTile(k) };
+    this.groundTruth = { id: `${spec.id}/gt`, label: "Ground truth", getTile: (k) => this.labelTile(k) };
+  }
+
+  private async load(): Promise<DatasetIndex> {
+    const { repo, revision } = this.spec;
+    const paths = this.spec.files ?? KNOWN_FILES[`${repo}@${revision}`];
+    if (!paths) throw new Error(`no file list for ${repo}@${revision}: add \`files\` to its manifest entry`);
+    const files = await Promise.all(
+      paths.map((p) => openParquet({ kind: "url", url: hfResolveUrl(repo, revision, p) })),
+    );
+    return buildIndex(files);
+  }
+
+  async listProjects(): Promise<readonly ProjectInfo[]> {
+    return (await this.index).projects;
+  }
+
+  async tileXY(projectId: number): Promise<readonly (readonly [number, number])[]> {
+    return (await this.index).tileXY.get(projectId) ?? [];
+  }
+
+  private async cell(key: TileKey, column: string): Promise<unknown> {
+    const loc = (await this.index).tiles.get(tileKeyId(key));
+    if (!loc) return null;
+    const [row] = await readRows(loc.file, [column], loc.row, loc.row + 1, column === "image");
+    return row?.[column] ?? null;
+  }
+
+  private async imageTile(key: TileKey): Promise<RgbaTile | null> {
+    const image = (await this.cell(key, "image")) as { bytes?: Uint8Array } | null;
+    return image?.bytes ? decodeImagery(image.bytes) : null;
+  }
+
+  private async labelTile(key: TileKey): Promise<LabelTile | null> {
+    const geojson = await this.cell(key, "label_geojson");
+    return typeof geojson === "string" ? rasterizeLabels(geojson, key.x, key.y) : null;
+  }
+}
