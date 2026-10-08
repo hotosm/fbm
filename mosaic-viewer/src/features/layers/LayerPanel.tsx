@@ -3,7 +3,7 @@ import { useState } from "react";
 
 import { LAYER_GROUPS, layerGroup, layerKey, type PaneLayer } from "@/state/layers";
 import { useSession } from "@/state/session";
-import { Panel } from "@/ui/primitives";
+import { Panel, Slider } from "@/ui/primitives";
 
 const NAMES: Record<string, string> = {
   osm: "OpenStreetMap",
@@ -46,21 +46,13 @@ function RailRow({ layer: l, onChange }: { layer: PaneLayer; onChange: Change })
   return (
     <li className="flex h-9 items-center justify-end gap-2">
       <div className="w-36 shrink-0">
-        <div className={`flex items-baseline justify-between text-xs leading-4 ${l.visible ? "" : "text-muted"}`}>
-          <span className="truncate">{label(l)}</span>
-          <span className="ml-1 text-[10px] text-muted tabular-nums">{Math.round(l.opacity * 100)}</span>
-        </div>
-        <input
-          type="range"
-          min={0}
-          max={1}
-          step={0.05}
+        <div className={`truncate text-xs leading-4 ${l.visible ? "" : "text-muted"}`}>{label(l)}</div>
+        <Slider
+          label={`${label(l)} opacity`}
           value={l.opacity}
-          aria-label={`${label(l)} opacity`}
-          onChange={(e) => {
-            onChange(key, { opacity: Number(e.target.value) });
+          onChange={(opacity) => {
+            onChange(key, { opacity });
           }}
-          className="mt-1 block h-1 w-full"
         />
       </div>
       <button

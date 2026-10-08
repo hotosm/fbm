@@ -1,5 +1,5 @@
 import { type LucideIcon } from "lucide-react";
-import { type ButtonHTMLAttributes, type HTMLAttributes } from "react";
+import { type ButtonHTMLAttributes, type CSSProperties, type HTMLAttributes } from "react";
 
 export function Panel({ className = "", children, ...rest }: HTMLAttributes<HTMLDivElement>): React.JSX.Element {
   return (
@@ -33,5 +33,31 @@ export function IconButton({
     >
       <Icon size={16} />
     </button>
+  );
+}
+
+interface SliderProps {
+  readonly label: string;
+  readonly value: number; // 0..1
+  readonly onChange: (value: number) => void;
+  readonly className?: string;
+}
+
+export function Slider({ label, value, onChange, className = "" }: SliderProps): React.JSX.Element {
+  return (
+    <input
+      type="range"
+      min={0}
+      max={1}
+      step={0.05}
+      value={value}
+      aria-label={label}
+      onChange={(e) => {
+        onChange(Number(e.target.value));
+      }}
+      // the filled part of the track is drawn from this variable, since a range input has no native fill
+      style={{ "--fill": `${value * 100}%` } as CSSProperties}
+      className={`slider block w-full ${className}`}
+    />
   );
 }
