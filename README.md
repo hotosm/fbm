@@ -100,3 +100,20 @@ which is called once per chunk before the step runs on its tiles, to batch expen
 - `align_shift`: shifts all label polygons of a tile by the whole-pixel translation (within ±6 m) that maximises
   tile IoU against the model's predicted buildings, if it gains at least 0.02 IoU. Confidence is the IoU after
   the shift. Ported from `best_shift` in dinov3-hot `notebooks/Categories.ipynb`. ~0.4 s/tile on CPU.
+
+## Viewer (`src/viewer`)
+
+First draft of a small web app for comparing the labels of two sources tile by tile and recording which one is better.
+
+```bash
+uv run viewer          # http://127.0.0.1:8787
+```
+
+A source is either a revision of the HF dataset (any commit, branch or tag) or a local `outputs/**/` directory
+with a `labels.jsonl` from `run-pipeline`. Tiles are matched by `tile_id`, and only tiles that exist on both sides
+are shown. Images come from the HF side, or from the pinned revision if both sides are local. Each tile shows A, B
+and both overlaid; sort by the label IoU between A and B or the building counts. Hover the `i` for tile metadata
+and each side's `results.csv` columns.
+
+Keys: `j`/`k` move, `1` A, `2` B, `3` don't know, `0` clear. Ratings are appended to `outputs/preferences.jsonl`
+(`choice` is the preferred source spec or `unsure`; last entry per tile wins).

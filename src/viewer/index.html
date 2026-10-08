@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HOT label viewer</title>
+<style>
+  :root { --bg:#f6f6f4; --panel:#fff; --fg:#1d1d1b; --muted:#6b6b66; --line:#ddd; --a:#2f7df6; --b:#f2542d; --accent:#1d1d1b; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#161615; --panel:#1f1f1d; --fg:#ececea; --muted:#9a9a94; --line:#333; --accent:#ececea; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:13px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
+  header { position:sticky; top:0; z-index:10; background:var(--panel); border-bottom:1px solid var(--line); padding:8px 16px; display:flex; flex-direction:column; gap:6px; }
+  .row { display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; }
+  label { color:var(--muted); display:flex; gap:4px; align-items:center; }
+  select, input, button { font:inherit; color:var(--fg); background:var(--bg); border:1px solid var(--line); border-radius:5px; padding:3px 6px; }
+  input[type=number] { width:70px; }
+  button { cursor:pointer; }
+  button.primary { background:var(--accent); color:var(--bg); border-color:var(--accent); }
+  .sw { display:inline-block; width:10px; height:10px; border-radius:2px; }
+  #status { color:var(--muted); margin-left:auto; }
+  main { padding:12px 16px; display:flex; flex-direction:column; gap:12px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px; }
+  .card.focus { outline:2px solid var(--accent); }
+  .card { position:relative; }
+  .info { position:absolute; top:8px; right:10px; width:22px; height:22px; border-radius:50%; border:1px solid var(--line);
+          display:grid; place-items:center; color:var(--muted); font:italic 600 13px/1 Georgia, serif; cursor:default; }
+  .info .tip { display:none; position:absolute; right:0; top:26px; z-index:5; width:380px;
+               background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:8px 10px;
+               box-shadow:0 4px 16px #0003; font:12px/1.5 system-ui, sans-serif; color:var(--fg); }
+  .info:hover .tip { display:block; }
+  .tip table { border-collapse:collapse; }
+  .tip td { padding:1px 0; vertical-align:top; }
+  .tip td:first-child { color:var(--muted); padding-right:12px; white-space:nowrap; }
+  .tip tr.sep td { border-top:1px solid var(--line); padding-top:4px; }
+  .views { display:flex; flex-wrap:wrap; gap:8px; }
+  .col { display:flex; flex-direction:column; gap:6px; }
+  .col button { width:100%; }
+  .col button.on { background:var(--accent); color:var(--bg); border-color:var(--accent); }
+  .view { position:relative; width:var(--tile); height:var(--tile); }
+  .view img, .view svg { position:absolute; inset:0; width:100%; height:100%; image-rendering:pixelated; }
+  .view .cap { position:absolute; left:4px; top:4px; background:#000a; color:#fff; padding:0 5px; border-radius:3px; font-size:11px; }
+  path { fill-rule:evenodd; stroke-width:1.2; vector-effect:non-scaling-stroke; }
+  path.a { stroke:var(--a); fill:color-mix(in srgb, var(--a) 22%, transparent); }
+  path.b { stroke:var(--b); fill:color-mix(in srgb, var(--b) 22%, transparent); }
+  .hide-fill path { fill:none; }
+  .pager { display:flex; gap:8px; align-items:center; justify-content:center; padding:8px; }
+  .err { color:var(--b); }
+  kbd { border:1px solid var(--line); border-radius:3px; padding:0 3px; font-size:11px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <label><span class="sw" style="background:var(--a)"></span>A <select id="srcA"></select></label>
+    <label><span class="sw" style="background:var(--b)"></span>B <select id="srcB"></select></label>
+    <label>split <select id="split"></select></label>
+    <button id="load" class="primary">Load</button>
+    <span id="status"></span>
+  </div>
+  <div class="row">
+    <label>show <select id="fDiff"><option value="diff">different</option><option value="all">all</option><option value="same">identical</option></select></label>
+    <label>rated <select id="fRated"><option value="all">all</option><option value="unrated">unrated</option><option value="rated">rated</option><option value="a">A</option><option value="b">B</option><option value="unsure">don't know</option></select></label>
+    <label>IoU <input id="fMin" type="number" step="0.05" min="0" max="1" value="0"> – <input id="fMax" type="number" step="0.05" min="0" max="1" value="1"></label>
+    <label>search <input id="fText" placeholder="tile / country / project"></label>
+    <label>sort <select id="sortKey"></select></label>
+    <select id="sortDir"><option value="asc">↑ asc</option><option value="desc">↓ desc</option></select>
+    <label><input id="fill" type="checkbox" checked> fill</label>
+    <label>size <input id="tileSize" type="range" min="160" max="512" step="32" value="288"></label>
+    <span style="color:var(--muted)"><kbd>j</kbd>/<kbd>k</kbd> move · <kbd>1</kbd> A · <kbd>2</kbd> B · <kbd>3</kbd> don't know · <kbd>0</kbd> clear</span>
+  </div>
+</header>
+<main id="list"></main>
+<div class="pager"><button id="prev">← prev</button><span id="pageInfo"></span><button id="next">next →</button></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const PAGE = 20;
+const SORTS = { iou: "IoU A↔B", abs_d_count: "|Δ buildings|", d_count: "Δ buildings (B−A)", n_a: "# A", n_b: "# B", index: "index" };
+// One column per view; the button under it rates that view, so keys 1-3 follow the image order.
+const VIEWS = [["A", "a", "a", "A"], ["B", "b", "b", "B"], ["A&B", "ab", "unsure", "Don't know"]]; // caption, drawn sides, choice, button
+let state = { a: "", b: "", split: "train", tiles: [], prefs: {}, filtered: [], page: 0, focus: 0 };
+
+const params = new URLSearchParams(location.search);
+const ctrlIds = ["fDiff", "fRated", "fMin", "fMax", "fText", "sortKey", "sortDir", "tileSize"];
+
+function q(extra = {}) {
+  return new URLSearchParams({ a: state.a, b: state.b, split: state.split, ...extra }).toString();
+}
+
+async function init() {
+  const s = await (await fetch("/api/sources")).json();
+  for (const sel of [$("srcA"), $("srcB")]) {
+    const hf = document.createElement("optgroup"); hf.label = "Hugging Face revisions";
+    for (const r of s.revisions) hf.append(new Option(`${r.id.slice(0, 8)} ${r.date} ${r.title}${r.id === s.pinned ? " (pinned)" : ""}`, "hf:" + r.id));
+    hf.append(new Option("other revision…", "hf:?"));
+    const loc = document.createElement("optgroup"); loc.label = "Local outputs";
+    for (const l of s.local) loc.append(new Option(l, "local:" + l));
+    sel.append(hf, loc);
+    sel.addEventListener("change", () => {
+      if (sel.value !== "hf:?") return;
+      const rev = prompt("HF revision (commit hash, branch or tag)");
+      if (rev) { sel.append(new Option("hf:" + rev, "hf:" + rev)); sel.value = "hf:" + rev; }
+    });
+  }
+  for (const sp of s.splits) $("split").append(new Option(sp, sp));
+  const pick = (sel, v) => { if (![...sel.options].some(o => o.value === v)) sel.append(new Option(v, v)); sel.value = v; };
+  pick($("srcA"), params.get("a") || "hf:" + s.pinned);
+  pick($("srcB"), params.get("b") || (s.local.length ? "local:" + s.local[0] : "hf:" + s.pinned));
+  $("split").value = params.get("split") || "train";
+  for (const [k, v] of Object.entries(SORTS)) $("sortKey").append(new Option(v, k));
+  for (const id of ctrlIds) if (params.has(id)) $(id).value = params.get(id);
+  if (!$("sortKey").value) $("sortKey").value = "iou";
+  applyTileSize();
+  load();
+}
+
+async function load() {
+  state.a = $("srcA").value; state.b = $("srcB").value; state.split = $("split").value;
+  $("status").textContent = "loading… (a new HF revision downloads the split first)";
+  $("list").innerHTML = "";
+  const r = await fetch("/api/compare?" + q());
+  const d = await r.json();
+  if (!r.ok) { $("status").innerHTML = `<span class="err">${d.error}</span>`; return; }
+  state.tiles = d.tiles.map(t => ({ ...t, d_count: t.n_b - t.n_a, abs_d_count: Math.abs(t.n_b - t.n_a) }));
+  state.prefs = d.prefs;
+  refresh(true);
+}
+
+// The pref is stored as the preferred source spec; map it to a / b for the current order.
+function prefOf(t) {
+  const c = state.prefs[t.tile_id];
+  if (!c) return null;
+  if (c === "unsure") return c;
+  if (state.a === state.b) return null;
+  return c === state.a ? "a" : c === state.b ? "b" : null;
+}
+
+function refresh(resetPage) {
+  const diff = $("fDiff").value, rated = $("fRated").value, text = $("fText").value.toLowerCase();
+  const lo = +$("fMin").value, hi = +$("fMax").value;
+  const key = $("sortKey").value, dir = $("sortDir").value === "asc" ? 1 : -1;
+  state.filtered = state.tiles.filter(t => {
+    if (diff === "diff" && t.identical) return false;
+    if (diff === "same" && !t.identical) return false;
+    if (t.iou < lo || t.iou > hi) return false;
+    const p = prefOf(t);
+    if (rated === "unrated" && p) return false;
+    if (rated === "rated" && !p) return false;
+    if (["a", "b", "unsure"].includes(rated) && p !== rated) return false;
+    if (text && !`${t.tile_id} ${t.country} ${t.project}`.toLowerCase().includes(text)) return false;
+    return true;
+  });
+  // Tiles without the metric go last in either direction.
+  state.filtered.sort((x, y) => {
+    const vx = x[key], vy = y[key];
+    if (vx == null) return vy == null ? 0 : 1;
+    if (vy == null) return -1;
+    return (vx - vy) * dir || x.index - y.index;
+  });
+  if (resetPage) { state.page = 0; state.focus = 0; }
+  updateStatus();
+  const p = new URLSearchParams({ a: state.a, b: state.b, split: state.split });
+  for (const id of ctrlIds) p.set(id, $(id).value);
+  history.replaceState(null, "", "?" + p);
+  render();
+}
+
+function updateStatus() {
+  const nDiff = state.tiles.filter(t => !t.identical).length;
+  const nRated = state.tiles.filter(t => prefOf(t)).length;
+  $("status").textContent = `${state.tiles.length} tiles in both · ${nDiff} different · ${nRated} rated · ${state.filtered.length} shown`;
+}
+
+function render() {
+  const pages = Math.max(1, Math.ceil(state.filtered.length / PAGE));
+  state.page = Math.min(state.page, pages - 1);
+  $("pageInfo").textContent = `page ${state.page + 1} / ${pages}`;
+  const list = $("list");
+  list.innerHTML = "";
+  list.classList.toggle("hide-fill", !$("fill").checked);
+  state.filtered.slice(state.page * PAGE, (state.page + 1) * PAGE).forEach((t, i) => {
+    const card = document.createElement("div");
+    card.className = "card" + (i === state.focus ? " focus" : "");
+    card.innerHTML = `<div class="info">i<div class="tip">${infoTable(t)}</div></div>
+      <div class="views">${VIEWS.map(([cap, w, c, label], j) => `
+      <div class="col"><div class="view" data-w="${w}"><img loading="lazy"><svg></svg><span class="cap">${cap}</span></div>
+      <button data-c="${c}">${j + 1} · ${label}</button></div>`).join("")}</div>`;
+    card.querySelectorAll("button").forEach(btn => btn.onclick = () => choose(i, btn.dataset.c));
+    card.onclick = () => setFocus(i, false);
+    list.append(card);
+    markChoice(card, t);
+    fillViews(card, t);
+  });
+}
+
+const esc = v => String(v ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const num = v => typeof v === "number" && !Number.isInteger(v) ? v.toFixed(3) : v;
+
+// Tile metadata, the A/B comparison and whatever columns each side's pipeline wrote to results.csv.
+function infoTable(t) {
+  const rows = [
+    ["tile", t.tile_id], ["index", t.index], ["country", t.country], ["project", `${t.project} (#${t.project_id})`],
+    ["organisation", t.organisation], ["IoU A↔B", num(t.iou)], ["buildings", `A ${t.n_a} · B ${t.n_b}`],
+    ["identical", t.identical ? "yes" : "no"],
+  ];
+  const metrics = Object.entries(t.metrics).map(([k, v]) => [k, num(v)]);
+  const tr = ([k, v], cls = "") => `<tr class="${cls}"><td>${esc(k)}</td><td>${esc(v)}</td></tr>`;
+  return `<table>${rows.map(r => tr(r)).join("")}${metrics.map((r, i) => tr(r, i ? "" : "sep")).join("")}</table>`;
+}
+
+async function fillViews(card, t) {
+  card.querySelectorAll("img").forEach(img => img.src = `/api/image?${q({ tile_id: t.tile_id })}`);
+  const s = await (await fetch("/api/shapes?" + q({ tile_id: t.tile_id }))).json();
+  const paths = side => s[side].map(d => `<path class="${side}" d="${d}"/>`).join("");
+  card.querySelectorAll(".view").forEach(v => {
+    const svg = v.querySelector("svg");
+    svg.setAttribute("viewBox", `0 0 ${s.size} ${s.size}`);
+    svg.innerHTML = (v.dataset.w.includes("a") ? paths("a") : "") + (v.dataset.w.includes("b") ? paths("b") : "");
+  });
+}
+
+function markChoice(card, t) {
+  const p = prefOf(t);
+  card.querySelectorAll("button").forEach(b => b.classList.toggle("on", !!p && b.dataset.c === p));
+}
+
+async function choose(i, c) {
+  const t = state.filtered[state.page * PAGE + i];
+  if (!t) return;
+  if (state.a === state.b && (c === "a" || c === "b")) { alert("A and B are the same source"); return; }
+  const stored = c === "a" ? state.a : c === "b" ? state.b : c;
+  await fetch("/api/pref", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ a: state.a, b: state.b, split: state.split, tile_id: t.tile_id, index: t.index, choice: stored }) });
+  if (stored) state.prefs[t.tile_id] = stored; else delete state.prefs[t.tile_id];
+  markChoice($("list").children[i], t);
+  updateStatus();
+  // Keep the list stable while rating (no re-filter), just move on.
+  if (c) setFocus(i + 1, true);
+}
+
+function setFocus(i, scroll) {
+  const cards = $("list").children;
+  if (i >= cards.length) { if ((state.page + 1) * PAGE < state.filtered.length) { state.page++; state.focus = 0; render(); window.scrollTo(0, 0); } return; }
+  if (i < 0) { if (state.page > 0) { state.page--; state.focus = PAGE - 1; render(); cards[state.focus]?.scrollIntoView({ block: "center" }); } return; }
+  cards[state.focus]?.classList.remove("focus");
+  state.focus = i;
+  cards[i].classList.add("focus");
+  if (scroll) cards[i].scrollIntoView({ block: "center", behavior: "smooth" });
+}
+
+function applyTileSize() { document.documentElement.style.setProperty("--tile", $("tileSize").value + "px"); }
+
+$("load").onclick = load;
+for (const id of ["fDiff", "fRated", "fMin", "fMax", "fText", "sortKey", "sortDir"]) $(id).addEventListener("input", () => refresh(true));
+$("fill").onchange = () => $("list").classList.toggle("hide-fill", !$("fill").checked);
+$("tileSize").oninput = applyTileSize;
+$("prev").onclick = () => { if (state.page > 0) { state.page--; state.focus = 0; render(); window.scrollTo(0, 0); } };
+$("next").onclick = () => { if ((state.page + 1) * PAGE < state.filtered.length) { state.page++; state.focus = 0; render(); window.scrollTo(0, 0); } };
+document.addEventListener("keydown", e => {
+  if (["INPUT", "SELECT"].includes(e.target.tagName)) return;
+  const map = { "1": "a", "2": "b", "3": "unsure", "0": "" };
+  if (e.key in map) choose(state.focus, map[e.key]);
+  else if (e.key === "j") setFocus(state.focus + 1, true);
+  else if (e.key === "k") setFocus(state.focus - 1, true);
+});
+init();
+</script>
+</body>
+</html>

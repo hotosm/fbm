@@ -5,6 +5,7 @@ description = "Filter the HOT VHR building dataset to clean up label errors and 
 requires-python = ">=3.13"
 dependencies = [
     "datasets>=4.0",
+    "flask>=3.1",
     "geopandas>=1.2.0",
     "numpy>=2.0",
     "onnxruntime>=1.18",
@@ -19,13 +20,14 @@ dependencies = [
 filter-hot = "inference.filter:main"
 predict-hot = "inference.predict:main"
 run-pipeline = "pipeline.run:main"
+viewer = "viewer.app:main"
 
 [build-system]
 requires = ["uv_build>=0.11.0,<0.12.0"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-module-name = ["inference", "pipeline"]
+module-name = ["inference", "pipeline", "viewer"]
 
 [dependency-groups]
 dev = []
