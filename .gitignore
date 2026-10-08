@@ -223,3 +223,6 @@ __marimo__/
 models/*.onnx
 models/*.onnx.data
 outputs/
+
+# Exploration notebooks: kept local
+notebooks/

@@ -87,11 +87,13 @@ step, and `meta` has the tile id and bbox (`meta.transform` maps pixels to lon/l
 ```bash
 uv run run-pipeline --split train            # -> outputs/pipeline_train/{results.csv,labels.jsonl}
 uv run run-pipeline --sample 500 --seed 0    # 500 random tiles instead of the whole split
+uv run run-pipeline --steps image_quality    # only these steps (comma-separated module names)
 uv run run-pipeline --full-dataset           # every split + HF export -> outputs/full_dataset/
 ```
 
 `results.csv` has one row per tile with `dropped`, `dropped_by`, each step's confidence and its `info` dict as JSON; `labels.jsonl`
-has the final GeoJSON for each kept tile.
+has the final GeoJSON for each kept tile. `dropped/` has the same two files for the dropped tiles, so they show up in the
+viewer as their own source.
 
 `--full-dataset` runs train, validation and test into `outputs/full_dataset/<split>/` and then writes
 `outputs/full_dataset/hf/`: a copy of the pinned dataset with the same schema and parquet shard naming, containing
@@ -107,6 +109,9 @@ which is called once per chunk before the step runs on its tiles, to batch expen
 
 ### Steps
 
+- `image_quality`: drops tiles that are mostly no-data padding (pure black/white, > 10%) or covered by bright,
+  colourless haze/cloud (> 25%). Also records sharpness and contrast, which don't drop anything: their lowest
+  values are mostly empty fields, not bad imagery. On 1000 train tiles it drops 6 (4 no-data, 2 haze).
 - `align_shift`: shifts all label polygons of a tile by the whole-pixel translation (within ±6 m) that maximises
   tile IoU against the model's predicted buildings, if it gains at least 0.02 IoU. Confidence is the IoU after
   the shift. Ported from `best_shift` in dinov3-hot `notebooks/Categories.ipynb`. ~0.4 s/tile on CPU.

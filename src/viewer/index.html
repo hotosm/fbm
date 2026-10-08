@@ -123,6 +123,8 @@ async function load() {
   if (!r.ok) { $("status").innerHTML = `<span class="err">${d.error}</span>`; return; }
   state.tiles = d.tiles.map(t => ({ ...t, d_count: t.n_b - t.n_a, abs_d_count: Math.abs(t.n_b - t.n_a) }));
   state.prefs = d.prefs;
+  // e.g. a run's `dropped/` source: no labels changed, so "different" would hide every tile
+  if ($("fDiff").value === "diff" && state.tiles.length && state.tiles.every(t => t.identical)) $("fDiff").value = "all";
   refresh(true);
 }
 
