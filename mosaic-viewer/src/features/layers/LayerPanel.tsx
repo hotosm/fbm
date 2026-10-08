@@ -87,26 +87,18 @@ export function LayerPanel(): React.JSX.Element {
   const updateLayer = useSession((s) => s.updateLayer);
   const [hovered, setHovered] = useState(false);
   const [keyboard, setKeyboard] = useState(false);
-  // toggling a layer is the end of the interaction, so the rail gets out of the way until the pointer leaves and comes back
-  const [dismissed, setDismissed] = useState(false);
-  const open = (hovered && !dismissed) || keyboard;
-
-  const change: Change = (key, patch) => {
-    updateLayer(key, patch);
-    if (patch.visible !== undefined) setDismissed(true);
-  };
+  const open = hovered || keyboard;
 
   return (
     <Panel
-      className={`${open ? OPEN : COLLAPSED} overflow-hidden rounded-r-none border-r-0 py-2 transition-[width] duration-200`}
+      className={`${open ? OPEN : COLLAPSED} overflow-hidden rounded-r-none border-r-0 py-3 transition-[width] duration-200`}
       onPointerEnter={() => {
         setHovered(true);
       }}
       onPointerLeave={() => {
         setHovered(false);
-        setDismissed(false);
       }}
-      // only keyboard focus keeps it open; a mouse click leaves a focused button behind that must not
+      // only keyboard focus keeps it open; a mouse click leaves a focused button behind, which must not hold it open after the pointer leaves
       onFocus={(e) => {
         if (e.target.matches(":focus-visible")) setKeyboard(true);
       }}
@@ -121,11 +113,11 @@ export function LayerPanel(): React.JSX.Element {
           <section
             key={id}
             aria-label={title}
-            className="border-t border-line first:border-t-0 [&:not(:first-child)]:mt-2 [&:not(:first-child)]:pt-2"
+            className="border-t border-line first:border-t-0 [&:not(:first-child)]:mt-3 [&:not(:first-child)]:pt-3"
           >
-            <ul className="space-y-2">
+            <ul className="space-y-3">
               {[...group].reverse().map((l) => (
-                <RailRow key={layerKey(l.spec)} layer={l} onChange={change} />
+                <RailRow key={layerKey(l.spec)} layer={l} onChange={updateLayer} />
               ))}
             </ul>
           </section>
