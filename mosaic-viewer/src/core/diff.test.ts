@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { diffTiles, foreground } from "./diff";
-import { type ChannelTile, type LabelTile } from "./raster";
+import { type ChannelTile, type VectorTile } from "./raster";
 import { TILE_PX } from "./tile";
 
 const channel = (size: number, levels: number, fill: (x: number, y: number) => number): ChannelTile => ({
@@ -25,11 +25,17 @@ describe("foreground", () => {
     expect(f[TILE_PX * TILE_PX - 1]).toBe(1);
   });
 
-  it("treats any building label as foreground", () => {
-    const label: LabelTile = { kind: "label", size: TILE_PX, data: new Uint16Array(TILE_PX * TILE_PX), buildings: [] };
-    label.data[5] = 3;
-    expect(foreground(label)[5]).toBe(1);
-    expect(foreground(label)[6]).toBe(0);
+  it("treats where ground-truth polygons cover as foreground", () => {
+    const square = [
+      [10, 10],
+      [20, 10],
+      [20, 20],
+      [10, 20],
+    ] as const;
+    const tile: VectorTile = { kind: "vector", x: 0, y: 0, buildings: [{ osmId: 1, rings: [square], edges: [] }] };
+    const f = foreground(tile);
+    expect(f[15 * TILE_PX + 15]).toBe(1);
+    expect(f[25 * TILE_PX + 25]).toBe(0);
   });
 });
 

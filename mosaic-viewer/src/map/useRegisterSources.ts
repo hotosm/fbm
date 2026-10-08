@@ -8,9 +8,7 @@ import { layerKey } from "@/state/layers";
 
 import { registerSource } from "./protocol";
 
-// makes the data providers addressable by layer key from the tile protocol; the same cached sources serve the inspector
-export const cachedGt = new WeakMap<DatasetProvider, DatasetProvider["groundTruth"]>();
-
+// makes the data providers addressable by layer key from the tile protocol
 // the cached sources of each dataset, kept for the page's lifetime and registered under both its own id (`gt@v0`, for layers that name a
 // dataset) and the plain `gt` / `imagery` keys when it is the selected one
 // the same places as a coverage source, but with the solid tile: the layer's second half, shown only near its slider's maximum
@@ -28,11 +26,11 @@ export function registerDataset(dataset: DatasetProvider): {
 } {
   let s = perDataset.get(dataset.id);
   if (!s) {
-    s = { imagery: withCache(dataset.imagery, 256), gt: withCache(dataset.groundTruth, 256) };
+    s = { imagery: withCache(dataset.imagery, 256), gt: withCache(dataset.groundTruth, 1024) };
     perDataset.set(dataset.id, s);
   }
   registerSource(layerKey({ kind: "imagery", dataset: dataset.id }), s.imagery);
-  registerSource(layerKey({ kind: "gt", dataset: dataset.id }), s.gt);
+  registerSource(layerKey({ kind: "gt", dataset: dataset.id }), s.gt, { vector: true });
   const coverage = layerKey({ kind: "coverage", dataset: dataset.id });
   registerSource(coverage, dataset.coverage);
   registerSource(`${coverage}~solid`, solidOf(dataset.coverage));
@@ -48,10 +46,9 @@ export function useRegisterSources(
     if (!dataset) return;
     const { imagery, gt } = registerDataset(dataset);
     registerSource("imagery", imagery);
-    registerSource("gt", gt);
+    registerSource("gt", gt, { vector: true });
     registerSource("coverage", dataset.coverage);
     registerSource("coverage~solid", solidOf(dataset.coverage));
-    cachedGt.set(dataset, gt);
   }, [dataset]);
 
   useEffect(() => {
@@ -62,7 +59,7 @@ export function useRegisterSources(
           registerSource(
             layerKey({ kind: "pred", set: p.id, channel }),
             withCache(predictions.channel(p.id, channel), 256),
-            channel,
+            { channel },
           );
       }
     }

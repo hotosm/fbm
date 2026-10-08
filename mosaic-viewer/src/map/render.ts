@@ -1,6 +1,8 @@
 import { type ChannelName } from "@/core/manifest";
-import { type ChannelTile, type LabelTile, type Tile } from "@/core/raster";
-import { TILE_PX } from "@/core/tile";
+import { type ChannelTile, type Tile, type VectorTile } from "@/core/raster";
+import { TILE_PX, ZOOM } from "@/core/tile";
+
+import { drawBuildings } from "./vector";
 
 // colour per channel; alpha rises with probability so background stays see-through
 const CHANNEL_RGB: Record<ChannelName, readonly [number, number, number]> = {
@@ -8,48 +10,6 @@ const CHANNEL_RGB: Record<ChannelName, readonly [number, number, number]> = {
   boundary: [255, 214, 10],
   contact: [64, 220, 255],
 };
-
-// golden-angle hues keep neighbouring OSM ids visually distinct without graph colouring
-function buildingRgb(osmId: number): [number, number, number] {
-  const h = ((osmId * 137.508) % 360) / 60;
-  const f = h - Math.floor(h);
-  const [p, q, t] = [0.35, 1 - 0.65 * f, 0.35 + 0.65 * f];
-  return (
-    [
-      [1, t, p],
-      [q, 1, p],
-      [p, 1, t],
-      [p, q, 1],
-      [t, p, 1],
-      [1, p, q],
-    ][Math.floor(h) % 6] as [number, number, number]
-  ).map((v) => Math.round(v * 255)) as [number, number, number];
-}
-
-function renderLabels(tile: LabelTile): Uint8ClampedArray {
-  const out = new Uint8ClampedArray(TILE_PX * TILE_PX * 4);
-  const { data, size } = tile;
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const v = data[y * size + x] ?? 0;
-      if (!v) continue;
-      const [r, g, b] = buildingRgb(tile.buildings[v - 1]?.osmId ?? 0);
-      // a 1 px edge where a neighbour belongs to another building (or none), in a darker shade of the fill. Both are opaque: how
-      // see-through the buildings are is the layer opacity's job alone, so at its maximum they cover what is underneath
-      const edge =
-        x === 0 ||
-        y === 0 ||
-        x === size - 1 ||
-        y === size - 1 ||
-        data[y * size + x - 1] !== v ||
-        data[y * size + x + 1] !== v ||
-        data[(y - 1) * size + x] !== v ||
-        data[(y + 1) * size + x] !== v;
-      out.set(edge ? [r * 0.55, g * 0.55, b * 0.55, 255] : [r, g, b, 255], (y * size + x) * 4);
-    }
-  }
-  return out;
-}
 
 // bilinear sample of a size x size grid at tile pixel (px, py), so 128 px predictions are smooth at 256 px
 function renderChannel(tile: ChannelTile, channel: ChannelName): Uint8ClampedArray {
@@ -77,9 +37,17 @@ function renderChannel(tile: ChannelTile, channel: ChannelName): Uint8ClampedArr
   return out;
 }
 
+// a ground-truth tile at its own zoom; the map draws these itself at the zoom it needs (see protocol.ts), so this is for completeness
+function renderVector(tile: VectorTile): Uint8ClampedArray {
+  const ctx = new OffscreenCanvas(TILE_PX, TILE_PX).getContext("2d");
+  if (!ctx) throw new Error("2d canvas unavailable");
+  drawBuildings(ctx, [tile], ZOOM, tile.x, tile.y);
+  return ctx.getImageData(0, 0, TILE_PX, TILE_PX).data;
+}
+
 export function renderTile(tile: Tile, channel?: ChannelName): Uint8ClampedArray {
   if (tile.kind === "rgba") return tile.data;
-  if (tile.kind === "label") return renderLabels(tile);
+  if (tile.kind === "vector") return renderVector(tile);
   return renderChannel(tile, channel ?? "mask");
 }
 

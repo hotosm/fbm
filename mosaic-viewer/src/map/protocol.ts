@@ -5,24 +5,31 @@ import { diffTiles } from "@/core/diff";
 import { type ChannelName } from "@/core/manifest";
 import { OUTSIDE_SOLID_TILE, OUTSIDE_TILE } from "@/core/outside";
 import { type RgbaTile } from "@/core/raster";
-import { MIN_ZOOM, TILE_PX, ZOOM } from "@/core/tile";
+import { MAX_VECTOR_ZOOM, MIN_ZOOM, TILE_PX, type TileKey, ZOOM } from "@/core/tile";
 import { type TileSource } from "@/sources/types";
 
 import { encodePng, renderTile } from "./render";
+import { drawBuildings } from "./vector";
 
 const SCHEME = "mosaic";
 
 interface Registered {
   readonly source: TileSource;
   readonly channel?: ChannelName;
+  // geometry, drawn by the protocol at whatever zoom is asked for instead of being a raster that only exists at z19
+  readonly vector?: boolean;
 }
 
 // layer id -> where its tiles come from; the map only ever sees mosaic://<layer id>/<project>/{z}/{x}/{y} URLs
 const registry = new Map<string, Registered>();
 let empty: Promise<ArrayBuffer> | undefined;
 
-export function registerSource(layerId: string, source: TileSource, channel?: ChannelName): void {
-  registry.set(layerId, channel ? { source, channel } : { source });
+export function registerSource(
+  layerId: string,
+  source: TileSource,
+  options: { channel?: ChannelName; vector?: boolean } = {},
+): void {
+  registry.set(layerId, { source, ...options });
 }
 
 // a `diff:<key a>|<key b>` layer is made on request from two registered ones, so it needs no registration of its own
@@ -58,6 +65,34 @@ function sharedBitmap(tile: RgbaTile): Promise<ImageBitmap> | undefined {
     shared.set(tile, bitmap);
   }
   return bitmap;
+}
+
+// the z19 tiles of the project that lie under tile (z, x, y): one for z >= 19, 4^(19 - z) for a coarser zoom
+function z19Keys(projectId: number, z: number, x: number, y: number): TileKey[] {
+  if (z >= ZOOM) {
+    const d = 2 ** (z - ZOOM);
+    return [{ projectId, x: Math.floor(x / d), y: Math.floor(y / d) }];
+  }
+  const n = 2 ** (ZOOM - z);
+  return Array.from({ length: n * n }, (_, i) => ({ projectId, x: x * n + (i % n), y: y * n + Math.floor(i / n) }));
+}
+
+// ground-truth geometry drawn straight onto the tile asked for; null when the project has nothing there
+async function drawVector(
+  reg: Registered,
+  projectId: number,
+  z: number,
+  x: number,
+  y: number,
+  signal: AbortSignal,
+): Promise<Uint8ClampedArray | null> {
+  const found = await Promise.all(z19Keys(projectId, z, x, y).map((key) => reg.source.getTile(key, signal)));
+  const tiles = found.filter((t) => t?.kind === "vector");
+  if (tiles.length === 0 || signal.aborted) return null;
+  const ctx = new OffscreenCanvas(TILE_PX, TILE_PX).getContext("2d");
+  if (!ctx) throw new Error("2d canvas unavailable");
+  drawBuildings(ctx, tiles, z, x, y);
+  return ctx.getImageData(0, 0, TILE_PX, TILE_PX).data;
 }
 
 // a tile at z < 19 is its 2^d x 2^d z19 descendants drawn into one 256 px tile; absent descendants stay transparent
@@ -141,14 +176,17 @@ export function installTileProtocol(): void {
     // an empty PNG rather than an error keeps MapLibre quiet for tiles the source simply does not have
     empty ??= encodePng(new Uint8ClampedArray(4), 1);
     const level = Number(z);
-    if (!reg || level > ZOOM || level < MIN_ZOOM) return { data: (await empty).slice(0) };
+    if (!reg || level > (reg.vector ? MAX_VECTOR_ZOOM : ZOOM) || level < MIN_ZOOM)
+      return { data: (await empty).slice(0) };
     const pid = Number(project);
     const rgba = await counted(() =>
-      level === ZOOM
-        ? reg.source
-            .getTile({ projectId: pid, x: Number(x), y: Number(y) }, abort.signal)
-            .then((t) => (t ? renderTile(t, reg.channel) : null))
-        : composite(reg, pid, level, Number(x), Number(y), abort.signal),
+      reg.vector
+        ? drawVector(reg, pid, level, Number(x), Number(y), abort.signal)
+        : level === ZOOM
+          ? reg.source
+              .getTile({ projectId: pid, x: Number(x), y: Number(y) }, abort.signal)
+              .then((t) => (t ? renderTile(t, reg.channel) : null))
+          : composite(reg, pid, level, Number(x), Number(y), abort.signal),
     );
     return { data: rgba ? await encodePng(rgba) : (await empty).slice(0) };
   });

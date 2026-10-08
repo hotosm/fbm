@@ -13,17 +13,20 @@ export interface ChannelTile {
   readonly data: Uint8Array; // size * size
 }
 
-// ground truth as one building index per pixel (0 = background); `buildings[i - 1]` says which OSM feature index i is
-export interface BuildingRef {
-  readonly osmType: string;
+// ground truth as geometry rather than pixels: each building's rings in the pixel coordinates of one z19 tile (0..256, fractional), so
+// it can be drawn at any zoom without the blockiness of a raster. `edges` are the parts of the outline that are real: the cuts where
+// the data was clipped to the tile's border are left out, so a building that spans several tiles is not scored by their seams
+export interface VectorBuilding {
   readonly osmId: number;
+  readonly rings: readonly (readonly (readonly [number, number])[])[];
+  readonly edges: readonly (readonly (readonly [number, number])[])[];
 }
 
-export interface LabelTile {
-  readonly kind: "label";
-  readonly size: number;
-  readonly data: Uint16Array; // size * size
-  readonly buildings: readonly BuildingRef[];
+export interface VectorTile {
+  readonly kind: "vector";
+  readonly x: number; // z19 tile
+  readonly y: number;
+  readonly buildings: readonly VectorBuilding[];
 }
 
-export type Tile = RgbaTile | ChannelTile | LabelTile;
+export type Tile = RgbaTile | ChannelTile | VectorTile;

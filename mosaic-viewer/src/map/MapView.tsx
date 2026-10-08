@@ -1,10 +1,10 @@
 import "maplibre-gl/dist/maplibre-gl.css";
 
-import { Map as MapLibre, type MapMouseEvent, type RasterSourceSpecification, setWorkerUrl } from "maplibre-gl";
+import { Map as MapLibre, type RasterSourceSpecification, setWorkerUrl } from "maplibre-gl";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { useEffect, useRef } from "react";
 
-import { MIN_ZOOM, ZOOM } from "@/core/tile";
+import { MAX_VECTOR_ZOOM, MIN_ZOOM, ZOOM } from "@/core/tile";
 import { layerKey, type LayerSpec, type PaneLayer } from "@/state/layers";
 import { type Camera } from "@/state/session";
 
@@ -22,7 +22,6 @@ export interface MapViewProps {
   readonly oamUrl: string | undefined;
   readonly camera: Camera;
   readonly onCamera: (c: Camera) => void;
-  readonly onClick: (lat: number, lon: number) => void;
 }
 
 const sourceId = (key: string): string => `src:${key}`;
@@ -50,7 +49,8 @@ function sourceFor(
             tiles: [tileUrl(layerKey(spec), projectId)],
             tileSize: 256,
             minzoom: MIN_ZOOM,
-            maxzoom: ZOOM,
+            // ground truth is geometry, drawn afresh at every zoom down to the map's last; the rest are z19 rasters enlarged past it
+            maxzoom: spec.kind === "gt" ? MAX_VECTOR_ZOOM : ZOOM,
           };
   }
 }
@@ -114,9 +114,6 @@ export function MapView(props: MapViewProps): React.JSX.Element {
       if ((e as { originalEvent?: unknown }).originalEvent === undefined) return;
       const c = m.getCenter();
       latest.current.onCamera({ lat: c.lat, lon: c.lng, zoom: m.getZoom() });
-    });
-    m.on("click", (e: MapMouseEvent) => {
-      latest.current.onClick(e.lngLat.lat, e.lngLat.lng);
     });
     return () => {
       m.remove();

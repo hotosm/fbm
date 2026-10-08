@@ -113,7 +113,6 @@ export function CompareView({ pm }: { pm: ProjectMap }): React.JSX.Element {
     oamUrl: pm.oamUrl,
     camera,
     onCamera: setCamera,
-    onClick: () => undefined,
   };
   const name = (id: string): string =>
     (subject === "models"

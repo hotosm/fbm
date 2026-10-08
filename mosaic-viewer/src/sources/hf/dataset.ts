@@ -1,7 +1,8 @@
 import { withTask } from "@/core/activity";
+import { realEdges } from "@/core/geometry";
 import { OUTSIDE_TILE } from "@/core/outside";
-import { type BuildingRef, type LabelTile, type RgbaTile } from "@/core/raster";
-import { fillPolygon, type Ring } from "@/core/rasterize";
+import { type RgbaTile, type VectorTile } from "@/core/raster";
+import { type Ring } from "@/core/rasterize";
 import { TILE_PX, type TileKey, tileKeyId, toTile } from "@/core/tile";
 
 import { decodeImagery } from "../imagery";
@@ -88,24 +89,40 @@ function toPixelRings(coords: readonly (readonly (readonly [number, number])[])[
   );
 }
 
-export function rasterizeLabels(geojson: string, x: number, y: number): LabelTile {
+interface ParsedBuilding {
+  readonly osmId: number;
+  readonly rings: Ring[]; // every ring of every polygon of the feature, holes included
+}
+
+// one tile's label_geojson as buildings with rings in the tile's pixel coordinates
+function parseBuildings(geojson: string, x: number, y: number): ParsedBuilding[] {
   const features = (JSON.parse(geojson) as { features: GeoFeature[] }).features.filter((f) => f.geometry);
-  const data = new Uint16Array(TILE_PX * TILE_PX);
-  const buildings: BuildingRef[] = [];
-  features.forEach((f, i) => {
-    buildings.push({ osmType: f.properties.osm_type ?? "", osmId: f.properties.osm_id ?? 0 });
+  return features.map((f) => {
     const g = f.geometry as { type: string; coordinates: never };
     const polys = g.type === "MultiPolygon" ? (g.coordinates as never[][]) : [g.coordinates as never[]];
-    for (const poly of polys) fillPolygon(toPixelRings(poly, x, y), TILE_PX, i + 1, data);
+    return { osmId: f.properties.osm_id ?? 0, rings: polys.flatMap((poly) => toPixelRings(poly, x, y)) };
   });
-  return { kind: "label", size: TILE_PX, data, buildings };
+}
+
+// a tile's buildings as geometry, which the map draws at whatever zoom it is at, so edges stay sharp however far it is zoomed in
+export function vectorize(geojson: string, x: number, y: number): VectorTile {
+  return {
+    kind: "vector",
+    x,
+    y,
+    buildings: parseBuildings(geojson, x, y).map((b) => ({
+      osmId: b.osmId,
+      rings: b.rings,
+      edges: b.rings.flatMap((ring) => realEdges(ring)),
+    })),
+  };
 }
 
 export class HfDataset implements DatasetProvider {
   readonly id: string;
   readonly label: string;
   readonly imagery: TileSource<RgbaTile>;
-  readonly groundTruth: TileSource<LabelTile>;
+  readonly groundTruth: TileSource<VectorTile>;
   readonly coverage: TileSource<RgbaTile>;
   private readonly index: Promise<DatasetIndex>;
 
@@ -119,7 +136,7 @@ export class HfDataset implements DatasetProvider {
       label: "Outside the dataset",
       getTile: async (k) => ((await this.index).tiles.has(tileKeyId(k)) ? null : OUTSIDE_TILE),
     };
-    this.groundTruth = { id: `${spec.id}/gt`, label: "Ground truth", getTile: (k) => this.labelTile(k) };
+    this.groundTruth = { id: `${spec.id}/gt`, label: "Ground truth", getTile: (k) => this.vectorTile(k) };
   }
 
   private async load(): Promise<DatasetIndex> {
@@ -161,8 +178,8 @@ export class HfDataset implements DatasetProvider {
     return image?.bytes ? decodeImagery(image.bytes) : null;
   }
 
-  private async labelTile(key: TileKey): Promise<LabelTile | null> {
+  private async vectorTile(key: TileKey): Promise<VectorTile | null> {
     const geojson = await this.cell(key, "label_geojson");
-    return typeof geojson === "string" ? rasterizeLabels(geojson, key.x, key.y) : null;
+    return typeof geojson === "string" ? vectorize(geojson, key.x, key.y) : null;
   }
 }
