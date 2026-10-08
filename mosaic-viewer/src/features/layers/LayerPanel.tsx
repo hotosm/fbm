@@ -60,11 +60,10 @@ function RailRow({
       {/* laid out at full size at all times and faded, so nothing reflows or is cut off piece by piece while the panel widens */}
       <div
         aria-hidden={!open}
-        className={`w-36 shrink-0 transition-opacity duration-150 ${open ? "opacity-100 delay-75" : "pointer-events-none opacity-0"}`}
+        className={`w-36 shrink-0 transition-opacity duration-150 ${open ? "opacity-100" : "pointer-events-none opacity-0"}`}
       >
-        <div className={`truncate text-xs leading-4 ${l.visible ? "" : "text-muted"}`}>{label(l)}</div>
+        <div className={`mb-2 truncate text-xs leading-4 ${l.visible ? "" : "text-muted"}`}>{label(l)}</div>
         <Slider
-          className="mt-2"
           label={`${label(l)} opacity`}
           value={l.opacity}
           onChange={(opacity) => {
@@ -79,7 +78,7 @@ function RailRow({
         onClick={() => {
           onChange(key, { visible: !l.visible });
         }}
-        className={`grid size-9 shrink-0 place-items-center rounded-lg transition ${l.visible ? "bg-white/15 text-ink" : "text-muted hover:bg-white/10 hover:text-ink"}`}
+        className={`grid size-9 shrink-0 place-items-center rounded-lg transition ${l.visible ? "bg-white/15 text-ink" : "bg-white/[0.07] text-muted hover:bg-white/10 hover:text-ink"}`}
       >
         <LayerIcon layer={l} />
       </button>
@@ -88,7 +87,9 @@ function RailRow({
 }
 
 // the panel is padded 12 px on every side, the same step as the gaps between buttons and groups. Collapsed it is that padding around one
-// 36 px button plus its 1 px left border (12 + 36 + 12 + 1); open it also holds the 144 px name and slider and an 8 px gap
+// 36 px button plus its 1 px left border (12 + 36 + 12 + 1); open it also holds the 144 px name and slider and an 8 px gap. Its rows
+// are always laid out at their open size inside a clipping wrapper, so only the panel's width changes while it opens and nothing inside
+// is measured or wrapped again on every frame
 const COLLAPSED = "w-[61px]";
 const OPEN = "w-[213px]";
 
@@ -104,7 +105,7 @@ export function LayerPanel(): React.JSX.Element {
     <div
       role="group"
       aria-label="Layers"
-      className={`${open ? OPEN : COLLAPSED} rounded-l-2xl border-y border-l border-line bg-surface-solid px-3 py-3 transition-[width] duration-200`}
+      className={`${open ? OPEN : COLLAPSED} rounded-l-2xl border-y border-l border-line bg-surface-solid px-3 py-3 transition-[width] duration-150 ease-out`}
       onPointerEnter={() => {
         setHovered(true);
       }}
@@ -119,25 +120,26 @@ export function LayerPanel(): React.JSX.Element {
         if (!e.currentTarget.contains(e.relatedTarget)) setKeyboard(false);
       }}
     >
-      {/* clipping here, inside the padding, so the hidden names and sliders cannot show in it while the rail is collapsed */}
-      <div className="overflow-hidden">
-        {LAYER_GROUPS.map(({ id, title }) => {
-          const group = layers.filter((l) => layerGroup(l.spec) === id);
-          if (group.length === 0) return null;
-          return (
-            <section
-              key={id}
-              aria-label={title}
-              className="border-t border-line first:border-t-0 [&:not(:first-child)]:mt-3 [&:not(:first-child)]:pt-3"
-            >
-              <ul className="space-y-3">
-                {[...group].reverse().map((l) => (
-                  <RailRow key={layerKey(l.spec)} layer={l} onChange={updateLayer} open={open} />
-                ))}
-              </ul>
-            </section>
-          );
-        })}
+      <div className="flex justify-end overflow-hidden">
+        <div className="w-[188px] shrink-0">
+          {LAYER_GROUPS.map(({ id, title }) => {
+            const group = layers.filter((l) => layerGroup(l.spec) === id);
+            if (group.length === 0) return null;
+            return (
+              <section
+                key={id}
+                aria-label={title}
+                className="border-t border-line first:border-t-0 [&:not(:first-child)]:mt-3 [&:not(:first-child)]:pt-3"
+              >
+                <ul className="space-y-3">
+                  {[...group].reverse().map((l) => (
+                    <RailRow key={layerKey(l.spec)} layer={l} onChange={updateLayer} open={open} />
+                  ))}
+                </ul>
+              </section>
+            );
+          })}
+        </div>
       </div>
     </div>
   );
