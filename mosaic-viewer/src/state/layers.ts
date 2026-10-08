@@ -1,12 +1,14 @@
 import { type ChannelName } from "@/core/manifest";
 
-// what a pane can show; `pred` layers name a prediction set and one of its channels
+// what a pane can show; `pred` layers name a prediction set and one of its channels. `imagery` and `gt` follow the selected dataset
+// unless they name one (the comparison view shows two at once), and `diff` is where two other layers agree and disagree
 export type LayerSpec =
   | { readonly kind: "osm" }
   | { readonly kind: "oam" }
-  | { readonly kind: "imagery" }
-  | { readonly kind: "gt" }
-  | { readonly kind: "pred"; readonly set: string; readonly channel: ChannelName };
+  | { readonly kind: "imagery"; readonly dataset?: string }
+  | { readonly kind: "gt"; readonly dataset?: string }
+  | { readonly kind: "pred"; readonly set: string; readonly channel: ChannelName }
+  | { readonly kind: "diff"; readonly a: LayerSpec; readonly b: LayerSpec };
 
 export interface PaneLayer {
   readonly spec: LayerSpec;
@@ -14,7 +16,19 @@ export interface PaneLayer {
   readonly opacity: number;
 }
 
-export const layerKey = (s: LayerSpec): string => (s.kind === "pred" ? `pred:${s.set}:${s.channel}` : s.kind);
+export function layerKey(s: LayerSpec): string {
+  switch (s.kind) {
+    case "pred":
+      return `pred:${s.set}:${s.channel}`;
+    case "imagery":
+    case "gt":
+      return s.dataset ? `${s.kind}@${s.dataset}` : s.kind;
+    case "diff":
+      return `diff:${layerKey(s.a)}|${layerKey(s.b)}`;
+    default:
+      return s.kind;
+  }
+}
 
 export type LayerGroup = "model" | "dataset" | "map";
 
@@ -26,7 +40,7 @@ export const LAYER_GROUPS: readonly { readonly id: LayerGroup; readonly title: s
 ];
 
 export function layerGroup(s: LayerSpec): LayerGroup {
-  if (s.kind === "pred") return "model";
+  if (s.kind === "pred" || s.kind === "diff") return "model";
   return s.kind === "gt" ? "dataset" : "map";
 }
 

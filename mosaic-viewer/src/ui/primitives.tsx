@@ -61,3 +61,39 @@ export function Slider({ label, value, onChange, className = "" }: SliderProps):
     />
   );
 }
+
+interface SegmentedProps<T extends string> {
+  readonly label: string;
+  readonly options: readonly {
+    readonly id: T;
+    readonly label: string;
+    readonly icon?: LucideIcon;
+    readonly disabled?: boolean;
+  }[];
+  readonly value: T;
+  readonly onChange: (id: T) => void;
+}
+
+// a row of mutually exclusive choices that all stay visible
+export function Segmented<T extends string>({ label, options, value, onChange }: SegmentedProps<T>): React.JSX.Element {
+  return (
+    <div role="radiogroup" aria-label={label} className="flex rounded-lg bg-white/5 p-0.5">
+      {options.map(({ id, label: text, icon: Icon, disabled = false }) => (
+        <button
+          key={id}
+          type="button"
+          role="radio"
+          aria-checked={id === value}
+          disabled={disabled}
+          onClick={() => {
+            onChange(id);
+          }}
+          className="flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs text-muted transition hover:text-ink disabled:opacity-40 aria-checked:bg-white/15 aria-checked:text-ink"
+        >
+          {Icon && <Icon size={14} />}
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+}

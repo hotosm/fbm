@@ -10,6 +10,24 @@ import { registerSource } from "./protocol";
 // makes the data providers addressable by layer key from the tile protocol; the same cached sources serve the inspector
 export const cachedGt = new WeakMap<DatasetProvider, DatasetProvider["groundTruth"]>();
 
+// the cached sources of each dataset, kept for the page's lifetime and registered under both its own id (`gt@v0`, for layers that name a
+// dataset) and the plain `gt` / `imagery` keys when it is the selected one
+const perDataset = new Map<string, { imagery: DatasetProvider["imagery"]; gt: DatasetProvider["groundTruth"] }>();
+
+export function registerDataset(dataset: DatasetProvider): {
+  imagery: DatasetProvider["imagery"];
+  gt: DatasetProvider["groundTruth"];
+} {
+  let s = perDataset.get(dataset.id);
+  if (!s) {
+    s = { imagery: withCache(dataset.imagery, 256), gt: withCache(dataset.groundTruth, 256) };
+    perDataset.set(dataset.id, s);
+  }
+  registerSource(layerKey({ kind: "imagery", dataset: dataset.id }), s.imagery);
+  registerSource(layerKey({ kind: "gt", dataset: dataset.id }), s.gt);
+  return s;
+}
+
 export function useRegisterSources(
   dataset: DatasetProvider | null,
   predictions: PredictionProvider | null,
@@ -17,10 +35,10 @@ export function useRegisterSources(
 ): void {
   useEffect(() => {
     if (!dataset) return;
-    registerSource("imagery", withCache(dataset.imagery, 256));
-    const gt = withCache(dataset.groundTruth, 256);
-    cachedGt.set(dataset, gt);
+    const { imagery, gt } = registerDataset(dataset);
+    registerSource("imagery", imagery);
     registerSource("gt", gt);
+    cachedGt.set(dataset, gt);
   }, [dataset]);
 
   useEffect(() => {

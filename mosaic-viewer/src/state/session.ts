@@ -1,12 +1,11 @@
 import { create } from "zustand";
 
-import { HfDataset } from "@/sources/hf/dataset";
 import { discoverPredictions } from "@/sources/local/discover";
 import { type DataFolder, httpFolder, pickFolder } from "@/sources/local/folder";
 import { ParquetPredictions } from "@/sources/predictions";
 import { type DatasetProvider, type PredictionInfo, type PredictionProvider, type ProjectInfo } from "@/sources/types";
 
-import { DATASETS } from "./datasets";
+import { DATASETS, getDataset } from "./datasets";
 import { defaultLayers, layerKey, type PaneLayer } from "./layers";
 import { applyLayerPrefs, loadPrefs, mergeLayerPrefs, savePrefs } from "./prefs";
 
@@ -16,7 +15,10 @@ export interface Camera {
   readonly zoom: number;
 }
 
+export type View = "explore" | "compare";
+
 interface Session {
+  view: View;
   datasetId: string;
   dataset: DatasetProvider | null;
   projects: readonly ProjectInfo[];
@@ -31,6 +33,7 @@ interface Session {
   init: () => Promise<void>;
   selectDataset: (id: string) => Promise<void>;
   selectProject: (id: number, camera?: Camera) => void;
+  setView: (view: View) => void;
   selectModel: (id: string) => void;
   openFolder: () => Promise<void>;
   setCamera: (camera: Camera) => void;
@@ -55,6 +58,7 @@ function withModel(layers: readonly PaneLayer[], model: PredictionInfo | undefin
 const saved = loadPrefs();
 
 export const useSession = create<Session>((set, get) => ({
+  view: "explore",
   datasetId: DATASETS.find((d) => d.id === saved.datasetId)?.id ?? DATASETS[0]?.id ?? "",
   dataset: null,
   projects: [],
@@ -78,9 +82,8 @@ export const useSession = create<Session>((set, get) => ({
   },
 
   async selectDataset(id) {
-    const spec = DATASETS.find((d) => d.id === id);
-    if (!spec) return;
-    const dataset = new HfDataset(spec);
+    const dataset = getDataset(id);
+    if (!dataset) return;
     set({ datasetId: id, dataset, projects: [], error: null });
     try {
       const projects = await dataset.listProjects();
@@ -93,6 +96,10 @@ export const useSession = create<Session>((set, get) => ({
 
   selectProject: (projectId, camera) => {
     set((s) => ({ projectId, camera: camera ?? s.camera }));
+  },
+
+  setView: (view) => {
+    set({ view });
   },
 
   selectModel: (id) => {

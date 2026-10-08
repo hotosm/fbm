@@ -1,14 +1,16 @@
-import { Box, Database, FolderOpen, MapPin } from "lucide-react";
+import { Box, Database, FolderOpen, GitCompareArrows, MapPin, Telescope } from "lucide-react";
 import { useMemo } from "react";
 
 import { canPickFolder } from "@/sources/local/folder";
 import { DATASETS } from "@/state/datasets";
 import { useSession } from "@/state/session";
+import { type View } from "@/state/session";
 import { Dropdown } from "@/ui/Dropdown";
+import { Segmented } from "@/ui/primitives";
 
 export function TopBar({ onPickProject }: { onPickProject: (id: number) => void }): React.JSX.Element {
-  const { datasetId, projects, projectId, predictionList, modelId, folderName, error } = useSession();
-  const { selectDataset, selectModel, openFolder } = useSession.getState();
+  const { view, datasetId, projects, projectId, predictionList, modelId, folderName, error } = useSession();
+  const { setView, selectDataset, selectModel, openFolder } = useSession.getState();
   const datasets = useMemo(() => DATASETS.map((d) => ({ id: d.id, label: d.label })), []);
   const projectOptions = useMemo(
     () =>
@@ -27,6 +29,16 @@ export function TopBar({ onPickProject }: { onPickProject: (id: number) => void 
   return (
     <header className="z-30 flex h-12 shrink-0 items-center gap-1 border-b border-line bg-surface-solid px-3">
       <span className="mr-3 text-sm font-semibold tracking-wide">HOT mosaic</span>
+      <Segmented<View>
+        label="View"
+        value={view}
+        onChange={setView}
+        options={[
+          { id: "explore", label: "Explore", icon: Telescope },
+          { id: "compare", label: "Compare", icon: GitCompareArrows },
+        ]}
+      />
+      <span className="mx-2 h-5 w-px bg-line" />
       <Dropdown
         icon={MapPin}
         title="Project"
@@ -39,24 +51,28 @@ export function TopBar({ onPickProject }: { onPickProject: (id: number) => void 
         noneLabel={projects.length === 0 ? "Loading…" : "Choose a project"}
         width="w-96"
       />
-      <Dropdown
-        icon={Database}
-        title="Dataset"
-        options={datasets}
-        value={datasetId}
-        onChange={(id) => void selectDataset(id)}
-        width="w-64"
-      />
-      <Dropdown
-        icon={Box}
-        title="Model"
-        options={modelOptions}
-        value={modelId}
-        onChange={selectModel}
-        noneLabel="Open a folder to load models"
-        disabled={modelOptions.length === 0}
-        width="w-64"
-      />
+      {view === "explore" && (
+        <>
+          <Dropdown
+            icon={Database}
+            title="Dataset"
+            options={datasets}
+            value={datasetId}
+            onChange={(id) => void selectDataset(id)}
+            width="w-64"
+          />
+          <Dropdown
+            icon={Box}
+            title="Model"
+            options={modelOptions}
+            value={modelId}
+            onChange={selectModel}
+            noneLabel="Open a folder to load models"
+            disabled={modelOptions.length === 0}
+            width="w-64"
+          />
+        </>
+      )}
       <div className="ml-auto flex items-center gap-3 text-sm">
         {error && (
           <span className="max-w-sm truncate text-xs text-red-400" title={error}>

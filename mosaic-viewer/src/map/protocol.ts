@@ -1,5 +1,6 @@
 import { addProtocol } from "maplibre-gl";
 
+import { diffTiles } from "@/core/diff";
 import { type ChannelName } from "@/core/manifest";
 import { MIN_ZOOM, TILE_PX, ZOOM } from "@/core/tile";
 import { type TileSource } from "@/sources/types";
@@ -19,6 +20,26 @@ let empty: Promise<ArrayBuffer> | undefined;
 
 export function registerSource(layerId: string, source: TileSource, channel?: ChannelName): void {
   registry.set(layerId, channel ? { source, channel } : { source });
+}
+
+// a `diff:<key a>|<key b>` layer is made on request from two registered ones, so it needs no registration of its own
+function resolve(layerId: string): Registered | undefined {
+  const direct = registry.get(layerId);
+  if (direct || !layerId.startsWith("diff:")) return direct;
+  const [ka, kb] = layerId.slice("diff:".length).split("|");
+  const a = ka === undefined ? undefined : registry.get(ka);
+  const b = kb === undefined ? undefined : registry.get(kb);
+  if (!a || !b) return undefined;
+  return {
+    source: {
+      id: layerId,
+      label: layerId,
+      getTile: async (key, signal) => {
+        const [ta, tb] = await Promise.all([a.source.getTile(key, signal), b.source.getTile(key, signal)]);
+        return diffTiles(ta, tb);
+      },
+    },
+  };
 }
 
 export const tileUrl = (layerId: string, projectId: number): string =>
@@ -66,7 +87,7 @@ export function installTileProtocol(): void {
       string,
       string,
     ];
-    const reg = registry.get(decodeURIComponent(layer));
+    const reg = resolve(decodeURIComponent(layer));
     // an empty PNG rather than an error keeps MapLibre quiet for tiles the source simply does not have
     empty ??= encodePng(new Uint8ClampedArray(4), 1);
     const level = Number(z);

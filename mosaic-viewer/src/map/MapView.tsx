@@ -67,7 +67,7 @@ export function MapView(props: MapViewProps): React.JSX.Element {
     m.once("load", () => {
       ready.current = true;
     });
-    m.on("moveend", (e) => {
+    m.on("move", (e) => {
       // only user gestures drive the shared camera; programmatic jumps from other panes carry no originalEvent
       if ((e as { originalEvent?: unknown }).originalEvent === undefined) return;
       const c = m.getCenter();

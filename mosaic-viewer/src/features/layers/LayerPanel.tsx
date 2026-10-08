@@ -25,6 +25,7 @@ function LayerIcon({ layer }: { layer: PaneLayer }): React.JSX.Element {
     case "imagery":
       return <ImageIcon size={size} />;
     case "gt":
+    case "diff":
       return <Shapes size={size} />;
     case "pred":
       return layer.spec.channel === "boundary" ? (
