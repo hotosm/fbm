@@ -49,7 +49,6 @@ export function ExploreView({ pm }: { pm: ProjectMap }): React.JSX.Element {
         layers={layers}
         projectId={projectId}
         oamUrl={pm.oamUrl}
-        footprint={pm.footprint}
         camera={camera}
         onCamera={setCamera}
         onClick={(lat, lon) => void onClick(lat, lon)}

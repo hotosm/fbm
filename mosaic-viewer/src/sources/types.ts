@@ -24,7 +24,7 @@ export interface DatasetProvider {
   readonly id: string;
   readonly label: string;
   listProjects(): Promise<readonly ProjectInfo[]>;
-  // z19 tile coordinates of a project's tiles, for drawing its footprint at zooms below the dataset's
+  // z19 tile coordinates of a project's tiles, for finding where a project is
   tileXY(projectId: number): Promise<readonly (readonly [number, number])[]>;
   imagery: TileSource;
   groundTruth: TileSource;

@@ -111,7 +111,6 @@ export function CompareView({ pm }: { pm: ProjectMap }): React.JSX.Element {
   const mapProps: Omit<MapViewProps, "layers"> = {
     projectId,
     oamUrl: pm.oamUrl,
-    footprint: pm.footprint,
     camera,
     onCamera: setCamera,
     onClick: () => undefined,

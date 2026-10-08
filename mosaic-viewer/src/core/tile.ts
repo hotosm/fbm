@@ -2,7 +2,7 @@
 export const ZOOM = 19;
 export const TILE_PX = 256;
 // the coarsest zoom dataset layers are drawn at, by compositing the z19 tiles under each coarser tile (4^(19 - z) of them), so
-// lowering it costs quadratically more requests per tile; below it only the project footprint is shown
+// lowering it costs quadratically more requests per tile; below it the dataset is not drawn
 export const MIN_ZOOM = 16;
 
 export interface TileKey {

@@ -1,17 +1,10 @@
 import "maplibre-gl/dist/maplibre-gl.css";
 
-import type { Feature } from "geojson";
-import {
-  type GeoJSONSource,
-  Map as MapLibre,
-  type MapMouseEvent,
-  type RasterSourceSpecification,
-  setWorkerUrl,
-} from "maplibre-gl";
+import { Map as MapLibre, type MapMouseEvent, type RasterSourceSpecification, setWorkerUrl } from "maplibre-gl";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { useEffect, useRef } from "react";
 
-import { lat, lon, MIN_ZOOM, ZOOM } from "@/core/tile";
+import { MIN_ZOOM, ZOOM } from "@/core/tile";
 import { layerKey, type LayerSpec, type PaneLayer } from "@/state/layers";
 import { type Camera } from "@/state/session";
 
@@ -27,23 +20,12 @@ export interface MapViewProps {
   readonly layers: readonly PaneLayer[];
   readonly projectId: number | null;
   readonly oamUrl: string | undefined;
-  readonly footprint: readonly (readonly [number, number])[];
   readonly camera: Camera;
   readonly onCamera: (c: Camera) => void;
   readonly onClick: (lat: number, lon: number) => void;
 }
 
 const sourceId = (key: string): string => `src:${key}`;
-
-function rect([x, y]: readonly [number, number]): number[][] {
-  return [
-    [lon(x), lat(y)],
-    [lon(x + 1), lat(y)],
-    [lon(x + 1), lat(y + 1)],
-    [lon(x), lat(y + 1)],
-    [lon(x), lat(y)],
-  ];
-}
 
 // the raster source a layer is drawn from, or null while it has nothing to draw (no project yet, or no imagery for the project)
 function sourceFor(
@@ -59,8 +41,8 @@ function sourceFor(
         ? { type: "raster", tiles: [oamUrl], tileSize: 256, maxzoom: 22, attribution: "© OpenAerialMap" }
         : null;
     default:
-      // dataset tiles are z19; coarser ones down to MIN_ZOOM are composited from them, MapLibre overzooms beyond z19, and the
-      // footprint stands in below MIN_ZOOM
+      // dataset tiles are z19; coarser ones down to MIN_ZOOM are composited from them, MapLibre overzooms beyond z19, and below
+      // MIN_ZOOM there is nothing of the dataset to draw
       return projectId === null
         ? null
         : {
@@ -96,19 +78,12 @@ function partsFor(layer: PaneLayer, projectId: number | null, oamUrl: string | u
   ];
 }
 
-const footprintData = (footprint: MapViewProps["footprint"]): Feature => ({
-  type: "Feature",
-  properties: {},
-  geometry: { type: "MultiPolygon", coordinates: footprint.map((t) => [rect(t)]) },
-});
-
 // one MapLibre map showing a stack of layers. Layers are reconciled one by one against what is already on the map, so toggling visibility or opacity never reloads tiles, and replacing one layer (another channel, another model) leaves the others, basemap included, alone
 export function MapView(props: MapViewProps): React.JSX.Element {
   const host = useRef<HTMLDivElement>(null);
   const map = useRef<MapLibre | null>(null);
   // layer key -> the source it was added with; a layer is rebuilt only when its source changes
   const mounted = useRef(new Map<string, string>());
-  const footprintShown = useRef<MapViewProps["footprint"] | null>(null);
   const ready = useRef(false);
   const latest = useRef(props);
   useEffect(() => {
@@ -147,13 +122,12 @@ export function MapView(props: MapViewProps): React.JSX.Element {
       m.remove();
       map.current = null;
       layersMounted.clear();
-      footprintShown.current = null;
       ready.current = false;
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps -- the map is created once; later camera changes go through the effect below
 
   // follow the shared camera when another pane moved it
-  const { camera, layers, projectId, oamUrl, footprint } = props;
+  const { camera, layers, projectId, oamUrl } = props;
   useEffect(() => {
     const m = map.current;
     if (!m) return;
@@ -191,33 +165,9 @@ export function MapView(props: MapViewProps): React.JSX.Element {
         restack = true;
       }
 
-      // the project's outline, shown below the data's zooms; its data follows the project, the layer stays
-      if (projectId === null) {
-        if (m.getLayer("footprint-fill")) m.removeLayer("footprint-fill");
-        if (m.getSource("footprint")) m.removeSource("footprint");
-        footprintShown.current = null;
-      } else {
-        const source = m.getSource<GeoJSONSource>("footprint");
-        if (!source) {
-          m.addSource("footprint", { type: "geojson", data: footprintData(footprint) });
-          m.addLayer({
-            id: "footprint-fill",
-            type: "fill",
-            source: "footprint",
-            maxzoom: MIN_ZOOM,
-            paint: { "fill-color": "#3b82f6", "fill-opacity": 0.35, "fill-antialias": false },
-          });
-          footprintShown.current = footprint;
-        } else if (footprintShown.current !== footprint) {
-          void source.setData(footprintData(footprint));
-          footprintShown.current = footprint;
-        }
-      }
-
-      // new layers land on top, so restack bottom to top in the order asked for, with the outline last
+      // new layers land on top, so restack bottom to top in the order asked for
       if (restack) {
         for (const { key } of wanted) m.moveLayer(`lyr:${key}`);
-        if (m.getLayer("footprint-fill")) m.moveLayer("footprint-fill");
       }
       for (const { layer, key, opacity } of wanted) {
         m.setLayoutProperty(`lyr:${key}`, "visibility", layer.visible ? "visible" : "none");
@@ -227,7 +177,7 @@ export function MapView(props: MapViewProps): React.JSX.Element {
     // isStyleLoaded() is false whenever tiles are in flight, so it cannot gate changes; only the first load needs waiting for
     if (ready.current) sync();
     else m.once("load", sync);
-  }, [layers, projectId, oamUrl, footprint]);
+  }, [layers, projectId, oamUrl]);
 
   // maplibre-gl.css gives the map element `position: relative`, which would beat an `absolute` class on it, so a wrapper does the sizing
   return (
