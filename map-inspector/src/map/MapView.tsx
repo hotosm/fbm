@@ -14,7 +14,9 @@ import { installTileProtocol, tileUrl } from "./protocol";
 setWorkerUrl(workerUrl);
 installTileProtocol();
 
-const OSM = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+// OpenStreetMap France's mirror of the standard style. tile.openstreetmap.org answers pages on some domains, hot-map.heimdal.dev among
+// them, with an "Access blocked" tile instead of the map, so the street map is served from here, over its three hosts
+const OSM = ["a", "b", "c"].map((s) => `https://${s}.tile.openstreetmap.fr/osmfr/{z}/{x}/{y}.png`);
 
 export interface MapViewProps {
   readonly layers: readonly PaneLayer[];
@@ -34,7 +36,13 @@ function sourceFor(
 ): RasterSourceSpecification | null {
   switch (spec.kind) {
     case "osm":
-      return { type: "raster", tiles: [OSM], tileSize: 256, maxzoom: 19, attribution: "© OpenStreetMap" };
+      return {
+        type: "raster",
+        tiles: OSM,
+        tileSize: 256,
+        maxzoom: 20,
+        attribution: "© OpenStreetMap contributors, tiles by OpenStreetMap France",
+      };
     case "oam":
       return oamUrl
         ? { type: "raster", tiles: [oamUrl], tileSize: 256, maxzoom: 22, attribution: "© OpenAerialMap" }
