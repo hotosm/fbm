@@ -31,7 +31,7 @@ interface Session {
   init: () => Promise<void>;
   selectDataset: (id: string) => Promise<void>;
   selectProject: (id: number, camera?: Camera) => void;
-  selectModel: (id: string | null) => void;
+  selectModel: (id: string) => void;
   openFolder: () => Promise<void>;
   setCamera: (camera: Camera) => void;
   updateLayer: (key: string, patch: Partial<Pick<PaneLayer, "visible" | "opacity">>) => void;
@@ -135,8 +135,9 @@ useSession.subscribe((s) => {
 async function attachFolder(folder: DataFolder): Promise<void> {
   const predictions = new ParquetPredictions(await discoverPredictions(folder));
   const list = await predictions.list();
-  // the chosen (or remembered) model carries over if this folder has a model of that name, and is dropped if it does not
-  const model = list.find((p) => p.id === useSession.getState().modelId);
+  // the chosen (or remembered) model carries over if this folder has one of that name; otherwise the first model is picked, so there
+  // is always a model on screen when there is one to show
+  const model = list.find((p) => p.id === useSession.getState().modelId) ?? list[0];
   useSession.setState((s) => ({
     predictions,
     predictionList: list,

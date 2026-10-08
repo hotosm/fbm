@@ -53,10 +53,7 @@ export function TopBar({ onPickProject }: { onPickProject: (id: number) => void 
         options={modelOptions}
         value={modelId}
         onChange={selectModel}
-        onClear={() => {
-          selectModel(null);
-        }}
-        noneLabel={modelOptions.length === 0 ? "Open a folder to load models" : "None"}
+        noneLabel="Open a folder to load models"
         disabled={modelOptions.length === 0}
         width="w-64"
       />
