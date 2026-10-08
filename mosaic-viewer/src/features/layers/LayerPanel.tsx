@@ -44,7 +44,7 @@ type Change = (key: string, patch: Partial<Pick<PaneLayer, "visible" | "opacity"
 function RailRow({ layer: l, onChange }: { layer: PaneLayer; onChange: Change }): React.JSX.Element {
   const key = layerKey(l.spec);
   return (
-    <li className="flex h-9 items-center justify-end gap-2 pl-3">
+    <li className="flex h-9 items-center justify-end gap-2">
       <div className="w-36 shrink-0">
         <div className={`flex items-baseline justify-between text-xs leading-4 ${l.visible ? "" : "text-muted"}`}>
           <span className="truncate">{label(l)}</span>
@@ -78,9 +78,10 @@ function RailRow({ layer: l, onChange }: { layer: PaneLayer; onChange: Change })
   );
 }
 
-// widths of the collapsed rail (one 36 px button plus the panel's 1 px left border) and of the open one (12 + 144 + 8 + 36 + 1)
-const COLLAPSED = "w-[37px]";
-const OPEN = "w-[201px]";
+// the panel is padded 12 px on every side, the same step as the gaps between buttons and groups. Collapsed it is that padding around one
+// 36 px button plus its 1 px left border (12 + 36 + 12 + 1); open it also holds the 144 px name and slider and an 8 px gap
+const COLLAPSED = "w-[61px]";
+const OPEN = "w-[213px]";
 
 export function LayerPanel(): React.JSX.Element {
   const layers = useSession((s) => s.layers);
@@ -91,7 +92,7 @@ export function LayerPanel(): React.JSX.Element {
 
   return (
     <Panel
-      className={`${open ? OPEN : COLLAPSED} overflow-hidden rounded-r-none border-r-0 py-3 transition-[width] duration-200`}
+      className={`${open ? OPEN : COLLAPSED} rounded-r-none border-r-0 px-3 py-3 transition-[width] duration-200`}
       onPointerEnter={() => {
         setHovered(true);
       }}
@@ -106,23 +107,26 @@ export function LayerPanel(): React.JSX.Element {
         if (!e.currentTarget.contains(e.relatedTarget)) setKeyboard(false);
       }}
     >
-      {LAYER_GROUPS.map(({ id, title }) => {
-        const group = layers.filter((l) => layerGroup(l.spec) === id);
-        if (group.length === 0) return null;
-        return (
-          <section
-            key={id}
-            aria-label={title}
-            className="border-t border-line first:border-t-0 [&:not(:first-child)]:mt-3 [&:not(:first-child)]:pt-3"
-          >
-            <ul className="space-y-3">
-              {[...group].reverse().map((l) => (
-                <RailRow key={layerKey(l.spec)} layer={l} onChange={updateLayer} />
-              ))}
-            </ul>
-          </section>
-        );
-      })}
+      {/* clipping here, inside the padding, so the hidden names and sliders cannot show in it while the rail is collapsed */}
+      <div className="overflow-hidden">
+        {LAYER_GROUPS.map(({ id, title }) => {
+          const group = layers.filter((l) => layerGroup(l.spec) === id);
+          if (group.length === 0) return null;
+          return (
+            <section
+              key={id}
+              aria-label={title}
+              className="border-t border-line first:border-t-0 [&:not(:first-child)]:mt-3 [&:not(:first-child)]:pt-3"
+            >
+              <ul className="space-y-3">
+                {[...group].reverse().map((l) => (
+                  <RailRow key={layerKey(l.spec)} layer={l} onChange={updateLayer} />
+                ))}
+              </ul>
+            </section>
+          );
+        })}
+      </div>
     </Panel>
   );
 }
