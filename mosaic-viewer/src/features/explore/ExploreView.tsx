@@ -13,7 +13,7 @@ export function ExploreView({ pm }: { pm: ProjectMap }): React.JSX.Element {
   return (
     <main className="relative min-h-0 flex-1">
       <MapView layers={layers} projectId={projectId} oamUrl={pm.oamUrl} camera={camera} onCamera={setCamera} />
-      <div className="absolute right-0 top-3 z-10">
+      <div className="absolute right-0 top-0 z-10">
         <LayerPanel />
       </div>
     </main>

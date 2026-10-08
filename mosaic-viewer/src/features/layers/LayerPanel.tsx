@@ -3,7 +3,7 @@ import { useState } from "react";
 
 import { LAYER_GROUPS, layerGroup, layerKey, type PaneLayer } from "@/state/layers";
 import { useSession } from "@/state/session";
-import { Panel, Slider } from "@/ui/primitives";
+import { Slider } from "@/ui/primitives";
 
 const NAMES: Record<string, string> = {
   osm: "OpenStreetMap",
@@ -67,7 +67,7 @@ function RailRow({ layer: l, onChange }: { layer: PaneLayer; onChange: Change })
         onClick={() => {
           onChange(key, { visible: !l.visible });
         }}
-        className={`grid size-9 shrink-0 place-items-center rounded-lg transition ${l.visible ? "bg-accent/25 text-ink" : "text-muted hover:bg-white/10 hover:text-ink"}`}
+        className={`grid size-9 shrink-0 place-items-center rounded-lg transition ${l.visible ? "bg-white/15 text-ink" : "text-muted hover:bg-white/10 hover:text-ink"}`}
       >
         <LayerIcon layer={l} />
       </button>
@@ -88,8 +88,11 @@ export function LayerPanel(): React.JSX.Element {
   const open = hovered || keyboard;
 
   return (
-    <Panel
-      className={`${open ? OPEN : COLLAPSED} rounded-r-none border-r-0 px-3 py-3 transition-[width] duration-200`}
+    // the same chrome as the top bar: solid, flat, a hairline border, no corners; it hangs from the bar's bottom edge at the map's side
+    <div
+      role="group"
+      aria-label="Layers"
+      className={`${open ? OPEN : COLLAPSED} border-b border-l border-line bg-surface-solid px-3 py-3 transition-[width] duration-200`}
       onPointerEnter={() => {
         setHovered(true);
       }}
@@ -124,6 +127,6 @@ export function LayerPanel(): React.JSX.Element {
           );
         })}
       </div>
-    </Panel>
+    </div>
   );
 }
