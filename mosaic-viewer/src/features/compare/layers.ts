@@ -1,7 +1,7 @@
 import { type ChannelName, CHANNELS } from "@/core/manifest";
 import { type PredictionInfo } from "@/sources/types";
 import { type CompareConfig, type Pair } from "@/state/compare";
-import { layerKey, type LayerSpec, type PaneLayer } from "@/state/layers";
+import { COVERAGE_OPACITY, GT_OPACITY, layerKey, type LayerSpec, type PaneLayer } from "@/state/layers";
 
 // ids of what each side shows: prediction sets when comparing models, dataset ids when comparing datasets
 export type Sides = Pair<string>;
@@ -46,8 +46,9 @@ export function compareLayers(c: CompareConfig, sides: Sides, channel: ChannelNa
     layer({ kind: "imagery", dataset: datasetId }, c.base === "imagery", 1),
   ];
   const veil = (side: "a" | "b", visible = true): PaneLayer =>
-    layer({ kind: "coverage", dataset: datasetOf(side) }, visible, 1);
-  const under = c.subject === "models" && c.groundTruth ? [layer({ kind: "gt", dataset: datasetId }, true, 0.5)] : [];
+    layer({ kind: "coverage", dataset: datasetOf(side) }, visible, COVERAGE_OPACITY);
+  const under =
+    c.subject === "models" && c.groundTruth ? [layer({ kind: "gt", dataset: datasetId }, true, GT_OPACITY)] : [];
   const a = contentSpec(c, sides.a, channel);
   const b = contentSpec(c, sides.b, channel);
   const stack = (veils: PaneLayer[], ...content: PaneLayer[]): PaneLayer[] => [...base, ...veils, ...under, ...content];

@@ -73,6 +73,29 @@ function sourceFor(
   }
 }
 
+interface Part {
+  readonly layer: PaneLayer;
+  readonly key: string; // also the id the map knows this part by
+  readonly source: RasterSourceSpecification;
+  readonly opacity: (layerOpacity: number) => number;
+}
+
+// what the map mounts for one layer: usually a single raster layer, but the veil over missing tiles is two. Black stripes follow the
+// opacity slider directly, and a solid black fill underneath is raised to the fourth power of it, so it is invisible while the stripes
+// show and takes over only near the maximum, where the whole veil ends up completely black
+function partsFor(layer: PaneLayer, projectId: number | null, oamUrl: string | undefined): Part[] {
+  const source = sourceFor(layer.spec, projectId, oamUrl);
+  if (!source) return [];
+  const key = layerKey(layer.spec);
+  const stripes: Part = { layer, key, source, opacity: (o) => o };
+  if (layer.spec.kind !== "coverage" || projectId === null) return [stripes];
+  const solidKey = `${key}~solid`;
+  return [
+    { layer, key: solidKey, source: { ...source, tiles: [tileUrl(solidKey, projectId)] }, opacity: (o) => o ** 4 },
+    stripes,
+  ];
+}
+
 const footprintData = (footprint: MapViewProps["footprint"]): Feature => ({
   type: "Feature",
   properties: {},
@@ -148,10 +171,9 @@ export function MapView(props: MapViewProps): React.JSX.Element {
     const m = map.current;
     if (!m) return;
     const sync = (): void => {
-      const wanted = layers.flatMap((layer) => {
-        const source = sourceFor(layer.spec, projectId, oamUrl);
-        return source ? [{ layer, key: layerKey(layer.spec), source, token: JSON.stringify(source) }] : [];
-      });
+      const wanted = layers.flatMap((layer) =>
+        partsFor(layer, projectId, oamUrl).map((part) => ({ ...part, token: JSON.stringify(part.source) })),
+      );
       const tokens = new Map(wanted.map((w) => [w.key, w.token]));
       let restack = false;
 
@@ -197,9 +219,9 @@ export function MapView(props: MapViewProps): React.JSX.Element {
         for (const { key } of wanted) m.moveLayer(`lyr:${key}`);
         if (m.getLayer("footprint-fill")) m.moveLayer("footprint-fill");
       }
-      for (const { layer, key } of wanted) {
+      for (const { layer, key, opacity } of wanted) {
         m.setLayoutProperty(`lyr:${key}`, "visibility", layer.visible ? "visible" : "none");
-        m.setPaintProperty(`lyr:${key}`, "raster-opacity", layer.opacity);
+        m.setPaintProperty(`lyr:${key}`, "raster-opacity", opacity(layer.opacity));
       }
     };
     // isStyleLoaded() is false whenever tiles are in flight, so it cannot gate changes; only the first load needs waiting for

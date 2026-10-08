@@ -1,8 +1,9 @@
 import { useEffect } from "react";
 
 import { CHANNELS } from "@/core/manifest";
+import { OUTSIDE_SOLID_TILE } from "@/core/outside";
 import { withCache } from "@/sources/cache";
-import { type DatasetProvider, type PredictionInfo, type PredictionProvider } from "@/sources/types";
+import { type DatasetProvider, type PredictionInfo, type PredictionProvider, type TileSource } from "@/sources/types";
 import { layerKey } from "@/state/layers";
 
 import { registerSource } from "./protocol";
@@ -12,6 +13,13 @@ export const cachedGt = new WeakMap<DatasetProvider, DatasetProvider["groundTrut
 
 // the cached sources of each dataset, kept for the page's lifetime and registered under both its own id (`gt@v0`, for layers that name a
 // dataset) and the plain `gt` / `imagery` keys when it is the selected one
+// the same places as a coverage source, but with the solid tile: the layer's second half, shown only near its slider's maximum
+const solidOf = (source: TileSource): TileSource => ({
+  ...source,
+  id: `${source.id}~solid`,
+  getTile: async (key, signal) => ((await source.getTile(key, signal)) ? OUTSIDE_SOLID_TILE : null),
+});
+
 const perDataset = new Map<string, { imagery: DatasetProvider["imagery"]; gt: DatasetProvider["groundTruth"] }>();
 
 export function registerDataset(dataset: DatasetProvider): {
@@ -25,7 +33,9 @@ export function registerDataset(dataset: DatasetProvider): {
   }
   registerSource(layerKey({ kind: "imagery", dataset: dataset.id }), s.imagery);
   registerSource(layerKey({ kind: "gt", dataset: dataset.id }), s.gt);
-  registerSource(layerKey({ kind: "coverage", dataset: dataset.id }), dataset.coverage);
+  const coverage = layerKey({ kind: "coverage", dataset: dataset.id });
+  registerSource(coverage, dataset.coverage);
+  registerSource(`${coverage}~solid`, solidOf(dataset.coverage));
   return s;
 }
 
@@ -40,6 +50,7 @@ export function useRegisterSources(
     registerSource("imagery", imagery);
     registerSource("gt", gt);
     registerSource("coverage", dataset.coverage);
+    registerSource("coverage~solid", solidOf(dataset.coverage));
     cachedGt.set(dataset, gt);
   }, [dataset]);
 

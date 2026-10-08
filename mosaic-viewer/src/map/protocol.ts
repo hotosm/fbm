@@ -2,7 +2,8 @@ import { addProtocol } from "maplibre-gl";
 
 import { diffTiles } from "@/core/diff";
 import { type ChannelName } from "@/core/manifest";
-import { OUTSIDE_TILE } from "@/core/outside";
+import { OUTSIDE_SOLID_TILE, OUTSIDE_TILE } from "@/core/outside";
+import { type RgbaTile } from "@/core/raster";
 import { MIN_ZOOM, TILE_PX, ZOOM } from "@/core/tile";
 import { type TileSource } from "@/sources/types";
 
@@ -46,9 +47,17 @@ function resolve(layerId: string): Registered | undefined {
 export const tileUrl = (layerId: string, projectId: number): string =>
   `${SCHEME}://${encodeURIComponent(layerId)}/${projectId}/{z}/{x}/{y}`;
 
-let outside: Promise<ImageBitmap> | undefined;
-const outsideBitmap = (): Promise<ImageBitmap> =>
-  (outside ??= createImageBitmap(new ImageData(new Uint8ClampedArray(OUTSIDE_TILE.data), TILE_PX, TILE_PX)));
+// the veil's two tiles are the same for every missing tile, so each is turned into a bitmap once and kept
+const shared = new Map<RgbaTile, Promise<ImageBitmap>>();
+function sharedBitmap(tile: RgbaTile): Promise<ImageBitmap> | undefined {
+  if (tile !== OUTSIDE_TILE && tile !== OUTSIDE_SOLID_TILE) return undefined;
+  let bitmap = shared.get(tile);
+  if (!bitmap) {
+    bitmap = createImageBitmap(new ImageData(new Uint8ClampedArray(tile.data), TILE_PX, TILE_PX));
+    shared.set(tile, bitmap);
+  }
+  return bitmap;
+}
 
 // a tile at z < 19 is its 2^d x 2^d z19 descendants drawn into one 256 px tile; absent descendants stay transparent
 async function composite(
@@ -72,15 +81,15 @@ async function composite(
       const dy = Math.floor(i / n);
       const tile = await reg.source.getTile({ projectId, x: x * n + dx, y: y * n + dy }, signal);
       if (!tile || signal.aborted) return;
-      // up to 4^d cells can be missing tiles, all identical, so that one bitmap is made once and kept
-      const shared = tile === OUTSIDE_TILE;
-      const bitmap = shared
-        ? await outsideBitmap()
-        : await createImageBitmap(
-            new ImageData(new Uint8ClampedArray(renderTile(tile, reg.channel)), TILE_PX, TILE_PX),
-          );
+      // up to 4^d cells can be missing tiles, all identical
+      const kept = tile.kind === "rgba" ? sharedBitmap(tile) : undefined;
+      const bitmap =
+        (await kept) ??
+        (await createImageBitmap(
+          new ImageData(new Uint8ClampedArray(renderTile(tile, reg.channel)), TILE_PX, TILE_PX),
+        ));
       ctx.drawImage(bitmap, dx * cell, dy * cell, cell, cell);
-      if (!shared) bitmap.close();
+      if (!kept) bitmap.close();
       any = true;
     }),
   );

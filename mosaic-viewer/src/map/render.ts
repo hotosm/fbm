@@ -34,7 +34,8 @@ function renderLabels(tile: LabelTile): Uint8ClampedArray {
       const v = data[y * size + x] ?? 0;
       if (!v) continue;
       const [r, g, b] = buildingRgb(tile.buildings[v - 1]?.osmId ?? 0);
-      // opaque 1 px edge where a neighbour belongs to another building (or none), translucent fill inside
+      // a 1 px edge where a neighbour belongs to another building (or none), in a darker shade of the fill. Both are opaque: how
+      // see-through the buildings are is the layer opacity's job alone, so at its maximum they cover what is underneath
       const edge =
         x === 0 ||
         y === 0 ||
@@ -44,7 +45,7 @@ function renderLabels(tile: LabelTile): Uint8ClampedArray {
         data[y * size + x + 1] !== v ||
         data[(y - 1) * size + x] !== v ||
         data[(y + 1) * size + x] !== v;
-      out.set([r, g, b, edge ? 255 : 150], (y * size + x) * 4);
+      out.set(edge ? [r * 0.55, g * 0.55, b * 0.55, 255] : [r, g, b, 255], (y * size + x) * 4);
     }
   }
   return out;

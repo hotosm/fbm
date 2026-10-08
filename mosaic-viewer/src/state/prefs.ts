@@ -2,6 +2,9 @@ import { layerKey, type LayerSpec, type PaneLayer } from "./layers";
 
 // what the viewer remembers between reloads, in localStorage. A shared link (URL hash) still wins over it for project and camera
 const KEY = "mosaic-viewer:prefs:v1";
+// 2: ground truth and the outside veil became opaque tiles, so opacities saved for them under version 1 would now look far too strong
+const VERSION = 2;
+const RESET_IN_V2 = new Set(["gt", "coverage"]);
 
 export interface LayerPref {
   readonly visible: boolean;
@@ -35,7 +38,9 @@ export function loadPrefs(): Prefs {
     const r = raw as Record<string, unknown>;
     const layers =
       typeof r.layers === "object" && r.layers !== null
-        ? Object.entries(r.layers).filter((e): e is [string, LayerPref] => isLayerPref(e[1]))
+        ? Object.entries(r.layers).filter(
+            (e): e is [string, LayerPref] => isLayerPref(e[1]) && (r.version === VERSION || !RESET_IN_V2.has(e[0])),
+          )
         : [];
     return {
       ...(typeof r.datasetId === "string" && { datasetId: r.datasetId }),
@@ -51,7 +56,7 @@ export function loadPrefs(): Prefs {
 
 export function savePrefs(prefs: Prefs): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify(prefs));
+    localStorage.setItem(KEY, JSON.stringify({ ...prefs, version: VERSION }));
   } catch {
     // storage full or blocked; the viewer works the same, it just forgets
   }

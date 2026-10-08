@@ -46,10 +46,15 @@ export function layerGroup(s: LayerSpec): LayerGroup {
   return s.kind === "gt" || s.kind === "coverage" ? "dataset" : "map";
 }
 
+// the tiles themselves are opaque, so how strong these look by default is set here: the veil shows its stripes and the buildings
+// about as strongly as the translucent tiles they replace
+export const COVERAGE_OPACITY = 0.7;
+export const GT_OPACITY = 0.35;
+
 export const defaultLayers = (): PaneLayer[] => [
   { spec: { kind: "osm" }, visible: true, opacity: 1 },
   { spec: { kind: "oam" }, visible: true, opacity: 1 },
   { spec: { kind: "imagery" }, visible: false, opacity: 1 },
-  { spec: { kind: "coverage" }, visible: true, opacity: 1 },
-  { spec: { kind: "gt" }, visible: true, opacity: 0.6 },
+  { spec: { kind: "coverage" }, visible: true, opacity: COVERAGE_OPACITY },
+  { spec: { kind: "gt" }, visible: true, opacity: GT_OPACITY },
 ];
