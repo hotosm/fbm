@@ -42,7 +42,7 @@ export function TopBar({ onPickProject }: { onPickProject: (id: number) => void 
       <span className="mx-2 h-5 w-px bg-line" />
       <Dropdown
         icon={MapPin}
-        title="Project"
+        title="Map"
         options={projectOptions}
         value={projectId === null ? null : String(projectId)}
         onChange={(id) => {
@@ -52,14 +52,15 @@ export function TopBar({ onPickProject }: { onPickProject: (id: number) => void 
           toggleStar(Number(id));
         }}
         disabled={projects.length === 0}
-        noneLabel={projects.length === 0 ? "Loading…" : "Choose a project"}
+        noneLabel={projects.length === 0 ? "Loading…" : "Choose a map"}
         width="w-96"
       />
       {view === "explore" && (
         <>
           <Dropdown
             icon={Database}
-            title="Dataset"
+            title="Labels"
+            noun={{ one: "labels", many: "labels" }}
             options={datasets}
             value={datasetId}
             onChange={(id) => void selectDataset(id)}
@@ -67,11 +68,12 @@ export function TopBar({ onPickProject }: { onPickProject: (id: number) => void 
           />
           <Dropdown
             icon={Box}
-            title="Model"
+            title="Predictions"
+            noun={{ one: "predictions", many: "predictions" }}
             options={modelOptions}
             value={modelId}
             onChange={selectModel}
-            noneLabel="Open a folder to load models"
+            noneLabel="Open a folder to load predictions"
             disabled={modelOptions.length === 0}
             width="w-64"
           />

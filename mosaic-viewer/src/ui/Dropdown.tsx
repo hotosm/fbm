@@ -16,6 +16,8 @@ interface DropdownProps {
   readonly onChange: (id: string) => void;
   // when set, an entry that clears the choice is listed first
   readonly noneLabel?: string;
+  // how the list's entries are named in the placeholders ("Select map", "Search 93 maps"); the lower-cased title and its plural by default
+  readonly noun?: { readonly one: string; readonly many: string };
   readonly onClear?: () => void;
   // when set, every entry gets a star button, and starred entries are listed first under their own heading
   readonly onToggleStar?: (id: string) => void;
@@ -33,6 +35,7 @@ export function Dropdown({
   value,
   onChange,
   noneLabel,
+  noun = { one: title.toLowerCase(), many: `${title.toLowerCase()}s` },
   onClear,
   onToggleStar,
   width = "w-72",
@@ -109,7 +112,7 @@ export function Dropdown({
         <Icon size={15} className="shrink-0 text-muted" />
         <span className="flex min-w-0 flex-col items-start leading-tight">
           <span className="text-[10px] uppercase tracking-wider text-muted">{title}</span>
-          <span className="max-w-52 truncate">{current?.label ?? noneLabel ?? `Select ${title.toLowerCase()}`}</span>
+          <span className="max-w-52 truncate">{current?.label ?? noneLabel ?? `Select ${noun.one}`}</span>
         </span>
         <ChevronDown size={14} className="shrink-0 text-muted" />
       </button>
@@ -126,7 +129,7 @@ export function Dropdown({
                 onChange={(e) => {
                   setQuery(e.target.value);
                 }}
-                placeholder={`Search ${options.length} ${title.toLowerCase()}s`}
+                placeholder={`Search ${options.length} ${noun.many}`}
                 className="w-full bg-transparent outline-none placeholder:text-muted"
               />
             </label>

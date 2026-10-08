@@ -36,8 +36,8 @@ export type LayerGroup = "model" | "dataset" | "map";
 
 // the panel lists groups top-most first, matching the map's stacking
 export const LAYER_GROUPS: readonly { readonly id: LayerGroup; readonly title: string }[] = [
-  { id: "model", title: "Model" },
-  { id: "dataset", title: "Dataset" },
+  { id: "model", title: "Predictions" },
+  { id: "dataset", title: "Labels" },
   { id: "map", title: "Map" },
 ];
 

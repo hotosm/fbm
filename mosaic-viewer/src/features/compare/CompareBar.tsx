@@ -45,8 +45,8 @@ export function CompareBar({ sides, models, channels }: Props): React.JSX.Elemen
           set({ subject: id });
         }}
         options={[
-          { id: "models", label: "Models", icon: Box },
-          { id: "datasets", label: "Datasets", icon: Database },
+          { id: "models", label: "Predictions", icon: Box },
+          { id: "datasets", label: "Labels", icon: Database },
         ]}
       />
 
@@ -59,7 +59,7 @@ export function CompareBar({ sides, models, channels }: Props): React.JSX.Elemen
           onChange={(id) => {
             setSide("a", id);
           }}
-          noneLabel={subject === "models" ? "Open a folder to load models" : "No datasets"}
+          noneLabel={subject === "models" ? "Open a folder to load predictions" : "No labels"}
           disabled={options.length === 0}
           width="w-64"
         />
@@ -72,7 +72,7 @@ export function CompareBar({ sides, models, channels }: Props): React.JSX.Elemen
           onChange={(id) => {
             setSide("b", id);
           }}
-          noneLabel={subject === "models" ? "Open a folder to load models" : "No datasets"}
+          noneLabel={subject === "models" ? "Open a folder to load predictions" : "No labels"}
           disabled={options.length === 0}
           width="w-64"
         />
@@ -129,7 +129,7 @@ export function CompareBar({ sides, models, channels }: Props): React.JSX.Elemen
       {subject === "models" && (
         <IconButton
           icon={Shapes}
-          label="Show ground truth under the models"
+          label="Show ground truth under the predictions"
           active={groundTruth}
           onClick={() => {
             set({ groundTruth: !groundTruth });
@@ -138,7 +138,7 @@ export function CompareBar({ sides, models, channels }: Props): React.JSX.Elemen
       )}
 
       {subject === "datasets" && DATASETS.length < 2 && (
-        <span className="text-xs text-muted">Only one dataset is available so far</span>
+        <span className="text-xs text-muted">Only one set of labels is available so far</span>
       )}
     </div>
   );

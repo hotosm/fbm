@@ -129,7 +129,7 @@ export function CompareView({ pm }: { pm: ProjectMap }): React.JSX.Element {
       <main ref={stage} className="relative min-h-0 flex-1 overflow-hidden bg-black">
         {!sides || !layers ? (
           <p className="grid h-full place-items-center text-sm text-muted">
-            Open a folder with at least one model to compare models.
+            Open a folder with predictions to compare them.
           </p>
         ) : (
           <Stage
