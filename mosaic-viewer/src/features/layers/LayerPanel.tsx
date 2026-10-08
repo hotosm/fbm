@@ -48,6 +48,7 @@ function RailRow({ layer: l, onChange }: { layer: PaneLayer; onChange: Change })
       <div className="w-36 shrink-0">
         <div className={`truncate text-xs leading-4 ${l.visible ? "" : "text-muted"}`}>{label(l)}</div>
         <Slider
+          className="mt-1"
           label={`${label(l)} opacity`}
           value={l.opacity}
           onChange={(opacity) => {
