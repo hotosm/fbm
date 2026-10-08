@@ -1,5 +1,6 @@
 import { addProtocol } from "maplibre-gl";
 
+import { reportError, startTask, type Tracker } from "@/core/activity";
 import { diffTiles } from "@/core/diff";
 import { type ChannelName } from "@/core/manifest";
 import { OUTSIDE_SOLID_TILE, OUTSIDE_TILE } from "@/core/outside";
@@ -96,6 +97,36 @@ async function composite(
   return any ? ctx.getImageData(0, 0, TILE_PX, TILE_PX).data : null;
 }
 
+// everything the map is waiting for at once counts as one task whose total grows as requests arrive, so its progress is how much of
+// what has been asked for has come back. It stays open for a moment after the last request returns: the map often follows one wave of
+// requests with the next straight away (the layers of a model that just loaded), and that is one wait, not two
+const LINGER_MS = 600;
+let batch: Tracker | null = null;
+let outstanding = 0;
+let closing: ReturnType<typeof setTimeout> | undefined;
+
+async function counted<T>(work: () => Promise<T>): Promise<T> {
+  clearTimeout(closing);
+  batch ??= startTask("Loading map data");
+  batch.grow();
+  outstanding++;
+  const mine = batch;
+  try {
+    return await work();
+  } catch (e) {
+    reportError(e instanceof Error ? e.message : String(e));
+    throw e;
+  } finally {
+    mine.tick();
+    if (--outstanding === 0) {
+      closing = setTimeout(() => {
+        mine.end();
+        batch = null;
+      }, LINGER_MS);
+    }
+  }
+}
+
 export function installTileProtocol(): void {
   addProtocol(SCHEME, async (params, abort) => {
     const [layer, project, z, x, y] = params.url.slice(SCHEME.length + 3).split("/") as [
@@ -111,12 +142,13 @@ export function installTileProtocol(): void {
     const level = Number(z);
     if (!reg || level > ZOOM || level < MIN_ZOOM) return { data: (await empty).slice(0) };
     const pid = Number(project);
-    const rgba =
+    const rgba = await counted(() =>
       level === ZOOM
-        ? await reg.source
+        ? reg.source
             .getTile({ projectId: pid, x: Number(x), y: Number(y) }, abort.signal)
             .then((t) => (t ? renderTile(t, reg.channel) : null))
-        : await composite(reg, pid, level, Number(x), Number(y), abort.signal);
+        : composite(reg, pid, level, Number(x), Number(y), abort.signal),
+    );
     return { data: rgba ? await encodePng(rgba) : (await empty).slice(0) };
   });
 }

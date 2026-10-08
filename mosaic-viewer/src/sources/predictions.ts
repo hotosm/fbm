@@ -1,3 +1,4 @@
+import { withTask } from "@/core/activity";
 import { type ChannelName } from "@/core/manifest";
 import { unpack } from "@/core/quant";
 import { type ChannelTile } from "@/core/raster";
@@ -59,7 +60,7 @@ export class ParquetPredictions implements PredictionProvider {
   private index(spec: PredictionFileSpec): Promise<FileIndex> {
     let p = this.indexes.get(spec.id);
     if (!p) {
-      p = (async () => {
+      p = withTask(`Loading ${spec.label}`, null, async () => {
         const file = await openParquet(spec.source);
         const rows = new Map<string, number>();
         const ids = await readRows(file, ["project_id", "tile_id"], 0, file.numRows);
@@ -70,7 +71,7 @@ export class ParquetPredictions implements PredictionProvider {
           size: Number(file.kv.size ?? DEFAULT_SIZE),
           levels: Number(file.kv.levels ?? DEFAULT_LEVELS),
         };
-      })();
+      });
       this.indexes.set(spec.id, p);
     }
     return p;

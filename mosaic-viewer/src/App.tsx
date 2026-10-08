@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 
+import { LoadingIndicator } from "@/features/activity/LoadingIndicator";
 import { CompareView } from "@/features/compare/CompareView";
 import { ExploreView } from "@/features/explore/ExploreView";
 import { useProjectMap } from "@/features/project/useProjectMap";
@@ -23,9 +24,10 @@ export function App(): React.JSX.Element {
   const pm = useProjectMap();
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
+    <div className="relative flex h-full flex-col overflow-hidden">
       <TopBar onPickProject={(id) => void pm.pick(id)} />
       {view === "compare" ? <CompareView pm={pm} /> : <ExploreView pm={pm} />}
+      <LoadingIndicator />
     </div>
   );
 }

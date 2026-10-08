@@ -1,3 +1,4 @@
+import { startTask } from "@/core/activity";
 import { type ChannelName, CHANNELS, type Manifest } from "@/core/manifest";
 
 import { openParquet } from "../parquet";
@@ -23,18 +24,20 @@ export async function discoverPredictions(folder: DataFolder): Promise<Predictio
       })),
     );
   }
+  const parquets = files.filter((f) => f.endsWith(".parquet"));
+  const scan = startTask("Reading model files", parquets.length);
   const found = await Promise.all(
-    files
-      .filter((f) => f.endsWith(".parquet"))
-      .map(async (path): Promise<PredictionFileSpec | null> => {
-        const source = await folder.source(path);
-        const { metadata } = await openParquet(source);
-        const names = new Set(metadata.schema.map((s) => s.name));
-        const channels = CHANNELS.filter((c): c is ChannelName => names.has(c));
-        return channels.length && names.has("project_id") && names.has("tile_id")
-          ? { id: stem(path), label: stem(path), channels, source }
-          : null;
-      }),
+    parquets.map(async (path): Promise<PredictionFileSpec | null> => {
+      const source = await folder.source(path);
+      const { metadata } = await openParquet(source);
+      scan.tick();
+      const names = new Set(metadata.schema.map((s) => s.name));
+      const channels = CHANNELS.filter((c): c is ChannelName => names.has(c));
+      return channels.length && names.has("project_id") && names.has("tile_id")
+        ? { id: stem(path), label: stem(path), channels, source }
+        : null;
+    }),
   );
+  scan.end();
   return found.filter((f) => f !== null);
 }

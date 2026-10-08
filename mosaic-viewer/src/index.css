@@ -70,3 +70,16 @@ body,
 .slider:focus-visible::-moz-range-thumb {
   transform: scale(1.25);
 }
+
+/* a progress bar for work of unknown size: a segment sliding across the track */
+@keyframes indeterminate {
+  from {
+    left: -35%;
+  }
+  to {
+    left: 100%;
+  }
+}
+.indeterminate {
+  animation: indeterminate 1.2s ease-in-out infinite;
+}

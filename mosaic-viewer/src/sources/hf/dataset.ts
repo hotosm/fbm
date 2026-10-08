@@ -1,3 +1,4 @@
+import { withTask } from "@/core/activity";
 import { OUTSIDE_TILE } from "@/core/outside";
 import { type BuildingRef, type LabelTile, type RgbaTile } from "@/core/raster";
 import { fillPolygon, type Ring } from "@/core/rasterize";
@@ -31,7 +32,7 @@ const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const num = (v: unknown): number => Number(v);
 
 // one pass over the cheap columns of every file (about 5 KB each) tells where every (project, x, y) tile lives
-async function buildIndex(files: readonly ParquetFile[]): Promise<DatasetIndex> {
+async function buildIndex(files: readonly ParquetFile[], onFile: () => void): Promise<DatasetIndex> {
   const tiles = new Map<string, TileLocation>();
   const tileXY = new Map<number, [number, number][]>();
   const meta = new Map<number, { name: string; country: string; imageryUrl: string }>();
@@ -43,6 +44,7 @@ async function buildIndex(files: readonly ParquetFile[]): Promise<DatasetIndex> 
         0,
         file.numRows,
       );
+      onFile();
       rows.forEach((r, row) => {
         const projectId = num(r.project_id);
         const x = num(r.tile_x);
@@ -124,10 +126,19 @@ export class HfDataset implements DatasetProvider {
     const { repo, revision } = this.spec;
     const paths = this.spec.files ?? KNOWN_FILES[`${repo}@${revision}`];
     if (!paths) throw new Error(`no file list for ${repo}@${revision}: add \`files\` to its manifest entry`);
-    const files = await Promise.all(
-      paths.map((p) => openParquet({ kind: "url", url: hfResolveUrl(repo, revision, p) })),
-    );
-    return buildIndex(files);
+    // two steps per file: opening it, then reading its tile columns
+    return withTask("Loading dataset index", paths.length * 2, async (task) => {
+      const files = await Promise.all(
+        paths.map(async (p) => {
+          const file = await openParquet({ kind: "url", url: hfResolveUrl(repo, revision, p) });
+          task.tick();
+          return file;
+        }),
+      );
+      return buildIndex(files, () => {
+        task.tick();
+      });
+    });
   }
 
   async listProjects(): Promise<readonly ProjectInfo[]> {
