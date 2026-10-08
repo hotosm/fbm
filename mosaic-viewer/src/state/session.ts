@@ -1,5 +1,6 @@
 import { create } from "zustand";
 
+import { markAction } from "@/core/activity";
 import { discoverPredictions } from "@/sources/local/discover";
 import { type DataFolder, httpFolder, pickFolder } from "@/sources/local/folder";
 import { ParquetPredictions } from "@/sources/predictions";
@@ -75,6 +76,7 @@ export const useSession = create<Session>((set, get) => ({
   camera: { lat: 20, lon: 0, zoom: 2 },
 
   async init() {
+    markAction(); // opening the viewer is a load the user is waiting for
     try {
       await get().selectDataset(get().datasetId);
       const folder = await httpFolder();
@@ -87,6 +89,7 @@ export const useSession = create<Session>((set, get) => ({
   async selectDataset(id) {
     const dataset = getDataset(id);
     if (!dataset) return;
+    markAction();
     set({ datasetId: id, dataset, projects: [], error: null });
     try {
       const projects = await dataset.listProjects();
@@ -98,6 +101,7 @@ export const useSession = create<Session>((set, get) => ({
   },
 
   selectProject: (projectId, camera) => {
+    markAction();
     set((s) => ({ projectId, camera: camera ?? s.camera }));
   },
 
@@ -106,10 +110,12 @@ export const useSession = create<Session>((set, get) => ({
   },
 
   setView: (view) => {
+    markAction();
     set({ view });
   },
 
   selectModel: (id) => {
+    markAction();
     set((s) => ({
       modelId: id,
       layers: withModel(
@@ -120,6 +126,7 @@ export const useSession = create<Session>((set, get) => ({
   },
 
   async openFolder() {
+    markAction();
     try {
       await attachFolder(await pickFolder());
     } catch (e) {
@@ -132,6 +139,7 @@ export const useSession = create<Session>((set, get) => ({
   },
 
   updateLayer: (key, patch) => {
+    if (patch.visible !== undefined) markAction(); // showing a layer is what makes it load; its opacity never does
     set((s) => ({ layers: s.layers.map((l) => (layerKey(l.spec) === key ? { ...l, ...patch } : l)) }));
   },
 }));

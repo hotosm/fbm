@@ -1,52 +1,16 @@
-import { AlertCircle, Loader2 } from "lucide-react";
+import { AlertCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import { type Task, useActivity } from "@/core/activity";
+import { useActivity } from "@/core/activity";
 import { Panel } from "@/ui/primitives";
 
-const SLOW_MS = 1000; // quick loads are not announced; the indicator is for the ones that leave the map looking unchanged
+const SHOW_AFTER_MS = 200; // a load quicker than this is not worth announcing
 const ERROR_MS = 8000;
-const MAX_SHOWN = 3;
 
-function formatBytes(n: number): string {
-  if (n < 1e6) return `${Math.max(1, Math.round(n / 1e3))} KB`;
-  return `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB`;
-}
-
-function Row({ task }: { task: Task }): React.JSX.Element {
-  const known = task.total !== null && task.total > 0;
-  const fraction = known ? Math.min(1, task.done / task.total) : 0;
-  return (
-    <li className="flex flex-col gap-1">
-      <div className="flex items-baseline justify-between gap-4">
-        <span>{task.label}</span>
-        {known && (
-          <span className="text-xs text-muted tabular-nums">
-            {task.done} / {task.total}
-          </span>
-        )}
-      </div>
-      <div
-        role="progressbar"
-        aria-label={task.label}
-        {...(known ? { "aria-valuemin": 0, "aria-valuemax": task.total, "aria-valuenow": task.done } : {})}
-        className="relative h-1 overflow-hidden rounded-full bg-white/15"
-      >
-        {known ? (
-          <div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${fraction * 100}%` }} />
-        ) : (
-          <div className="indeterminate absolute inset-y-0 w-1/3 rounded-full bg-accent" />
-        )}
-      </div>
-    </li>
-  );
-}
-
-// says what the viewer is waiting for once that has taken a second, with how far along it is where that can be known (files of an
-// index, tiles of a view) and how much has been downloaded; and says so when something failed
+// "Loading" and a bar, for loads the user just asked for with a click; moving the map loads tiles too, but quietly. The bar fills as
+// the steps whose size is known complete (index files, tiles) and slides back and forth when nothing is known
 export function LoadingIndicator(): React.JSX.Element | null {
   const tasks = useActivity((s) => s.tasks);
-  const bytes = useActivity((s) => s.bytes);
   const error = useActivity((s) => s.error);
   const [now, setNow] = useState(0);
   const busy = tasks.length > 0 || error !== null;
@@ -56,15 +20,20 @@ export function LoadingIndicator(): React.JSX.Element | null {
     if (!busy) return;
     const timer = setInterval(() => {
       setNow(Date.now());
-    }, 250);
+    }, 100);
     return () => {
       clearInterval(timer);
     };
   }, [busy]);
 
-  const slow = tasks.filter((t) => now - t.startedAt > SLOW_MS).slice(0, MAX_SHOWN);
+  const waiting = tasks.filter((t) => t.driven && now - t.startedAt > SHOW_AFTER_MS);
   const failed = error !== null && now - error.at < ERROR_MS ? error.message : null;
-  if (slow.length === 0 && !failed) return null;
+  if (waiting.length === 0 && !failed) return null;
+
+  const measured = waiting.filter((t) => t.total !== null && t.total > 0);
+  const total = measured.reduce((n, t) => n + (t.total ?? 0), 0);
+  const done = measured.reduce((n, t) => n + t.done, 0);
+  const known = measured.length === waiting.length && total > 0;
 
   return (
     <div
@@ -72,23 +41,30 @@ export function LoadingIndicator(): React.JSX.Element | null {
       aria-live="polite"
       className="pointer-events-none absolute bottom-24 left-1/2 z-40 -translate-x-1/2"
     >
-      <Panel className="flex w-72 flex-col gap-2.5 px-3.5 py-3 text-sm">
-        {slow.length > 0 && (
+      <Panel className="flex w-40 flex-col gap-2 px-3 py-2.5 text-xs">
+        {waiting.length > 0 && (
           <>
-            <div className="flex items-center gap-2 text-muted">
-              <Loader2 size={14} className="animate-spin" />
-              <span className="text-xs">Downloading{bytes > 0 ? ` · ${formatBytes(bytes)} so far` : ""}</span>
+            <span>Loading</span>
+            <div
+              role="progressbar"
+              aria-label="Loading"
+              {...(known ? { "aria-valuemin": 0, "aria-valuemax": total, "aria-valuenow": done } : {})}
+              className="relative h-1 overflow-hidden rounded-full bg-white/15"
+            >
+              {known ? (
+                <div
+                  className="h-full rounded-full bg-accent transition-[width]"
+                  style={{ width: `${Math.min(1, done / total) * 100}%` }}
+                />
+              ) : (
+                <div className="indeterminate absolute inset-y-0 w-1/3 rounded-full bg-accent" />
+              )}
             </div>
-            <ul className="flex flex-col gap-2.5">
-              {slow.map((t) => (
-                <Row key={t.id} task={t} />
-              ))}
-            </ul>
           </>
         )}
         {failed && (
-          <p className="flex items-start gap-2 text-xs text-red-400">
-            <AlertCircle size={14} className="mt-0.5 shrink-0" />
+          <p className="flex items-start gap-1.5 text-red-400">
+            <AlertCircle size={13} className="mt-px shrink-0" />
             <span className="break-words">{failed}</span>
           </p>
         )}

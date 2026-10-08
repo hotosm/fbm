@@ -1,5 +1,6 @@
 import { create } from "zustand";
 
+import { markAction } from "@/core/activity";
 import { type ChannelName } from "@/core/manifest";
 
 import { DATASETS } from "./datasets";
@@ -53,14 +54,17 @@ export const useCompare = create<CompareStore>((set) => ({
   blinkPlaying: true,
 
   set: (patch) => {
+    markAction();
     set(patch);
   },
   setSide: (side, id) => {
+    markAction();
     set((s) =>
       s.subject === "models" ? { models: { ...s.models, [side]: id } } : { datasets: { ...s.datasets, [side]: id } },
     );
   },
   swap: () => {
+    markAction();
     set((s) => ({ models: { a: s.models.b, b: s.models.a }, datasets: { a: s.datasets.b, b: s.datasets.a } }));
   },
   setSwipe: (swipe) => {

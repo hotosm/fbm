@@ -1,6 +1,6 @@
 import { addProtocol } from "maplibre-gl";
 
-import { reportError, startTask, type Tracker } from "@/core/activity";
+import { actionIsRecent, reportError, startTask, type Tracker } from "@/core/activity";
 import { diffTiles } from "@/core/diff";
 import { type ChannelName } from "@/core/manifest";
 import { OUTSIDE_SOLID_TILE, OUTSIDE_TILE } from "@/core/outside";
@@ -108,6 +108,7 @@ let closing: ReturnType<typeof setTimeout> | undefined;
 async function counted<T>(work: () => Promise<T>): Promise<T> {
   clearTimeout(closing);
   batch ??= startTask("Loading map data");
+  if (actionIsRecent()) batch.drive();
   batch.grow();
   outstanding++;
   const mine = batch;

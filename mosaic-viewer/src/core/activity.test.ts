@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { addBytes, reportError, startTask, useActivity, withTask } from "./activity";
+import { ACTION_WINDOW_MS, markAction, reportError, startTask, useActivity, withTask } from "./activity";
 
 beforeEach(() => {
-  useActivity.setState({ tasks: [], bytes: 0, error: null });
+  vi.useRealTimers();
+  useActivity.setState({ tasks: [], actionAt: null, error: null });
 });
 
 describe("activity", () => {
@@ -24,16 +25,6 @@ describe("activity", () => {
     expect(useActivity.getState().tasks[0]?.total).toBe(4);
   });
 
-  it("counts downloaded bytes only while something is running", () => {
-    const a = startTask("a");
-    const b = startTask("b");
-    addBytes(100);
-    a.end();
-    expect(useActivity.getState().bytes).toBe(100);
-    b.end();
-    expect(useActivity.getState().bytes).toBe(0);
-  });
-
   it("ends a task that throws", async () => {
     await expect(
       withTask("fails", null, () => {
@@ -47,5 +38,29 @@ describe("activity", () => {
     reportError("first");
     reportError("second");
     expect(useActivity.getState().error?.message).toBe("second");
+  });
+});
+
+describe("driven tasks", () => {
+  it("are those that start soon after a click, and not before any, or long after", () => {
+    vi.useFakeTimers();
+    expect(startTask("pan").tick).toBeDefined();
+    expect(useActivity.getState().tasks[0]?.driven).toBe(false);
+
+    markAction();
+    startTask("click");
+    expect(useActivity.getState().tasks[1]?.driven).toBe(true);
+
+    vi.advanceTimersByTime(ACTION_WINDOW_MS + 1);
+    startTask("pan later");
+    expect(useActivity.getState().tasks[2]?.driven).toBe(false);
+  });
+
+  it("can be upgraded when a click lands while they run", () => {
+    const quiet = startTask("pan");
+    expect(useActivity.getState().tasks[0]?.driven).toBe(false);
+    markAction();
+    quiet.drive();
+    expect(useActivity.getState().tasks[0]?.driven).toBe(true);
   });
 });
