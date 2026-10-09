@@ -13,9 +13,10 @@ steps (by module name), e.g. `--steps image_quality` to test one cheaply.
 labels (see `pipeline.export`), ready to upload with `hf upload <repo> <out>/hf --repo-type dataset`.
 
 Outputs in `--out`:
-  results.csv   one row per tile: index, tile_id, dropped, dropped_by, <step>_confidence..., <step>_info...
+  results.csv   one row per tile: index, tile_id, project_id, dropped, dropped_by, <step>_confidence..., <step>_info...
                 (`index` is the row number in the split; `<step>_info` is the step's `info` dict as JSON)
-  labels.jsonl  final GeoJSON for every kept tile: {"index", "tile_id", "geojson"}
+  labels.jsonl  final GeoJSON for every kept tile: {"index", "tile_id", "project_id", "geojson"}
+A tile is identified by (tile_id, project_id): tiles where projects overlap share a tile_id.
   dropped/      the same two files for the dropped tiles only (labels as given to the dropping step), so the
                 viewer can show them as source `local:<out>/dropped`
 With `--full-dataset` (default out: outputs/full_dataset) these go in `<out>/<split>/`, plus the export in `<out>/hf/`.
@@ -57,7 +58,7 @@ def run(
     names = [_name(s) for s in steps]
     (out_dir / "dropped").mkdir(parents=True, exist_ok=True)
     n_kept = n_total = 0
-    header = ["index", "tile_id", "dropped", "dropped_by", *(f"{n}_confidence" for n in names), *(f"{n}_info" for n in names)]
+    header = ["index", "tile_id", "project_id", "dropped", "dropped_by", *(f"{n}_confidence" for n in names), *(f"{n}_info" for n in names)]
     with (
         (out_dir / "results.csv").open("w", newline="") as f_csv,
         (out_dir / "labels.jsonl").open("w") as f_labels,
@@ -85,9 +86,9 @@ def run(
                         break
                 confidences += [""] * (len(steps) - len(confidences))
                 infos += [""] * (len(steps) - len(infos))
-                row = [meta.index, meta.tile_id, bool(dropped_by), dropped_by, *confidences, *infos]
+                row = [meta.index, meta.tile_id, meta.project_id, bool(dropped_by), dropped_by, *confidences, *infos]
                 writer.writerow(row)
-                line = json.dumps({"index": meta.index, "tile_id": meta.tile_id, "geojson": geojson}) + "\n"
+                line = json.dumps({"index": meta.index, "tile_id": meta.tile_id, "project_id": meta.project_id, "geojson": geojson}) + "\n"
                 if dropped_by:
                     dwriter.writerow(row)
                     f_dlabels.write(line)

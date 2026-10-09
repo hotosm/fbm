@@ -75,6 +75,7 @@ def export_split(split: str, labels_path: Path, hf_dir: Path) -> int:
         meta = TileMeta(
             index,
             row["tile_id"],
+            row["project_id"],
             row["bbox_west"],
             row["bbox_south"],
             row["bbox_east"],

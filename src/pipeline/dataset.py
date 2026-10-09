@@ -27,6 +27,7 @@ def iter_tiles(
         meta = TileMeta(
             index=index,
             tile_id=row["tile_id"],
+            project_id=row["project_id"],
             west=row["bbox_west"],
             south=row["bbox_south"],
             east=row["bbox_east"],

@@ -131,9 +131,9 @@ uv run viewer          # http://127.0.0.1:8787
 ```
 
 A source is either a revision of the HF dataset (any commit, branch or tag) or a local `outputs/**/` directory
-with a `labels.jsonl` from `run-pipeline`. Tiles are matched by `tile_id`; a tile on only one side (e.g. dropped by
+with a `labels.jsonl` from `run-pipeline`. Tiles are matched by `tile_id` plus `project_id` (overlapping projects share tile ids); a tile on only one side (e.g. dropped by
 a cleaning step) is shown with the other side black. Images come from the HF side that has the tile, or from the
-pinned revision. Each tile shows A, B and both overlaid; sort by the label IoU between A and B or the building counts. Hover the `i` for tile metadata
+pinned revision. Each tile shows A, B and both overlaid; show tiles whose labels differ or that are only in one source, sorted by the label IoU between A and B or by how much the polygon or vertex counts differ. Hover the `i` for tile metadata
 and each side's `results.csv` columns.
 
 Keys: `j`/`k` move, `1` A, `2` B, `3` don't know, `0` clear. Ratings are appended to `outputs/preferences.jsonl`

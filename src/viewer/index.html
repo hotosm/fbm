@@ -60,8 +60,7 @@
     <span id="status"></span>
   </div>
   <div class="row">
-    <label>show <select id="fDiff"><option value="diff">different</option><option value="all">all</option><option value="same">identical</option><option value="missing">only in one</option></select></label>
-    <label>rated <select id="fRated"><option value="all">all</option><option value="unrated">unrated</option><option value="rated">rated</option><option value="a">A</option><option value="b">B</option><option value="unsure">don't know</option></select></label>
+    <label>show <select id="fDiff"><option value="diff">different</option><option value="missing">only in one</option></select></label>
     <label>IoU <input id="fMin" type="number" step="0.05" min="0" max="1" value="0"> – <input id="fMax" type="number" step="0.05" min="0" max="1" value="1"></label>
     <label>search <input id="fText" placeholder="tile / country / project"></label>
     <label>sort <select id="sortKey"></select></label>
@@ -77,13 +76,13 @@
 <script>
 const $ = id => document.getElementById(id);
 const PAGE = 20;
-const SORTS = { iou: "IoU A↔B", abs_d_count: "|Δ buildings|", d_count: "Δ buildings (B−A)", n_a: "# A", n_b: "# B", index: "index" };
+const SORTS = { iou: "IoU A↔B", abs_d_count: "|Δ polygons| A↔B", abs_d_vertices: "|Δ vertices| A↔B" };
 // One column per view; the button under it rates that view, so keys 1-3 follow the image order.
 const VIEWS = [["A", "a", "a", "A"], ["B", "b", "b", "B"], ["A&B", "ab", "unsure", "Don't know"]]; // caption, drawn sides, choice, button
 let state = { a: "", b: "", split: "train", tiles: [], prefs: {}, filtered: [], page: 0, focus: 0 };
 
 const params = new URLSearchParams(location.search);
-const ctrlIds = ["fDiff", "fRated", "fMin", "fMax", "fText", "sortKey", "sortDir", "tileSize"];
+const ctrlIds = ["fDiff", "fMin", "fMax", "fText", "sortKey", "sortDir", "tileSize"];
 
 function q(extra = {}) {
   return new URLSearchParams({ a: state.a, b: state.b, split: state.split, ...extra }).toString();
@@ -110,8 +109,8 @@ async function init() {
   pick($("srcB"), params.get("b") || (s.local.length ? "local:" + s.local[0] : "hf:" + s.pinned));
   $("split").value = params.get("split") || "train";
   for (const [k, v] of Object.entries(SORTS)) $("sortKey").append(new Option(v, k));
-  for (const id of ctrlIds) if (params.has(id)) $(id).value = params.get(id);
-  if (!$("sortKey").value) $("sortKey").value = "iou";
+  // A value from an old URL that is no longer an option leaves the select empty: fall back to its first option.
+  for (const id of ctrlIds) if (params.has(id)) { $(id).value = params.get(id); if ($(id).value === "" && $(id).options) $(id).selectedIndex = 0; }
   applyTileSize();
   load();
 }
@@ -123,16 +122,16 @@ async function load() {
   const r = await fetch("/api/compare?" + q());
   const d = await r.json();
   if (!r.ok) { $("status").innerHTML = `<span class="err">${d.error}</span>`; return; }
-  state.tiles = d.tiles.map(t => ({ ...t, d_count: t.n_b - t.n_a, abs_d_count: Math.abs(t.n_b - t.n_a) }));
+  state.tiles = d.tiles.map(t => ({ ...t, abs_d_count: Math.abs(t.n_b - t.n_a), abs_d_vertices: Math.abs(t.v_b - t.v_a) }));
   state.prefs = d.prefs;
-  // e.g. a run's `dropped/` source: no labels changed, so "different" would hide every tile
-  if ($("fDiff").value === "diff" && state.tiles.length && state.tiles.every(t => t.identical)) $("fDiff").value = "all";
+  // e.g. 1.0 vs 1.1: no labels changed, only tiles were dropped
+  if ($("fDiff").value === "diff" && !state.tiles.some(t => t.in_a && t.in_b && !t.identical)) $("fDiff").value = "missing";
   refresh(true);
 }
 
 // The pref is stored as the preferred source spec; map it to a / b for the current order.
 function prefOf(t) {
-  const c = state.prefs[t.tile_id];
+  const c = state.prefs[t.key];
   if (!c) return null;
   if (c === "unsure") return c;
   if (state.a === state.b) return null;
@@ -140,18 +139,13 @@ function prefOf(t) {
 }
 
 function refresh(resetPage) {
-  const diff = $("fDiff").value, rated = $("fRated").value, text = $("fText").value.toLowerCase();
+  const diff = $("fDiff").value, text = $("fText").value.toLowerCase();
   const lo = +$("fMin").value, hi = +$("fMax").value;
   const key = $("sortKey").value, dir = $("sortDir").value === "asc" ? 1 : -1;
   state.filtered = state.tiles.filter(t => {
-    if (diff === "diff" && t.identical) return false;
-    if (diff === "same" && !t.identical) return false;
+    if (diff === "diff" && (t.identical || !t.in_a || !t.in_b)) return false;
     if (diff === "missing" && t.in_a && t.in_b) return false;
     if (t.iou < lo || t.iou > hi) return false;
-    const p = prefOf(t);
-    if (rated === "unrated" && p) return false;
-    if (rated === "rated" && !p) return false;
-    if (["a", "b", "unsure"].includes(rated) && p !== rated) return false;
     if (text && !`${t.tile_id} ${t.country} ${t.project}`.toLowerCase().includes(text)) return false;
     return true;
   });
@@ -171,7 +165,7 @@ function refresh(resetPage) {
 }
 
 function updateStatus() {
-  const nDiff = state.tiles.filter(t => !t.identical).length;
+  const nDiff = state.tiles.filter(t => t.in_a && t.in_b && !t.identical).length;
   const nRated = state.tiles.filter(t => prefOf(t)).length;
   const onlyA = state.tiles.filter(t => !t.in_b).length, onlyB = state.tiles.filter(t => !t.in_a).length;
   $("status").textContent = `${state.tiles.length} tiles · ${onlyA} only in A · ${onlyB} only in B · ${nDiff} different · ${nRated} rated · ${state.filtered.length} shown`;
@@ -206,7 +200,8 @@ const num = v => typeof v === "number" && !Number.isInteger(v) ? v.toFixed(3) : 
 function infoTable(t) {
   const rows = [
     ["tile", t.tile_id], ["index", t.index], ["country", t.country], ["project", `${t.project} (#${t.project_id})`],
-    ["organisation", t.organisation], ["IoU A↔B", t.iou == null ? "–" : num(t.iou)], ["buildings", `A ${t.in_a ? t.n_a : "–"} · B ${t.in_b ? t.n_b : "–"}`],
+    ["organisation", t.organisation], ["IoU A↔B", t.iou == null ? "–" : num(t.iou)], ["polygons", `A ${t.in_a ? t.n_a : "–"} · B ${t.in_b ? t.n_b : "–"}`],
+    ["vertices", `A ${t.in_a ? t.v_a : "–"} · B ${t.in_b ? t.v_b : "–"}`],
     ["identical", t.identical ? "yes" : "no"],
   ];
   const metrics = Object.entries(t.metrics).map(([k, v]) => [k, num(v)]);
@@ -215,8 +210,8 @@ function infoTable(t) {
 }
 
 async function fillViews(card, t) {
-  card.querySelectorAll("img").forEach(img => img.src = `/api/image?${q({ tile_id: t.tile_id })}`);
-  const s = await (await fetch("/api/shapes?" + q({ tile_id: t.tile_id }))).json();
+  card.querySelectorAll("img").forEach(img => img.src = `/api/image?${q({ key: t.key })}`);
+  const s = await (await fetch("/api/shapes?" + q({ key: t.key }))).json();
   const paths = side => s[side].map(d => `<path class="${side}" d="${d}"/>`).join("");
   card.querySelectorAll(".view").forEach(v => {
     const svg = v.querySelector("svg");
@@ -236,8 +231,8 @@ async function choose(i, c) {
   if (state.a === state.b && (c === "a" || c === "b")) { alert("A and B are the same source"); return; }
   const stored = c === "a" ? state.a : c === "b" ? state.b : c;
   await fetch("/api/pref", { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ a: state.a, b: state.b, split: state.split, tile_id: t.tile_id, index: t.index, choice: stored }) });
-  if (stored) state.prefs[t.tile_id] = stored; else delete state.prefs[t.tile_id];
+    body: JSON.stringify({ a: state.a, b: state.b, split: state.split, key: t.key, index: t.index, choice: stored }) });
+  if (stored) state.prefs[t.key] = stored; else delete state.prefs[t.key];
   markChoice($("list").children[i], t);
   updateStatus();
   // Keep the list stable while rating (no re-filter), just move on.
@@ -257,7 +252,7 @@ function setFocus(i, scroll) {
 function applyTileSize() { document.documentElement.style.setProperty("--tile", $("tileSize").value + "px"); }
 
 $("load").onclick = load;
-for (const id of ["fDiff", "fRated", "fMin", "fMax", "fText", "sortKey", "sortDir"]) $(id).addEventListener("input", () => refresh(true));
+for (const id of ["fDiff", "fMin", "fMax", "fText", "sortKey", "sortDir"]) $(id).addEventListener("input", () => refresh(true));
 $("fill").onchange = () => $("list").classList.toggle("hide-fill", !$("fill").checked);
 $("tileSize").oninput = applyTileSize;
 $("prev").onclick = () => { if (state.page > 0) { state.page--; state.focus = 0; render(); window.scrollTo(0, 0); } };

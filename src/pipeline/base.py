@@ -16,7 +16,8 @@ class TileMeta:
     """Per-tile context a step may need besides the image and labels (e.g. to map lon/lat to pixels)."""
 
     index: int
-    tile_id: str
+    tile_id: str  # grid position; not unique, overlapping projects can share one
+    project_id: int
     west: float
     south: float
     east: float

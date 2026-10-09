@@ -26,7 +26,7 @@ def _args() -> tuple[str, str, str]:
 
 @app.get("/")
 def index() -> Response:
-    return send_file(INDEX_HTML)
+    return send_file(INDEX_HTML, max_age=0)  # always revalidate, so a restart serves the edited page
 
 
 @app.get("/api/sources")
@@ -50,13 +50,13 @@ def compare() -> Response:
 @app.get("/api/shapes")
 def shapes() -> Response:
     a, b, split = _args()
-    return jsonify(data.tile_shapes(a, b, split, request.args["tile_id"]))
+    return jsonify(data.tile_shapes(a, b, split, request.args["key"]))
 
 
 @app.get("/api/image")
 def image() -> Response:
     a, b, split = _args()
-    body = data.image_bytes(a, b, split, request.args["tile_id"])
+    body = data.image_bytes(a, b, split, request.args["key"])
     mimetype = "image/png" if body.startswith(b"\x89PNG") else "image/jpeg"
     return Response(body, mimetype=mimetype, headers={"Cache-Control": "max-age=86400"})
 
@@ -64,7 +64,7 @@ def image() -> Response:
 @app.post("/api/pref")
 def pref() -> Response:
     p = request.get_json()
-    data.save_pref(p["a"], p["b"], p["split"], p["tile_id"], p["index"], p["choice"], datetime.now(UTC).isoformat())
+    data.save_pref(p["a"], p["b"], p["split"], p["key"], p["index"], p["choice"], datetime.now(UTC).isoformat())
     return jsonify(ok=True)
 
 
