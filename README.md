@@ -16,7 +16,7 @@ package runs that model without torch: image -> mask -> building polygons.
 | Model code | `lundaisociety/dinov3-hot` @ `dee030e` |
 | Checkpoint | `kshitijrajsharma/dinov3-hot-buildings` / `dinov3s_upernet_hot.ckpt` (ViT-S) |
 | ONNX files | sha256 in `src/inference/model.py`, checked on load |
-| Dataset | `hotosm/vhr-building-segmentation` @ `8d3e64e5` |
+| Dataset | `LundAISociety/vhr-building-segmentation` (mirror of `hotosm/vhr-building-segmentation`) @ `5420a688` (tag `v1.0-hotosm`) |
 | Preprocessing | mean/std + threshold 0.5 in `src/inference/model.py` (from `dinov3_hot/serve.py`) |
 
 ## Model files
@@ -101,8 +101,14 @@ only the kept tiles, with `label_geojson`, `num_buildings` and `mask` rewritten 
 labels rasterised as 0/255 TIFF, like the source), plus the source dataset card with updated split sizes. Upload it with
 
 ```bash
-hf upload <user>/<repo> outputs/full_dataset/hf --repo-type dataset
+uv run hf auth login                                      # once, with a write token
+uv run python scripts/upload_hf.py v1.1-cleaned "Cleaned labels via pipeline"
 ```
+
+This uploads to `main` of the private mirror `LundAISociety/vhr-building-segmentation` (`DATASET_REPO`), replacing the
+parquet shards and dataset card, and tags the commit with the version. Load a version with
+`load_dataset("LundAISociety/vhr-building-segmentation", revision="v1.1-cleaned")`, or set `DATASET_REVISION` to it
+to run the pipeline and viewer on that version.
 
 Tiles are processed in chunks of `--batch` (default 64). A step can set a `prefetch(images, metas)` attribute,
 which is called once per chunk before the step runs on its tiles, to batch expensive work like model inference.
@@ -125,9 +131,9 @@ uv run viewer          # http://127.0.0.1:8787
 ```
 
 A source is either a revision of the HF dataset (any commit, branch or tag) or a local `outputs/**/` directory
-with a `labels.jsonl` from `run-pipeline`. Tiles are matched by `tile_id`, and only tiles that exist on both sides
-are shown. Images come from the HF side, or from the pinned revision if both sides are local. Each tile shows A, B
-and both overlaid; sort by the label IoU between A and B or the building counts. Hover the `i` for tile metadata
+with a `labels.jsonl` from `run-pipeline`. Tiles are matched by `tile_id`; a tile on only one side (e.g. dropped by
+a cleaning step) is shown with the other side black. Images come from the HF side that has the tile, or from the
+pinned revision. Each tile shows A, B and both overlaid; sort by the label IoU between A and B or the building counts. Hover the `i` for tile metadata
 and each side's `results.csv` columns.
 
 Keys: `j`/`k` move, `1` A, `2` B, `3` don't know, `0` clear. Ratings are appended to `outputs/preferences.jsonl`

@@ -1,12 +1,13 @@
 """Sources for the viewer and the per-tile comparison of two of them.
 
 A source spec is a string:
-  hf:<revision>   labels of `hotosm/vhr-building-segmentation` at that commit/branch/tag
+  hf:<revision>   labels of `DATASET_REPO` (our mirror) at that commit/branch/tag
   local:<name>    `outputs/<name>/labels.jsonl` from `run-pipeline` (plus its `results.csv` metrics);
                   <name> may be nested, e.g. `full_dataset/train`
 
-Tiles are matched by `tile_id`; only tiles present on both sides are compared. Images and bboxes come from the
-first HF side, or from the pinned `DATASET_REVISION` when both sides are local.
+Tiles are matched by `tile_id`; a tile on only one side (e.g. dropped by a cleaning step) is shown with the other
+side empty. Images and bboxes come from the first HF side that has the tile, falling back to the pinned
+`DATASET_REVISION`.
 """
 
 import csv
@@ -113,11 +114,9 @@ def load_side(spec: str, split: str) -> Side:
     raise ValueError(f"bad source spec {spec!r}")
 
 
-def base_revision(a: str, b: str) -> str:
-    for spec in (a, b):
-        if spec.startswith("hf:"):
-            return spec[3:]
-    return DATASET_REVISION
+def base_revisions(a: str, b: str) -> list[str]:
+    """Where to look up a tile's image, bbox and metadata, in order: the HF sides, then the pinned revision."""
+    return list(dict.fromkeys([*(s[3:] for s in (a, b) if s.startswith("hf:")), DATASET_REVISION]))
 
 
 @cache
@@ -134,8 +133,16 @@ def load_base(revision: str, split: str) -> Base:
     )
 
 
-def image_bytes(revision: str, split: str, tile_id: str) -> bytes:
-    base = load_base(revision, split)
+def find_base(a: str, b: str, split: str, tile_id: str) -> Base:
+    for revision in base_revisions(a, b):
+        base = load_base(revision, split)
+        if tile_id in base.index:
+            return base
+    raise KeyError(tile_id)
+
+
+def image_bytes(a: str, b: str, split: str, tile_id: str) -> bytes:
+    base = find_base(a, b, split, tile_id)
     return base.ds[base.index[tile_id]]["image"]["bytes"]
 
 
@@ -165,27 +172,40 @@ def _iou(ga: list[dict], gb: list[dict], bbox: tuple[float, float, float, float]
 
 @cache
 def compare(a: str, b: str, split: str) -> list[dict[str, Any]]:
-    """One row per tile on both sides: counts, identical flag, label IoU, tile metadata and, under `metrics`,
-    each side's pipeline columns as `A:<column>` / `B:<column>` (whatever the run's steps wrote)."""
+    """One row per tile on either side: presence on each side, counts, identical flag, label IoU (None when a side
+    lacks the tile), tile metadata and, under `metrics`, each side's pipeline columns as `A:<column>` /
+    `B:<column>` (whatever the run's steps wrote)."""
     with _lock:  # loading a split is slow and memory heavy; don't do it twice concurrently
         side_a, side_b = load_side(a, split), load_side(b, split)
-        base = load_base(base_revision(a, b), split)
+        bases: dict[str, Base] = {}
+        todo = side_a.labels.keys() | side_b.labels.keys()
+        for revision in base_revisions(a, b):  # the pinned fallback is only loaded if a tile needs it
+            if not todo:
+                break
+            base = load_base(revision, split)
+            hit = todo & base.index.keys()
+            bases.update(dict.fromkeys(hit, base))
+            todo -= hit
     rows = []
-    for tile_id in side_a.labels.keys() & side_b.labels.keys() & base.index.keys():
-        la, lb = side_a.labels[tile_id], side_b.labels[tile_id]
-        if isinstance(la, str) and la == lb:
+    for tile_id, base in bases.items():
+        la, lb = side_a.labels.get(tile_id), side_b.labels.get(tile_id)
+        if la is not None and lb is not None and isinstance(la, str) and la == lb:
             ga = gb = _geometries(la)
             identical = True
         else:
-            ga, gb = _geometries(la), _geometries(lb)
-            identical = ga == gb
+            ga = _geometries(la) if la is not None else []
+            gb = _geometries(lb) if lb is not None else []
+            identical = la is not None and lb is not None and ga == gb
+        both = la is not None and lb is not None
         row: dict[str, Any] = {
             "tile_id": tile_id,
             "index": base.index[tile_id],
+            "in_a": la is not None,
+            "in_b": lb is not None,
             "n_a": len(ga),
             "n_b": len(gb),
             "identical": identical,
-            "iou": 1.0 if identical else round(_iou(ga, gb, base.bbox[tile_id]), 4),
+            "iou": (1.0 if identical else round(_iou(ga, gb, base.bbox[tile_id]), 4)) if both else None,
             **base.info[tile_id],
             "metrics": {
                 f"{prefix}:{k}": v
@@ -216,12 +236,12 @@ def _paths(geoms: list[dict], bbox: tuple[float, float, float, float]) -> list[s
 
 
 def tile_shapes(a: str, b: str, split: str, tile_id: str) -> dict[str, Any]:
-    bbox = load_base(base_revision(a, b), split).bbox[tile_id]
-    return {
-        "size": SIZE,
-        "a": _paths(_geometries(load_side(a, split).labels[tile_id]), bbox),
-        "b": _paths(_geometries(load_side(b, split).labels[tile_id]), bbox),
-    }
+    bbox = find_base(a, b, split, tile_id).bbox[tile_id]
+    out: dict[str, Any] = {"size": SIZE}
+    for key, spec in (("a", a), ("b", b)):
+        labels = load_side(spec, split).labels.get(tile_id)
+        out[key] = _paths(_geometries(labels), bbox) if labels is not None else []
+    return out
 
 
 # Preferences: append-only JSONL, last entry per (pair, split, tile) wins. `choice` is the preferred source spec,

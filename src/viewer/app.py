@@ -56,7 +56,7 @@ def shapes() -> Response:
 @app.get("/api/image")
 def image() -> Response:
     a, b, split = _args()
-    body = data.image_bytes(data.base_revision(a, b), split, request.args["tile_id"])
+    body = data.image_bytes(a, b, split, request.args["tile_id"])
     mimetype = "image/png" if body.startswith(b"\x89PNG") else "image/jpeg"
     return Response(body, mimetype=mimetype, headers={"Cache-Control": "max-age=86400"})
 

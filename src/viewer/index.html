@@ -38,6 +38,8 @@
   .col button.on { background:var(--accent); color:var(--bg); border-color:var(--accent); }
   .view { position:relative; width:var(--tile); height:var(--tile); }
   .view img, .view svg { position:absolute; inset:0; width:100%; height:100%; image-rendering:pixelated; }
+  .view.missing { background:#000; }
+  .view.missing img, .view.missing svg { display:none; }
   .view .cap { position:absolute; left:4px; top:4px; background:#000a; color:#fff; padding:0 5px; border-radius:3px; font-size:11px; }
   path { fill-rule:evenodd; stroke-width:1.2; vector-effect:non-scaling-stroke; }
   path.a { stroke:var(--a); fill:color-mix(in srgb, var(--a) 22%, transparent); }
@@ -58,7 +60,7 @@
     <span id="status"></span>
   </div>
   <div class="row">
-    <label>show <select id="fDiff"><option value="diff">different</option><option value="all">all</option><option value="same">identical</option></select></label>
+    <label>show <select id="fDiff"><option value="diff">different</option><option value="all">all</option><option value="same">identical</option><option value="missing">only in one</option></select></label>
     <label>rated <select id="fRated"><option value="all">all</option><option value="unrated">unrated</option><option value="rated">rated</option><option value="a">A</option><option value="b">B</option><option value="unsure">don't know</option></select></label>
     <label>IoU <input id="fMin" type="number" step="0.05" min="0" max="1" value="0"> – <input id="fMax" type="number" step="0.05" min="0" max="1" value="1"></label>
     <label>search <input id="fText" placeholder="tile / country / project"></label>
@@ -144,6 +146,7 @@ function refresh(resetPage) {
   state.filtered = state.tiles.filter(t => {
     if (diff === "diff" && t.identical) return false;
     if (diff === "same" && !t.identical) return false;
+    if (diff === "missing" && t.in_a && t.in_b) return false;
     if (t.iou < lo || t.iou > hi) return false;
     const p = prefOf(t);
     if (rated === "unrated" && p) return false;
@@ -170,7 +173,8 @@ function refresh(resetPage) {
 function updateStatus() {
   const nDiff = state.tiles.filter(t => !t.identical).length;
   const nRated = state.tiles.filter(t => prefOf(t)).length;
-  $("status").textContent = `${state.tiles.length} tiles in both · ${nDiff} different · ${nRated} rated · ${state.filtered.length} shown`;
+  const onlyA = state.tiles.filter(t => !t.in_b).length, onlyB = state.tiles.filter(t => !t.in_a).length;
+  $("status").textContent = `${state.tiles.length} tiles · ${onlyA} only in A · ${onlyB} only in B · ${nDiff} different · ${nRated} rated · ${state.filtered.length} shown`;
 }
 
 function render() {
@@ -185,7 +189,7 @@ function render() {
     card.className = "card" + (i === state.focus ? " focus" : "");
     card.innerHTML = `<div class="info">i<div class="tip">${infoTable(t)}</div></div>
       <div class="views">${VIEWS.map(([cap, w, c, label], j) => `
-      <div class="col"><div class="view" data-w="${w}"><img loading="lazy"><svg></svg><span class="cap">${cap}</span></div>
+      <div class="col"><div class="view${(w === "a" && !t.in_a) || (w === "b" && !t.in_b) ? " missing" : ""}" data-w="${w}"><img loading="lazy"><svg></svg><span class="cap">${cap}${(w === "a" && !t.in_a) || (w === "b" && !t.in_b) ? " · not in source" : ""}</span></div>
       <button data-c="${c}">${j + 1} · ${label}</button></div>`).join("")}</div>`;
     card.querySelectorAll("button").forEach(btn => btn.onclick = () => choose(i, btn.dataset.c));
     card.onclick = () => setFocus(i, false);
@@ -202,7 +206,7 @@ const num = v => typeof v === "number" && !Number.isInteger(v) ? v.toFixed(3) : 
 function infoTable(t) {
   const rows = [
     ["tile", t.tile_id], ["index", t.index], ["country", t.country], ["project", `${t.project} (#${t.project_id})`],
-    ["organisation", t.organisation], ["IoU A↔B", num(t.iou)], ["buildings", `A ${t.n_a} · B ${t.n_b}`],
+    ["organisation", t.organisation], ["IoU A↔B", t.iou == null ? "–" : num(t.iou)], ["buildings", `A ${t.in_a ? t.n_a : "–"} · B ${t.in_b ? t.n_b : "–"}`],
     ["identical", t.identical ? "yes" : "no"],
   ];
   const metrics = Object.entries(t.metrics).map(([k, v]) => [k, num(v)]);

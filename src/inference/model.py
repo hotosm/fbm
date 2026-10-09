@@ -18,8 +18,10 @@ MODEL_SHA256 = {
     "dinov3s_upernet_hot.onnx.data": "4f0c1032f17bac3a3a2c59fcbfef09e2fe55ad4e8d9f4df84a654bebd7df8edf",
 }
 
-DATASET_REPO = "hotosm/vhr-building-segmentation"
-DATASET_REVISION = "8d3e64e5c69aa37209953cce3a48df1092bc7c94"
+# Private mirror of hotosm/vhr-building-segmentation. Cleaned versions are uploaded to it (scripts/upload_hf.py),
+# so switching versions only means changing DATASET_REVISION.
+DATASET_REPO = "LundAISociety/vhr-building-segmentation"
+DATASET_REVISION = "5420a6885f6a01b0a5ec080bb9aee12ab65ca9e3"  # tag v1.0-hotosm
 
 # Per-channel normalisation for hotosm/vhr-building-segmentation (train split, 0-1 scale).
 MEAN = np.array([0.4296737853453577, 0.4001659668453235, 0.34333372802741474], np.float32).reshape(3, 1, 1)
