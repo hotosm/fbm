@@ -4,12 +4,13 @@ version = "0.1.0"
 description = "Filter the HOT VHR building dataset to clean up label errors and improve training data quality"
 requires-python = ">=3.13"
 dependencies = [
-    "datasets>=4.0",
     "flask>=3.1",
     "geopandas>=1.2.0",
+    "huggingface-hub>=0.30",
     "numpy>=2.0",
     "onnxruntime>=1.18",
     "pillow>=11.0",
+    "pyarrow>=18.0",
     "rasterio>=1.5.2",
     "scikit-image>=0.26.0",
     "scipy>=1.18.1",
@@ -33,6 +34,7 @@ module-name = ["inference", "pipeline", "viewer"]
 dev = [
     "ipykernel>=7.4.0",
     "matplotlib>=3.11.2",
+    "pytest>=8.0",
     "tqdm>=4.70.1",
 ]
 
