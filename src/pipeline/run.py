@@ -12,7 +12,7 @@ attribute is called with the chunk's images, so steps can batch expensive work s
 `--sample N` runs on N random tiles (seeded by `--seed`) instead of the whole split. `--steps a,b` runs only those
 steps (by module name), e.g. `--steps image_quality` to test one cheaply.
 
-`--full-dataset` runs on every split and then writes the kept tiles with their final labels as the next version of
+`--full-dataset` runs on every split (skipping a split already finished in `--out`, so an interrupted run resumes) and then writes the kept tiles with their final labels as the next version of
 the dataset, in the same layout (see `pipeline.export`), ready to upload with `scripts/upload_hf.py`.
 
 Outputs in `--out`:
@@ -109,8 +109,13 @@ def run(
 def run_full_dataset(out_dir: Path, steps: list[Step] = STEPS, batch: int = 64, source: str | None = None) -> None:
     """Run every split, then write the kept tiles with their final labels as the next dataset version to `out_dir/hf`."""
     for split in SPLITS:
+        done = out_dir / split / "DONE"  # a split takes hours; one that finished is not run again after an interruption
+        if done.exists():
+            print(f"== {split} (already done)")
+            continue
         print(f"== {split}")
         run(split, out_dir / split, steps=steps, batch=batch, source=source)
+        done.write_text("")
     manifest = export_version(out_dir, out_dir / "hf", [_name(s) for s in steps], source=source)
     print(f"wrote version {manifest['dataset']['version']} ({manifest['dataset']['tiles']} tiles) to {out_dir / 'hf'}")
 
