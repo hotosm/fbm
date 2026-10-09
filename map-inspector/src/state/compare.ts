@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { markAction } from "@/core/activity";
 import { type ChannelName } from "@/core/manifest";
 
-import { DATASETS } from "./datasets";
+import { HUB_DATASETS } from "./datasets";
 
 export type CompareSubject = "models" | "datasets";
 // side by side: two maps; swipe: one over the other behind a divider; blink: one map flipping between the two; diff: where they agree
@@ -48,7 +48,7 @@ export const useCompare = create<CompareStore>((set) => ({
   opacity: 0.85,
   groundTruth: false,
   models: { a: null, b: null },
-  datasets: { a: DATASETS[0]?.id ?? "", b: DATASETS[1]?.id ?? DATASETS[0]?.id ?? "" },
+  datasets: { a: HUB_DATASETS[0]?.id ?? "", b: HUB_DATASETS[1]?.id ?? HUB_DATASETS[0]?.id ?? "" },
   swipe: 0.5,
   blinkShowsB: false,
   blinkPlaying: true,

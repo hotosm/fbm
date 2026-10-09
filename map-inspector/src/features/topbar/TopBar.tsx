@@ -2,7 +2,7 @@ import { Box, Database, FolderOpen, GitCompareArrows, MapPin, Telescope } from "
 import { useMemo } from "react";
 
 import { canPickFolder } from "@/sources/local/folder";
-import { DATASETS } from "@/state/datasets";
+import { useDatasetSpecs } from "@/state/datasets";
 import { useSession } from "@/state/session";
 import { type View } from "@/state/session";
 import { Dropdown } from "@/ui/Dropdown";
@@ -11,7 +11,8 @@ import { Segmented } from "@/ui/primitives";
 export function TopBar({ onPickProject }: { onPickProject: (id: number) => void }): React.JSX.Element {
   const { view, datasetId, projects, projectId, starred, predictionList, modelId, folderName, error } = useSession();
   const { setView, selectDataset, selectModel, openFolder, toggleStar } = useSession.getState();
-  const datasets = useMemo(() => DATASETS.map((d) => ({ id: d.id, label: d.label })), []);
+  const specs = useDatasetSpecs((s) => s.specs);
+  const datasets = useMemo(() => specs.map((d) => ({ id: d.id, label: d.label })), [specs]);
   const projectOptions = useMemo(
     () =>
       projects.map((p) => ({

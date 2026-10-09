@@ -1,12 +1,12 @@
 import { create } from "zustand";
 
 import { markAction } from "@/core/activity";
-import { discoverPredictions } from "@/sources/local/discover";
+import { discoverDatasets, discoverPredictions } from "@/sources/local/discover";
 import { type DataFolder, httpFolder, pickFolder } from "@/sources/local/folder";
 import { ParquetPredictions } from "@/sources/predictions";
 import { type DatasetProvider, type PredictionInfo, type PredictionProvider, type ProjectInfo } from "@/sources/types";
 
-import { DATASETS, getDataset } from "./datasets";
+import { getDataset, HUB_DATASETS, useDatasetSpecs } from "./datasets";
 import { defaultLayers, layerKey, type PaneLayer } from "./layers";
 import { applyLayerPrefs, loadPrefs, mergeLayerPrefs, savePrefs } from "./prefs";
 
@@ -62,7 +62,7 @@ const saved = loadPrefs();
 
 export const useSession = create<Session>((set, get) => ({
   view: "explore",
-  datasetId: DATASETS.find((d) => d.id === saved.datasetId)?.id ?? DATASETS[0]?.id ?? "",
+  datasetId: HUB_DATASETS.find((d) => d.id === saved.datasetId)?.id ?? HUB_DATASETS[0]?.id ?? "",
   dataset: null,
   projects: [],
   predictions: null,
@@ -78,9 +78,12 @@ export const useSession = create<Session>((set, get) => ({
   async init() {
     markAction(); // opening the viewer is a load the user is waiting for
     try {
-      await get().selectDataset(get().datasetId);
       const folder = await httpFolder();
-      if (folder) await attachFolder(folder);
+      if (folder) useDatasetSpecs.getState().addLocal(await discoverDatasets(folder));
+      const specs = useDatasetSpecs.getState().specs;
+      // the remembered dataset if it is still offered (a local one only exists once the folder was read), else the first
+      const id = [saved.datasetId, get().datasetId].find((i) => specs.some((d) => d.id === i)) ?? specs[0]?.id ?? "";
+      await Promise.all([get().selectDataset(id), folder ? attachFolder(folder) : undefined]);
     } catch (e) {
       fail(e);
     }

@@ -1,11 +1,32 @@
 import { startTask } from "@/core/activity";
 import { type ChannelName, CHANNELS, type Manifest } from "@/core/manifest";
 
+import { type HfDatasetSpec } from "../hf/dataset";
 import { openParquet } from "../parquet";
 import { type PredictionFileSpec } from "../predictions";
 import { type DataFolder } from "./folder";
 
 const stem = (path: string): string => (path.split("/").pop() ?? path).replace(/\.parquet$/, "");
+
+// the folders of a data folder that hold a dataset version: <name>/manifest.json
+const datasetDirs = (files: readonly string[]): string[] =>
+  files.filter((f) => /^[^/]+\/manifest\.json$/.test(f)).map((f) => f.slice(0, f.indexOf("/")));
+
+// dataset versions in a data folder, each served at its own URL like a hub revision. Only a folder the page can fetch from
+// (the dev or preview server's mount) qualifies; a folder picked in the browser has no URL to read the tile files from
+export async function discoverDatasets(folder: DataFolder): Promise<HfDatasetSpec[]> {
+  const found = await Promise.all(
+    datasetDirs(await folder.list()).map(async (dir): Promise<HfDatasetSpec | null> => {
+      const src = await folder.source(`${dir}/manifest.json`);
+      if (src.kind !== "url") return null;
+      const m = (await (await fetch(src.url)).json()) as { format?: number; dataset?: { label: string } };
+      return m.format === 2 && m.dataset
+        ? { id: `local:${dir}`, label: `${m.dataset.label} (local)`, base: src.url.slice(0, -"manifest.json".length) }
+        : null;
+    }),
+  );
+  return found.filter((d) => d !== null);
+}
 
 // prediction files in a folder: those named by its manifest.json (same layout as hot-building-predictions) or, without one, every parquet
 // that has a mask/boundary/contact column
@@ -24,7 +45,9 @@ export async function discoverPredictions(folder: DataFolder): Promise<Predictio
       })),
     );
   }
-  const parquets = files.filter((f) => f.endsWith(".parquet"));
+  // a dataset version's tile files are parquet too, and are not predictions
+  const taken = datasetDirs(files).map((d) => `${d}/`);
+  const parquets = files.filter((f) => f.endsWith(".parquet") && !taken.some((d) => f.startsWith(d)));
   const scan = startTask("Reading model files", parquets.length);
   const found = await Promise.all(
     parquets.map(async (path): Promise<PredictionFileSpec | null> => {

@@ -6,7 +6,7 @@ import { type ProjectMap } from "@/features/project/useProjectMap";
 import { MapView, type MapViewProps } from "@/map/MapView";
 import { registerDataset } from "@/map/useRegisterSources";
 import { useCompare } from "@/state/compare";
-import { DATASETS, getDataset } from "@/state/datasets";
+import { datasetSpecs, getDataset } from "@/state/datasets";
 import { useSession } from "@/state/session";
 import { Panel, Segmented } from "@/ui/primitives";
 
@@ -117,7 +117,7 @@ export function CompareView({ pm }: { pm: ProjectMap }): React.JSX.Element {
   const name = (id: string): string =>
     (subject === "models"
       ? predictionList.find((m) => m.id === id)?.label
-      : DATASETS.find((d) => d.id === id)?.label) ?? id;
+      : datasetSpecs().find((d) => d.id === id)?.label) ?? id;
 
   const stage = useRef<HTMLDivElement>(null);
 

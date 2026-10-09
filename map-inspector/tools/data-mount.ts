@@ -13,7 +13,9 @@ async function walk(root: string, dir = root, depth = 0): Promise<string[]> {
   for (const e of await readdir(dir, { withFileTypes: true })) {
     if (e.name.startsWith(".")) continue;
     const full = join(dir, e.name);
-    if (e.isDirectory()) {
+    // a link to a folder or file counts as what it points at, so a data folder can gather things that live elsewhere
+    const isDir = e.isSymbolicLink() ? (await stat(full)).isDirectory() : e.isDirectory();
+    if (isDir) {
       if (depth < MAX_DEPTH) out.push(...(await walk(root, full, depth + 1)));
     } else out.push(relative(root, full).split(sep).join("/"));
   }

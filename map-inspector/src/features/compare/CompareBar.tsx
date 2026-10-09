@@ -4,7 +4,7 @@ import { useMemo } from "react";
 import { CHANNELS } from "@/core/manifest";
 import { type PredictionInfo } from "@/sources/types";
 import { type CompareMode, type CompareSubject, useCompare } from "@/state/compare";
-import { DATASETS } from "@/state/datasets";
+import { useDatasetSpecs } from "@/state/datasets";
 import { Dropdown } from "@/ui/Dropdown";
 import { IconButton, Segmented, Slider } from "@/ui/primitives";
 
@@ -27,12 +27,13 @@ interface Props {
 export function CompareBar({ sides, models, channels }: Props): React.JSX.Element {
   const { subject, mode, channel, base, opacity, groundTruth, set, setSide, swap } = useCompare();
 
+  const specs = useDatasetSpecs((s) => s.specs);
   const options = useMemo(
     () =>
       subject === "models"
         ? models.map((m) => ({ id: m.id, label: m.label, hint: m.channels.join(", ") }))
-        : DATASETS.map((d) => ({ id: d.id, label: d.label })),
-    [subject, models],
+        : specs.map((d) => ({ id: d.id, label: d.label })),
+    [subject, models, specs],
   );
   const Icon = subject === "models" ? Box : Database;
 
@@ -137,7 +138,7 @@ export function CompareBar({ sides, models, channels }: Props): React.JSX.Elemen
         />
       )}
 
-      {subject === "datasets" && DATASETS.length < 2 && (
+      {subject === "datasets" && specs.length < 2 && (
         <span className="text-xs text-muted">Only one set of labels is available so far</span>
       )}
     </div>

@@ -2,20 +2,26 @@ import { withTask } from "@/core/activity";
 import { realEdges } from "@/core/geometry";
 import { OUTSIDE_TILE } from "@/core/outside";
 import { type RgbaTile, type VectorTile } from "@/core/raster";
-import { type Ring } from "@/core/rasterize";
 import { TILE_PX, type TileKey, tileKeyId, toTile } from "@/core/tile";
+import { parseWkb } from "@/core/wkb";
 
 import { decodeImagery } from "../imagery";
 import { openParquet, type ParquetFile, readRows } from "../parquet";
 import { type DatasetProvider, type ProjectInfo, type TileSource } from "../types";
-import { hfResolveUrl, KNOWN_FILES } from "./files";
 
+// a dataset version is a folder of files at some base URL: `manifest.json` and the tile files it lists. On the hub that is the
+// repo at a revision; a local folder is served the same way
 export interface HfDatasetSpec {
   readonly id: string;
   readonly label: string;
-  readonly repo: string;
-  readonly revision: string;
-  readonly files?: readonly string[];
+  readonly base: string; // ends with "/"
+}
+
+interface Manifest {
+  readonly format: number;
+  readonly dataset: { readonly version: number; readonly tiles: number };
+  readonly projects: Readonly<Record<string, { name: string; country: string; imagery_url: string; tiles: number }>>;
+  readonly tile_files: readonly { path: string; rows: number }[];
 }
 
 interface TileLocation {
@@ -29,92 +35,75 @@ interface DatasetIndex {
   readonly tileXY: Map<number, [number, number][]>;
 }
 
-const str = (v: unknown): string => (typeof v === "string" ? v : "");
-const num = (v: unknown): number => Number(v);
+// the one layout this reads is format 2 of the dataset (see pipeline/layout.py in the dataset repo's code)
+const FORMAT = 2;
 
-// one pass over the cheap columns of every file (about 5 KB each) tells where every (project, x, y) tile lives
-async function buildIndex(files: readonly ParquetFile[], onFile: () => void): Promise<DatasetIndex> {
+async function loadManifest(base: string): Promise<Manifest> {
+  const res = await fetch(`${base}manifest.json`);
+  if (!res.ok) throw new Error(`${base}manifest.json: HTTP ${res.status}`);
+  const manifest = (await res.json()) as Manifest;
+  if (manifest.format !== FORMAT)
+    throw new Error(`${base}manifest.json has format ${manifest.format}, this reads format ${FORMAT}`);
+  return manifest;
+}
+
+// where every tile lives: one pass over the key columns of each tile file, which are small
+async function buildIndex(
+  manifest: Manifest,
+  files: readonly ParquetFile[],
+  onFile: () => void,
+): Promise<DatasetIndex> {
   const tiles = new Map<string, TileLocation>();
   const tileXY = new Map<number, [number, number][]>();
-  const meta = new Map<number, { name: string; country: string; imageryUrl: string }>();
   await Promise.all(
     files.map(async (file) => {
-      const rows = await readRows(
-        file,
-        ["project_id", "tile_x", "tile_y", "project_name", "country", "imagery_url"],
-        0,
-        file.numRows,
-      );
+      const rows = await readRows(file, ["project_id", "tile_x", "tile_y"], 0, file.numRows);
       onFile();
       rows.forEach((r, row) => {
-        const projectId = num(r.project_id);
-        const x = num(r.tile_x);
-        const y = num(r.tile_y);
+        const projectId = Number(r.project_id);
+        const x = Number(r.tile_x);
+        const y = Number(r.tile_y);
         tiles.set(tileKeyId({ projectId, x, y }), { file, row });
         let xy = tileXY.get(projectId);
         if (!xy) tileXY.set(projectId, (xy = []));
         xy.push([x, y]);
-        if (!meta.has(projectId))
-          meta.set(projectId, {
-            name: str(r.project_name).trim(),
-            country: str(r.country),
-            imageryUrl: str(r.imagery_url),
-          });
       });
     }),
   );
-  const projects = [...tileXY].map(([id, xy]) => ({
-    id,
-    tiles: xy.length,
-    name: meta.get(id)?.name ?? "",
-    country: meta.get(id)?.country ?? "",
-    imageryUrl: meta.get(id)?.imageryUrl ?? "",
+  const projects = Object.entries(manifest.projects).map(([id, p]) => ({
+    id: Number(id),
+    name: p.name,
+    country: p.country,
+    tiles: p.tiles,
+    imageryUrl: p.imagery_url,
   }));
   projects.sort((a, b) => b.tiles - a.tiles);
   return { tiles, projects, tileXY };
 }
 
-interface GeoFeature {
-  readonly geometry: { readonly type: string; readonly coordinates: unknown } | null;
-  readonly properties: { readonly osm_type?: string; readonly osm_id?: number };
-}
-
-// GeoJSON lon/lat rings -> pixel rings of tile (x, y); the polygons rasterised this way reproduce the dataset mask exactly
-function toPixelRings(coords: readonly (readonly (readonly [number, number])[])[], x: number, y: number): Ring[] {
-  return coords.map((ring) =>
-    ring.map(([lonDeg, latDeg]) => {
-      const t = toTile(latDeg, lonDeg);
-      return [(t.x - x) * TILE_PX, (t.y - y) * TILE_PX] as const;
-    }),
-  );
-}
-
-interface ParsedBuilding {
+export interface StoredBuilding {
   readonly osmId: number;
-  readonly rings: Ring[]; // every ring of every polygon of the feature, holes included
+  readonly geometry: Uint8Array; // WKB, lon/lat
 }
 
-// one tile's label_geojson as buildings with rings in the tile's pixel coordinates
-function parseBuildings(geojson: string, x: number, y: number): ParsedBuilding[] {
-  const features = (JSON.parse(geojson) as { features: GeoFeature[] }).features.filter((f) => f.geometry);
-  return features.map((f) => {
-    const g = f.geometry as { type: string; coordinates: never };
-    const polys = g.type === "MultiPolygon" ? (g.coordinates as never[][]) : [g.coordinates as never[]];
-    return { osmId: f.properties.osm_id ?? 0, rings: polys.flatMap((poly) => toPixelRings(poly, x, y)) };
-  });
-}
-
-// a tile's buildings as geometry, which the map draws at whatever zoom it is at, so edges stay sharp however far it is zoomed in
-export function vectorize(geojson: string, x: number, y: number): VectorTile {
+// a tile's buildings as drawable geometry: rings in the pixels of tile (x, y). Holes are rings of their own (drawn even-odd), and
+// `edges` are the outline without the cuts along the tile border, which the dataset made when it cut buildings to their tile
+export function vectorize(buildings: readonly StoredBuilding[], x: number, y: number): VectorTile {
   return {
     kind: "vector",
     x,
     y,
-    buildings: parseBuildings(geojson, x, y).map((b) => ({
-      osmId: b.osmId,
-      rings: b.rings,
-      edges: b.rings.flatMap((ring) => realEdges(ring)),
-    })),
+    buildings: buildings.map((b) => {
+      const rings = parseWkb(b.geometry).flatMap((polygon) =>
+        polygon.map((ring) =>
+          ring.map(([lonDeg, latDeg]) => {
+            const t = toTile(latDeg, lonDeg);
+            return [(t.x - x) * TILE_PX, (t.y - y) * TILE_PX] as const;
+          }),
+        ),
+      );
+      return { osmId: b.osmId, rings, edges: rings.flatMap((ring) => realEdges(ring)) };
+    }),
   };
 }
 
@@ -140,19 +129,17 @@ export class HfDataset implements DatasetProvider {
   }
 
   private async load(): Promise<DatasetIndex> {
-    const { repo, revision } = this.spec;
-    const paths = this.spec.files ?? KNOWN_FILES[`${repo}@${revision}`];
-    if (!paths) throw new Error(`no file list for ${repo}@${revision}: add \`files\` to its manifest entry`);
-    // two steps per file: opening it, then reading its tile columns
-    return withTask("Loading dataset index", paths.length * 2, async (task) => {
+    const manifest = await loadManifest(this.spec.base);
+    // two steps per file: opening it, then reading its tile keys
+    return withTask("Loading dataset index", manifest.tile_files.length * 2, async (task) => {
       const files = await Promise.all(
-        paths.map(async (p) => {
-          const file = await openParquet({ kind: "url", url: hfResolveUrl(repo, revision, p) });
+        manifest.tile_files.map(async (f) => {
+          const file = await openParquet({ kind: "url", url: `${this.spec.base}${f.path}` });
           task.tick();
           return file;
         }),
       );
-      return buildIndex(files, () => {
+      return buildIndex(manifest, files, () => {
         task.tick();
       });
     });
@@ -169,17 +156,22 @@ export class HfDataset implements DatasetProvider {
   private async cell(key: TileKey, column: string): Promise<unknown> {
     const loc = (await this.index).tiles.get(tileKeyId(key));
     if (!loc) return null;
-    const [row] = await readRows(loc.file, [column], loc.row, loc.row + 1, column === "image");
+    const [row] = await readRows(loc.file, [column], loc.row, loc.row + 1, true);
     return row?.[column] ?? null;
   }
 
   private async imageTile(key: TileKey): Promise<RgbaTile | null> {
-    const image = (await this.cell(key, "image")) as { bytes?: Uint8Array } | null;
-    return image?.bytes ? decodeImagery(image.bytes) : null;
+    const image = await this.cell(key, "image");
+    return image instanceof Uint8Array ? decodeImagery(image) : null;
   }
 
   private async vectorTile(key: TileKey): Promise<VectorTile | null> {
-    const geojson = await this.cell(key, "label_geojson");
-    return typeof geojson === "string" ? vectorize(geojson, key.x, key.y) : null;
+    const labels = await this.cell(key, "labels");
+    if (!Array.isArray(labels)) return null;
+    const stored = (labels as { osm_id: bigint; geometry: Uint8Array }[]).map((b) => ({
+      osmId: Number(b.osm_id),
+      geometry: b.geometry,
+    }));
+    return vectorize(stored, key.x, key.y);
   }
 }

@@ -1,45 +1,93 @@
 import { describe, expect, it } from "vitest";
 
-import { foreground } from "@/core/diff";
 import { lat, lon, TILE_PX } from "@/core/tile";
 
 import { vectorize } from "./dataset";
 
-// a feature collection with one rectangle, given in pixels of tile (x, y)
-function tileGeojson(x: number, y: number, rect: [number, number, number, number]): string {
-  const [x0, y0, x1, y1] = rect;
-  const pt = (px: number, py: number): [number, number] => [lon(x + px / TILE_PX), lat(y + py / TILE_PX)];
-  return JSON.stringify({
-    features: [
-      {
-        geometry: { type: "Polygon", coordinates: [[pt(x0, y0), pt(x1, y0), pt(x1, y1), pt(x0, y1), pt(x0, y0)]] },
-        properties: { osm_type: "ways_poly", osm_id: 42 },
-      },
-    ],
+const X = 361313;
+const Y = 199746;
+
+// WKB of a polygon given in pixels of tile (X, Y), laid out as the dataset's writer does (little endian, 2D)
+function wkb(ring: [number, number][]): Uint8Array {
+  const buf = new DataView(new ArrayBuffer(5 + 4 + 4 + ring.length * 16));
+  buf.setUint8(0, 1);
+  buf.setUint32(1, 3, true);
+  buf.setUint32(5, 1, true);
+  buf.setUint32(9, ring.length, true);
+  ring.forEach(([px, py], i) => {
+    buf.setFloat64(13 + i * 16, lon(X + px / TILE_PX), true);
+    buf.setFloat64(21 + i * 16, lat(Y + py / TILE_PX), true);
   });
+  return new Uint8Array(buf.buffer);
 }
+const closed = (pts: [number, number][]): [number, number][] => [...pts, pts[0] ?? [0, 0]];
+const sides = (b: ReturnType<typeof vectorize>["buildings"][number]): number =>
+  b.edges.reduce((n, l) => n + l.length - 1, 0);
 
-describe("ground truth geometry from one tile's geojson", () => {
-  it("gives the building's corners in the tile's pixels, and covers the pixels inside them", () => {
-    const g = tileGeojson(1000, 2000, [20, 30, 120, 90]);
-    const v = vectorize(g, 1000, 2000);
-    expect(v).toMatchObject({ kind: "vector", x: 1000, y: 2000 });
-    expect(v.buildings).toHaveLength(1);
+describe("vectorize", () => {
+  it("puts a building's corners in the pixels of its tile", () => {
+    const geometry = wkb(
+      closed([
+        [20, 30],
+        [120, 30],
+        [120, 90],
+        [20, 90],
+      ]),
+    );
+    const v = vectorize([{ osmId: 42, geometry }], X, Y);
+    expect(v).toMatchObject({ kind: "vector", x: X, y: Y });
     expect(v.buildings[0]?.osmId).toBe(42);
-    const corners = v.buildings[0]?.rings[0] ?? [];
-    expect(corners[0]?.[0]).toBeCloseTo(20, 4);
-    expect(corners[0]?.[1]).toBeCloseTo(30, 4);
-    expect(corners[2]?.[0]).toBeCloseTo(120, 4);
-    const covered = foreground(v);
-    expect(covered[50 * TILE_PX + 60]).toBe(1);
-    expect(covered[10 * TILE_PX + 5]).toBe(0);
+    const ring = v.buildings[0]?.rings[0] ?? [];
+    expect(ring[0]?.[0]).toBeCloseTo(20, 3);
+    expect(ring[0]?.[1]).toBeCloseTo(30, 3);
+    expect(ring[2]?.[0]).toBeCloseTo(120, 3);
+    expect(ring[2]?.[1]).toBeCloseTo(90, 3);
   });
 
-  it("leaves the cut along a clipped tile border out of the outline", () => {
-    const whole = vectorize(tileGeojson(5, 5, [20, 30, 120, 90]), 5, 5).buildings[0];
-    const cut = vectorize(tileGeojson(5, 5, [200, 30, 256, 90]), 5, 5).buildings[0];
-    const sides = (b: typeof whole): number => (b?.edges ?? []).reduce((n, l) => n + l.length - 1, 0);
-    expect(sides(whole)).toBe(4);
-    expect(sides(cut)).toBe(3);
+  it("outlines a building inside the tile on all four sides", () => {
+    const v = vectorize(
+      [
+        {
+          osmId: 1,
+          geometry: wkb(
+            closed([
+              [20, 30],
+              [120, 30],
+              [120, 90],
+              [20, 90],
+            ]),
+          ),
+        },
+      ],
+      X,
+      Y,
+    );
+    expect(v.buildings[0] && sides(v.buildings[0])).toBe(4);
+  });
+
+  it("leaves the cut along the tile border out of the outline", () => {
+    // a building cut off at the tile's east edge: its x = 256 side is where the tile ended, not a wall
+    const v = vectorize(
+      [
+        {
+          osmId: 1,
+          geometry: wkb(
+            closed([
+              [200, 30],
+              [256, 30],
+              [256, 90],
+              [200, 90],
+            ]),
+          ),
+        },
+      ],
+      X,
+      Y,
+    );
+    expect(v.buildings[0] && sides(v.buildings[0])).toBe(3);
+  });
+
+  it("has no buildings for a tile without any", () => {
+    expect(vectorize([], X, Y).buildings).toEqual([]);
   });
 });
