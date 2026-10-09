@@ -8,6 +8,8 @@ import numpy as np
 import rasterio
 from rasterio.transform import from_bounds
 
+from pipeline.tile import lat, lon
+
 GeoJSON = dict[str, Any]
 
 
@@ -15,15 +17,37 @@ GeoJSON = dict[str, Any]
 class TileMeta:
     """Per-tile context a step may need besides the image and labels (e.g. to map lon/lat to pixels)."""
 
-    index: int
-    tile_id: str  # grid position; not unique, overlapping projects can share one
     project_id: int
-    west: float
-    south: float
-    east: float
-    north: float
+    tile_x: int  # z19 tile column
+    tile_y: int  # z19 tile row
     width: int
     height: int
+
+    @property
+    def key(self) -> tuple[int, int, int]:
+        """What identifies a tile: its name repeats across projects, so the project is part of it."""
+        return self.project_id, self.tile_x, self.tile_y
+
+    @property
+    def bounds(self) -> tuple[float, float, float, float]:
+        """(west, south, east, north) in lon/lat."""
+        return lon(self.tile_x), lat(self.tile_y + 1), lon(self.tile_x + 1), lat(self.tile_y)
+
+    @property
+    def west(self) -> float:
+        return self.bounds[0]
+
+    @property
+    def south(self) -> float:
+        return self.bounds[1]
+
+    @property
+    def east(self) -> float:
+        return self.bounds[2]
+
+    @property
+    def north(self) -> float:
+        return self.bounds[3]
 
     @property
     def transform(self) -> "rasterio.Affine":

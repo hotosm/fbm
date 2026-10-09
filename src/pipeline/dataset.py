@@ -1,38 +1,41 @@
-"""Load tiles (image + label GeoJSON) from the pinned HOT dataset."""
+"""Load tiles (image + label GeoJSON) from a dataset version in the layout described in `pipeline.layout`."""
 
-import json
 from collections.abc import Iterator
+from functools import cache
 
 import numpy as np
-from datasets import load_dataset
+import shapely
+from rasterio.features import rasterize
 
-from inference.model import DATASET_REPO, DATASET_REVISION
 from pipeline.base import GeoJSON, TileMeta
+from pipeline.layout import Dataset, geojson_from_buildings, open_dataset
 
 
-def split_size(split: str) -> int:
-    return len(load_dataset(DATASET_REPO, split=split, revision=DATASET_REVISION))
+@cache
+def dataset(source: str | None = None) -> Dataset:
+    """The dataset version at `source` (a folder, `hub:<repo>@<revision>`, or None for the pinned one), opened once."""
+    return open_dataset(source)
+
+
+def split_size(split: str, source: str | None = None) -> int:
+    return len(dataset(source).split_rows(split))
 
 
 def iter_tiles(
-    split: str, limit: int | None = None, indices: list[int] | None = None
+    split: str, limit: int | None = None, indices: list[int] | None = None, source: str | None = None
 ) -> Iterator[tuple[np.ndarray, GeoJSON, TileMeta]]:
-    """Yield tiles of `split`: the first `limit`, or the ones at `indices` (dataset row numbers) in that order."""
-    ds = load_dataset(DATASET_REPO, split=split, revision=DATASET_REVISION)
+    """Yield tiles of `split`: the first `limit`, or the ones at `indices` (positions within the split) in that order."""
+    ds = dataset(source)
+    rows = ds.split_rows(split)
     if indices is None:
-        indices = list(range(len(ds) if limit is None else min(limit, len(ds))))
-    ds = ds.select(indices).remove_columns("mask")
-    for index, row in zip(indices, ds, strict=True):
-        image = np.asarray(row["image"].convert("RGB"))
-        meta = TileMeta(
-            index=index,
-            tile_id=row["tile_id"],
-            project_id=row["project_id"],
-            west=row["bbox_west"],
-            south=row["bbox_south"],
-            east=row["bbox_east"],
-            north=row["bbox_north"],
-            width=image.shape[1],
-            height=image.shape[0],
-        )
-        yield image, json.loads(row["label_geojson"]), meta
+        indices = list(range(len(rows) if limit is None else min(limit, len(rows))))
+    for tile in ds.tiles([int(rows[i]) for i in indices]):
+        yield tile.image, geojson_from_buildings(tile.buildings), tile.meta
+
+
+def label_mask(geojson: GeoJSON, meta: TileMeta) -> np.ndarray:
+    """The labels rasterised on the tile grid, True inside a building. The dataset stores no masks: this is the mask."""
+    geoms = [shapely.geometry.shape(f["geometry"]) for f in geojson["features"] if f.get("geometry")]
+    if not geoms:
+        return np.zeros((meta.height, meta.width), dtype=bool)
+    return rasterize(geoms, out_shape=(meta.height, meta.width), transform=meta.transform).astype(bool)

@@ -33,7 +33,7 @@ MIN_SHIFT_GAIN = 0.02
 CRS = "EPSG:4326"
 INFO_KEYS = ("iou_before", "iou_after", "east_m", "north_m")
 
-_maps: dict[int, tuple[np.ndarray, np.ndarray]] = {}  # tile index -> (mask_prob, distance), filled by prefetch
+_maps: dict[tuple[int, int, int], tuple[np.ndarray, np.ndarray]] = {}  # tile key -> (mask_prob, distance), filled by prefetch
 
 
 @cache
@@ -46,7 +46,7 @@ def _prefetch(images: list[np.ndarray], metas: list[TileMeta]) -> None:
     tiles = [(im, m) for im, m in zip(images, metas, strict=True) if im.shape[:2] == (SIZE, SIZE)]
     if tiles:
         masks, distances = predict_maps(_session(), [im for im, _ in tiles])
-        _maps.update({m.index: (mp, d) for (_, m), mp, d in zip(tiles, masks, distances, strict=True)})
+        _maps.update({m.key: (mp, d) for (_, m), mp, d in zip(tiles, masks, distances, strict=True)})
 
 
 def _mask(geoms: list, shape: tuple[int, int], transform: "rasterio.Affine") -> np.ndarray:
@@ -86,7 +86,7 @@ def align_shift(image: np.ndarray, geojson: GeoJSON, meta: TileMeta) -> StepResu
     k = int(np.ceil(MAX_SHIFT_M / min(px_e, px_n)))
 
     # pm: predicted buildings on the tile grid (from prefetch if available, else predicted now)
-    mask_prob, distance = _maps.pop(meta.index, None) or predict_image_maps(_session(), image)
+    mask_prob, distance = _maps.pop(meta.key, None) or predict_image_maps(_session(), image)
     pm = _mask(list(maps_to_polygons(mask_prob, distance, t, CRS).geometry), (h, w), t)
     # om: labels on a grid padded by k px on each side, so buildings just outside the tile can shift in
     om = _mask(_label_polygons(geojson), (h + 2 * k, w + 2 * k), t * rasterio.Affine.translation(-k, -k))
