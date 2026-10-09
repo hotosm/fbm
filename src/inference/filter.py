@@ -7,7 +7,8 @@ from pathlib import Path
 
 import numpy as np
 
-from inference.model import SIZE, THRESHOLD, load_session, predict
+from inference.model import SIZE, load_session, predict_maps
+from inference.postprocess import building_mask
 from pipeline.dataset import iter_tiles, label_mask, split_size
 
 
@@ -31,10 +32,10 @@ def score_split(split: str, out_csv: Path, batch: int = 64, limit: int | None = 
         writer.writerow(["project_id", "tile_x", "tile_y", "iou", "gt_frac", "pred_frac"])
         done = 0
         for chunk in itertools.batched(iter_tiles(split, limit=limit, source=source), batch):
-            probs = predict(session, [image for image, _, _ in chunk])
-            for prob, (_, geojson, meta) in zip(probs, chunk, strict=True):
+            interior, boundary, contact = predict_maps(session, [image for image, _, _ in chunk])
+            for k, (_, geojson, meta) in enumerate(chunk):
                 gt = _center_crop(label_mask(geojson, meta))
-                pred = prob > THRESHOLD
+                pred = building_mask(interior[k], boundary[k], contact[k])
                 writer.writerow([*meta.key, tile_iou(pred, gt), gt.mean(), pred.mean()])
             done += len(chunk)
             print(f"{done}/{total}", end="\r", flush=True)

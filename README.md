@@ -5,35 +5,37 @@ dataset with different methods, finding and cleaning up label errors to increase
 
 ## Inference (`src/inference`)
 
-One of those methods compares the labels against predictions from a pinned ONNX export of the
-[dinov3-hot](https://github.com/lundaisociety/dinov3-hot) building segmentation model. The `inference`
-package runs that model without torch: image -> mask -> building polygons.
+One of those methods compares the labels against predictions from the
+[dinov3-building-segmenter-v1](https://huggingface.co/LundAISociety/dinov3-building-segmenter-v1) model: a frozen DINOv3
+ViT-S/16 with a trained decoder that predicts three maps per tile (interior seeds, building perimeters, contact dams). The
+`inference` package runs its ONNX export without torch: image -> three maps -> building instances (a marker-controlled
+watershed, with the contact dams keeping touching buildings apart).
 
 ## Pins
 
 | What | Pin |
 | --- | --- |
-| Model code | `lundaisociety/dinov3-hot` @ `dee030e` |
-| Checkpoint | `kshitijrajsharma/dinov3-hot-buildings` / `dinov3s_upernet_hot.ckpt` (ViT-S) |
+| Model | `LundAISociety/dinov3-building-segmenter-v1` @ `136405b2` (the `onnx/` folder) |
 | ONNX files | sha256 in `src/inference/model.py`, checked on load |
-| Dataset | `LundAISociety/vhr-building-segmentation` (mirror of `hotosm/vhr-building-segmentation`) @ `5420a688` (tag `v1.0-hotosm`) |
-| Preprocessing | mean/std + threshold 0.5 in `src/inference/model.py` (from `dinov3_hot/serve.py`) |
+| Backbone | `facebook/dinov3-vits16-pretrain-lvd1689m`, inside the ONNX file |
+| Dataset | `LundAISociety/hot-building-segmentation` (`DATASET_REVISION` in `src/inference/model.py`) |
+| Preprocessing | ImageNet mean/std in `src/inference/model.py`; the model upsamples a 256 px tile to 512 px itself |
+| Post-processing | the thresholds of `src/inference/postprocess.py`, from dinov3-hot's `lundai/feat/asymmetric-loss` branch |
 
 ## Model files
 
-`models/*.onnx*` are gitignored. To recreate them, from a dinov3-hot checkout at the pinned commit:
+The ONNX files are downloaded from the model repo on first use into `models/<revision>/` (git-ignored) and checked against
+their checksums. They were made by `scripts/export_onnx.py`, which rebuilds the model from the decoder weights in the repo and
+the backbone on the hub and checks the export against PyTorch; it needs torch and transformers, which the pipeline does not:
 
 ```bash
-uv run dinov3-hot export -c conf/experiments/v5s.yaml \
-  --ckpt outputs/hf/dinov3s_upernet_hot.ckpt \
-  --out ~/HOTdataset/dataset-hot/models/dinov3s_upernet_hot.onnx
+<python with torch, transformers, onnx, onnxscript> scripts/export_onnx.py <out dir> --revision <model repo revision>
 ```
 
-The export is deterministic only up to toolchain versions; if the sha256 differs, update `MODEL_SHA256`
-after checking the new export.
+To use a new export, upload its `onnx/` files to the model repo and update `MODEL_REVISION` and `MODEL_SHA256`.
 
-ONNX I/O: input `image` `[8, 3, 256, 256]` float32 (static batch 8), output `logits`
-`[8, 3, 256, 256]` (mask, boundary, distance). Only the mask channel is used here.
+ONNX I/O: input `image` `[8, 3, 256, 256]` float32 (static batch 8), output `logits` `[8, 3, 256, 256]`
+(interior seeds, perimeter, contact dams; apply a sigmoid).
 
 ## Usage
 
@@ -49,28 +51,25 @@ Single image (any size; >256px uses a Gaussian-blended sliding window):
 
 ```bash
 uv run predict-hot path/to/image.png                       # -> path/to/image_mask.png (0/255)
-uv run predict-hot image.tif --out mask.png --prob prob.npy  # also save float probabilities
+uv run predict-hot image.tif --out mask.png --maps maps.npy  # also save the three probability maps [3, H, W]
 ```
 
-## Python: image -> mask -> polygons
+## Python: image -> maps -> buildings
 
 ```python
 import numpy as np, rasterio
 from PIL import Image
 from inference.model import load_session, predict_image_maps
-from inference.postprocess import maps_to_polygons, instance_separate
+from inference.postprocess import building_mask, instance_map, instance_polygons
 
 session = load_session()
 rgb = np.asarray(Image.open("tile.png").convert("RGB"))
-mask_prob, distance = predict_image_maps(session, rgb)        # [H, W] each
-mask = mask_prob > 0.5                                         # binary building mask
-labels = instance_separate(mask_prob, distance)                # per-building instance ids
+interior, boundary, contact = predict_image_maps(session, rgb)   # [H, W] probabilities each
+instances = instance_map(interior, boundary, contact)            # per-building instance ids, 0 = background
+mask = building_mask(interior, boundary, contact)                # the same as one mask
 transform = rasterio.transform.from_bounds(west, south, east, north, rgb.shape[1], rgb.shape[0])
-polys = maps_to_polygons(mask_prob, distance, transform, "EPSG:4326")  # GeoDataFrame
+polys = instance_polygons(instances, transform)                  # one polygon per building, in the CRS of the transform
 ```
-
-`postprocess.py` is a copy of the dinov3-hot watershed + vectorize/regularize step with the
-`v5s.yaml` defaults; on 32 test tiles it produces the same polygons as the PyTorch pipeline.
 
 ## Pipeline (`src/pipeline`)
 
@@ -135,7 +134,7 @@ which is called once per chunk before the step runs on its tiles, to batch expen
   values are mostly empty fields, not bad imagery. On 1000 train tiles it drops 6 (4 no-data, 2 haze).
 - `align_shift`: shifts all label polygons of a tile by the whole-pixel translation (within ±6 m) that maximises
   tile IoU against the model's predicted buildings, if it gains at least 0.02 IoU. Confidence is the IoU after
-  the shift. Ported from `best_shift` in dinov3-hot `notebooks/Categories.ipynb`. ~0.4 s/tile on CPU.
+  the shift. Ported from `best_shift` in dinov3-hot `notebooks/Categories.ipynb`. ~0.3 s/tile on CPU.
 
 ## Viewer (`src/viewer`)
 

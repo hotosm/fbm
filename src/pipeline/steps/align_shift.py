@@ -3,7 +3,7 @@
 From `best_shift` in dinov3-hot `notebooks/Categories.ipynb`: if a tile was traced against misregistered
 imagery, one translation applied to every label polygon should raise the tile IoU against the predictions.
 
-1. Predict building polygons (model -> watershed -> vectorize) and rasterise them on the tile grid. Rasterise
+1. Predict the buildings in the tile (model -> contact-dam watershed -> building mask). Rasterise
    the *unclipped* labels on a grid padded by the maximum shift, so buildings just outside the tile can shift in.
 2. Try every whole-pixel shift within +-MAX_SHIFT_M and compute the tile IoU of labels vs predictions.
 3. Apply the best shift only if it beats no shift by at least MIN_SHIFT_GAIN.
@@ -25,15 +25,14 @@ import shapely
 from rasterio.features import rasterize
 
 from inference.model import SIZE, load_session, predict_image_maps, predict_maps
-from inference.postprocess import maps_to_polygons
+from inference.postprocess import building_mask
 from pipeline.base import GeoJSON, StepResult, TileMeta
 
 MAX_SHIFT_M = 6.0
 MIN_SHIFT_GAIN = 0.02
-CRS = "EPSG:4326"
 INFO_KEYS = ("iou_before", "iou_after", "east_m", "north_m")
 
-_maps: dict[tuple[int, int, int], tuple[np.ndarray, np.ndarray]] = {}  # tile key -> (mask_prob, distance), filled by prefetch
+_maps: dict[tuple[int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}  # tile key -> (interior, boundary, contact), filled by prefetch
 
 
 @cache
@@ -45,8 +44,8 @@ def _prefetch(images: list[np.ndarray], metas: list[TileMeta]) -> None:
     _maps.clear()
     tiles = [(im, m) for im, m in zip(images, metas, strict=True) if im.shape[:2] == (SIZE, SIZE)]
     if tiles:
-        masks, distances = predict_maps(_session(), [im for im, _ in tiles])
-        _maps.update({m.key: (mp, d) for (_, m), mp, d in zip(tiles, masks, distances, strict=True)})
+        interior, boundary, contact = predict_maps(_session(), [im for im, _ in tiles])
+        _maps.update({m.key: (interior[k], boundary[k], contact[k]) for k, (_, m) in enumerate(tiles)})
 
 
 def _mask(geoms: list, shape: tuple[int, int], transform: "rasterio.Affine") -> np.ndarray:
@@ -86,8 +85,7 @@ def align_shift(image: np.ndarray, geojson: GeoJSON, meta: TileMeta) -> StepResu
     k = int(np.ceil(MAX_SHIFT_M / min(px_e, px_n)))
 
     # pm: predicted buildings on the tile grid (from prefetch if available, else predicted now)
-    mask_prob, distance = _maps.pop(meta.key, None) or predict_image_maps(_session(), image)
-    pm = _mask(list(maps_to_polygons(mask_prob, distance, t, CRS).geometry), (h, w), t)
+    pm = building_mask(*(_maps.pop(meta.key, None) or predict_image_maps(_session(), image)))
     # om: labels on a grid padded by k px on each side, so buildings just outside the tile can shift in
     om = _mask(_label_polygons(geojson), (h + 2 * k, w + 2 * k), t * rasterio.Affine.translation(-k, -k))
 
