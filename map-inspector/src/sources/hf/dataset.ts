@@ -15,6 +15,7 @@ export interface HfDatasetSpec {
   readonly id: string;
   readonly label: string;
   readonly base: string; // ends with "/"
+  readonly version?: number; // the dataset version number, when the manifest says
 }
 
 interface Manifest {

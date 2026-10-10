@@ -19,9 +19,9 @@ export async function discoverDatasets(folder: DataFolder): Promise<HfDatasetSpe
     datasetDirs(await folder.list()).map(async (dir): Promise<HfDatasetSpec | null> => {
       const src = await folder.source(`${dir}/manifest.json`);
       if (src.kind !== "url") return null;
-      const m = (await (await fetch(src.url)).json()) as { format?: number; dataset?: { label: string } };
+      const m = (await (await fetch(src.url)).json()) as { format?: number; dataset?: { label: string; version: number } };
       return m.format === 2 && m.dataset
-        ? { id: `local:${dir}`, label: `${m.dataset.label} (local)`, base: src.url.slice(0, -"manifest.json".length) }
+        ? { id: `local:${dir}`, label: `${m.dataset.label} (local)`, base: src.url.slice(0, -"manifest.json".length), version: m.dataset.version }
         : null;
     }),
   );
