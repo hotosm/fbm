@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 HERE = Path(__file__).resolve().parent
-OUTPUTS = HERE.parents[1] / "outputs" / "azure"  # <repo>/outputs, which is gitignored
+OUTPUTS = HERE.parents[1] / "outputs"  # gitignored; a run lands in outputs/<azure|runpod|local>/<run>
 SUB, TENANT, RG = "<azure-subscription-id>", "<tenant>.onmicrosoft.com", "hot-fellowship"
 PREFIX, USER = "trn-", "azureuser"
 VIT_REPO = "facebook/dinov3-vits16-pretrain-lvd1689m"  # gated: the token's account must have accepted the licence
@@ -51,6 +51,10 @@ ap.add_argument("--location", default="westeurope"); ap.add_argument("--size", d
 ap.add_argument("--image", default="Canonical:0001-com-ubuntu-confidential-vm-jammy:22_04-lts-cvm:latest"); ap.add_argument("--disk-gb", type=int, default=512, help="OS disk; holds the dataset, the uint8 caches")
 ap.add_argument("--ssh-source", help="CIDR allowed to reach port 22; default: this machine's public IP (looked up via api.ipify.org)")
 ap.add_argument("--local", action="store_true", help="run the worker on this machine instead of an Azure VM: same job directory, arguments and log, nothing billed; the device defaults to mps on a Mac. --out-repo is optional then (results stay in outputs/local/<run>/job/out)")
+ap.add_argument("--runpod", action="store_true", help="run on a RunPod GPU pod instead of an Azure VM: the pod is created over the REST API (key in $RUNPOD_API_KEY or ~/.config/runpod/api_key), the job runs over ssh and the pod is always deleted")
+ap.add_argument("--gpu", default="NVIDIA GeForce RTX 4090", help="RunPod GPU type id"); ap.add_argument("--cloud", default="SECURE", choices=["SECURE", "COMMUNITY"], help="RunPod cloud; community is cheaper, secure steadier")
+ap.add_argument("--min-vcpu", type=int, default=16, help="RunPod: vCPUs per GPU at least; the targets are computed on the CPU in the loader workers"); ap.add_argument("--budget", type=float, default=10, help="RunPod: dollars the pod may cost; the job is stopped before that (pod price x time, setup included)")
+ap.add_argument("--runpod-image", default="runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu22.04"); ap.add_argument("--pod-disk-gb", type=int, default=60)
 ap.add_argument("--dry-run", action="store_true", help="print the plan and the az commands, run nothing")
 ap.add_argument("--validate-only", action="store_true", help="preflight + `az vm create --validate` (creates nothing, bills nothing), then exit")
 ap.add_argument("--reap", action="store_true", help="list leftover runs of yours in the resource group and delete them; --reap-all includes other owners'")
@@ -135,6 +139,7 @@ def run_resources(run):
 
 def teardown(run):
     """delete every resource named <run>*; True only if a successful listing came back empty"""
+    if A.runpod: return rp_teardown(run)
     for attempt in range(8):
         ids = run_resources(run)
         if ids == []: return True
@@ -146,12 +151,14 @@ def teardown(run):
         time.sleep(5)
     return False
 
+def out_root(): return OUTPUTS / ("runpod" if A.runpod else "azure")
+
 def pid_alive(pid):
     try: os.kill(pid, 0); return True
     except OSError: return False
 
 def watchdog(run, parent, deadline):
-    state = OUTPUTS / run / "state"
+    state = out_root() / run / "state"
     while True:
         if state.exists() and state.read_text().strip() == "clean": return
         why = "parent died without cleaning up" if not pid_alive(parent) else "deadline passed" if time.time() > deadline else None
@@ -162,6 +169,11 @@ def watchdog(run, parent, deadline):
 
 # ---- reaping ----
 def reap():
+    if A.runpod:
+        pods = [p for p in rp_pods() if p["name"].startswith(PREFIX)]
+        if not pods: print("nothing to reap"); return
+        for p in pods: print(f"  {p['name']}  {p.get('costPerHr')}$/h  {p.get('desiredStatus')}", "  ->", "deleted" if rp_teardown(p["name"]) else "STILL THERE")
+        return
     vms = json.loads(az("vm", "list", "-g", RG, "--query", f"[?starts_with(name,'{PREFIX}')].{{name:name,tags:tags,state:provisioningState}}", "-o", "json") or "[]")
     names = {m.group(0) for r in json.loads(az("resource", "list", "-g", RG, "--query", f"[?starts_with(name,'{PREFIX}')].name", "-o", "json") or "[]") if (m := re.match(rf"^{PREFIX}\d{{8}}-\d{{6}}-\w{{3}}", r))}
     me, owners = getpass.getuser(), {v["name"]: (v.get("tags") or {}).get("owner") for v in vms}
@@ -171,17 +183,56 @@ def reap():
         if mine or A.reap_all: print("    ->", "deleted" if teardown(r) else "STILL THERE")
         else: print("    -> skipped (not yours; --reap-all to include)")
 
+# ---- runpod (REST API, stdlib http) ----
+RP = "https://rest.runpod.io/v1"
+def rp_key():
+    if os.environ.get("RUNPOD_API_KEY"): return os.environ["RUNPOD_API_KEY"].strip()
+    f = Path("~/.config/runpod/api_key").expanduser()
+    if f.exists(): return f.read_text().strip()
+    die("no RunPod key: set RUNPOD_API_KEY or put it in ~/.config/runpod/api_key (chmod 600)")
+
+def rp(method, path, body=None, timeout=60):
+    """(status, parsed json or text); an HTTP error is returned, not raised"""
+    r = urllib.request.Request(RP + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                               headers={"Authorization": f"Bearer {rp_key()}", "Content-Type": "application/json", "User-Agent": "train-hot"})  # cloudflare in front of the API refuses the default python agent
+    try:
+        with urllib.request.urlopen(r, timeout=timeout) as f: raw, code = f.read(), f.status
+    except urllib.error.HTTPError as e: raw, code = e.read(), e.code
+    try: return code, json.loads(raw) if raw else None
+    except ValueError: return code, raw.decode(errors="replace")[:300]
+
+def rp_pods():
+    code, pods = rp("GET", "/pods")
+    if code != 200 or not isinstance(pods, list): raise RuntimeError(f"RunPod: listing pods failed ({code}): {pods}")
+    return pods
+
+def rp_teardown(run):
+    """terminate every pod named <run>; True only if a successful listing came back without it"""
+    for attempt in range(8):
+        try: pods = [p for p in rp_pods() if p["name"] == run]
+        except Exception as e: log(f"  teardown: {e}, retrying"); time.sleep(15); continue
+        if not pods: return True
+        for p in pods:
+            log(f"  terminating pod {p['id']}"); rp("DELETE", f"/pods/{p['id']}")
+        time.sleep(5)
+    return False
+
+def rp_gql(query):
+    r = urllib.request.Request("https://api.runpod.io/graphql", data=json.dumps({"query": query}).encode(), headers={"Authorization": f"Bearer {rp_key()}", "Content-Type": "application/json", "User-Agent": "train-hot"})
+    with urllib.request.urlopen(r, timeout=30) as f: return json.loads(f.read())["data"]
+
 # ---- ssh ----
 class Box:
-    def __init__(self, host, keydir):
-        self.host, self.o = host, ["-i", f"{keydir}/key", "-o", f"UserKnownHostsFile={keydir}/known", "-o", "StrictHostKeyChecking=accept-new", "-o", "BatchMode=yes",
+    def __init__(self, host, keydir, user=USER, port=22, home=f"/home/{USER}"):
+        self.host, self.user, self.port, self.home = host, user, port, home
+        self.o = ["-i", f"{keydir}/key", "-o", f"UserKnownHostsFile={keydir}/known", "-o", "StrictHostKeyChecking=accept-new", "-o", "BatchMode=yes",
                              "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "-o", "LogLevel=ERROR"]  # key + known_hosts are per run
     def ssh(self, cmd, input=None, timeout=90, text=True) -> subprocess.CompletedProcess[Any]:
-        try: return subprocess.run(["ssh", *self.o, f"{USER}@{self.host}", cmd], input=input, capture_output=True, text=text, timeout=timeout)
+        try: return subprocess.run(["ssh", "-p", str(self.port), *self.o, f"{self.user}@{self.host}", cmd], input=input, capture_output=True, text=text, timeout=timeout)
         except subprocess.TimeoutExpired: return subprocess.CompletedProcess(cmd, 124, "" if text else b"", "timeout")
-    def put(self, src, dst): return subprocess.run(["scp", *self.o, str(src), f"{USER}@{self.host}:{dst}"], capture_output=True, text=True, timeout=300)
+    def put(self, src, dst): return subprocess.run(["scp", "-P", str(self.port), *self.o, str(src), f"{self.user}@{self.host}:{dst}"], capture_output=True, text=True, timeout=300)
     def fetch(self, dst):  # results as a tar stream (no scp path quirks); only plain files with safe names are written
-        r = self.ssh(f"cd /home/{USER} && tar cf - job/out job/run.log -C /var/log setup.log 2>/dev/null", text=False, timeout=300)
+        r = self.ssh(f"cd {self.home} && tar cf - job/out job/run.log -C /var/log setup.log 2>/dev/null", text=False, timeout=300)
         try:
             with tarfile.open(fileobj=io.BytesIO(r.stdout)) as t:
                 for m in t:
@@ -213,7 +264,7 @@ def fmt_cost(t0): return f"${(time.time() - t0) / 3600 * A.price:.2f} ({(time.ti
 
 def run_local(run, wargs, tok):
     """the same job as on the VM (a job/ directory with the worker and postprocess.py, the arguments, run.log, out/), run here with uv instead of over ssh"""
-    job = OUTPUTS.parent / "local" / run / "job"; job.mkdir(parents=True)
+    job = OUTPUTS / "local" / run / "job"; job.mkdir(parents=True)
     for f in (HERE / "train_worker.py", HERE.parent / "inference" / "postprocess.py"): shutil.copy(f, job)
     if "--device" not in EXTRA and sys.platform == "darwin": wargs = [*wargs, "--device", "mps"]
     cmd = [*(["caffeinate", "-i"] if sys.platform == "darwin" else []), "uv", "run", "--python", "3.12", "train_worker.py", *wargs]  # caffeinate: no idle sleep while it trains
@@ -229,19 +280,112 @@ def run_local(run, wargs, tok):
     log(f"worker exited with {code}; results in {job / 'out'}")
     sys.exit(code)
 
+def run_job(box, keydir, wargs, tok, t0, hours):
+    """ship the worker to ~/job on the machine, start it and stream its log; the worker's exit code"""
+    run_sh = ("#!/bin/bash\ncd ~/job\nset -a; . ./.env; set +a\nexport UV_NO_PROGRESS=1\n"
+              f"uv run --python 3.12 train_worker.py {shlex.join(wargs)} > run.log 2>&1\necho $? > exit_code\n")
+    (Path(keydir) / "run.sh").write_text(run_sh)
+    assert box.ssh("mkdir -p ~/job").returncode == 0
+    for f in (HERE / "train_worker.py", HERE.parent / "inference" / "postprocess.py", Path(keydir) / "run.sh"): assert box.put(f, "job/").returncode == 0, "scp failed"  # postprocess.py is the watershed behind the panoptic quality
+    # the token goes over ssh into a 0600 file, not into custom-data (that is readable from the instance metadata service and stored in the VM's ARM model)
+    assert box.ssh("umask 077; cat > ~/job/.env", input=f"HF_TOKEN={tok}\nHF_HUB_DISABLE_TELEMETRY=1\n").returncode == 0
+    assert box.ssh("cd ~/job && setsid nohup bash run.sh > /dev/null 2>&1 < /dev/null &").returncode == 0
+    log("training started; streaming log (cost is an estimate from the on-demand price)")
+    off, last_ok, last_cost = 0, time.time(), 0
+    while True:
+        r = box.ssh(f"cd ~/job; tail -c +{off + 1} run.log 2>/dev/null | head -c 200000; echo; echo @@EXIT:$(cat exit_code 2>/dev/null)", timeout=60, text=False)
+        if r.returncode == 0 and b"@@EXIT:" in r.stdout:
+            last_ok = time.time(); body, _, ex = r.stdout.rpartition(b"@@EXIT:"); body = body[:-1]  # the lone newline of the `echo`
+            off += len(body)
+            if body.strip(): print(body.decode(errors="replace").rstrip("\n"), flush=True)
+            if ex.strip():
+                code = int(ex.strip()); log(f"worker exited with {code}"); return code
+        elif time.time() - last_ok > 1800: raise RuntimeError("lost ssh to the VM for 30 min")
+        if time.time() - last_cost > 300: log(f"--- running {fmt_cost(t0)} ---"); last_cost = time.time()
+        if time.time() - t0 > hours * 3600: raise RuntimeError(f"the {hours:.1f} h limit reached")
+        time.sleep(20)
+    raise RuntimeError('unreachable')
+
+def run_runpod(run, wargs_for, tok, outdir):
+    """the same job on a RunPod pod: created over the REST API with a per-run ssh key, always deleted at the end (try/finally, the watchdog, or --runpod --reap)"""
+    price = None; A.price = 0  # until the pod reports its own price (the Azure default would be wrong here)
+    try:
+        gt = rp_gql('query { gpuTypes(input: {id: "%s"}) { memoryInGb lowestPrice(input: {gpuCount: 1, secureCloud: %s}) { uninterruptablePrice stockStatus } } }' % (A.gpu, str(A.cloud == "SECURE").lower()))["gpuTypes"]
+        lp = (gt[0].get("lowestPrice") or {}) if gt else {}; price = lp.get("uninterruptablePrice"); log(f"RunPod: {A.gpu}, {A.cloud.lower()} cloud, from ${price}/h, stock {lp.get('stockStatus')}")
+    except Exception as e: log(f"RunPod: couldn't look up the price ({type(e).__name__})")
+    if not A.dry_run:
+        old = [p["name"] for p in rp_pods() if p["name"].startswith(PREFIX)]
+        if old: log(f"WARNING: pods already running: {old}  (billing! `uv run train-hot --runpod --reap` deletes them)")
+    hours = min(A.max_hours, A.budget / price - .25) if price else A.max_hours
+    log(f"run {run}: pod {A.gpu} x1 (>= {A.min_vcpu} vCPU), limit {hours:.1f} h = at most ~${hours * (price or 0):.0f} of the ${A.budget:.0f} budget")
+    log(f"worker: train_worker.py {shlex.join(wargs_for(hours))}")
+    outdir.mkdir(parents=True, exist_ok=True)
+    keydir = tempfile.mkdtemp(prefix="trn-key-"); atexit.register(shutil.rmtree, keydir, True)
+    t0, code, box, wd = None, 1, None, None
+    def on_signal(n, _): raise SystemExit(128 + n)
+    for s in (signal.SIGTERM, signal.SIGHUP): signal.signal(s, on_signal)
+    try:
+        if not A.dry_run:
+            wd = subprocess.Popen([sys.executable, __file__, "--runpod", "--watchdog", run, "--parent", str(os.getpid()), "--deadline", str(time.time() + hours * 3600 + 1800)],
+                                  start_new_session=True, stdin=subprocess.DEVNULL, stdout=open(outdir / "watchdog.log", "w"), stderr=subprocess.STDOUT)
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{keydir}/key", "-C", run], check=True)
+        body = {"name": run, "imageName": A.runpod_image, "computeType": "GPU", "cloudType": A.cloud, "gpuTypeIds": [A.gpu], "gpuCount": 1, "containerDiskInGb": A.pod_disk_gb, "volumeInGb": 0,
+                "minVCPUPerGPU": A.min_vcpu, "minRAMPerGPU": 16, "ports": ["22/tcp"], "allowedCudaVersions": ["12.8", "12.9", "13.0"], "env": {"PUBLIC_KEY": (Path(keydir) / "key.pub").read_text().strip()}}
+        if A.dry_run: log("dry run: POST /pods " + json.dumps({**body, "env": {"PUBLIC_KEY": "<per-run key>"}})); code = 0; return
+        t0 = time.time(); log("creating the pod (billing starts when it runs)")
+        status, pod = rp("POST", "/pods", body, timeout=300)
+        if status not in (200, 201) or not isinstance(pod, dict): raise RuntimeError(f"RunPod refused the pod ({status}): {pod}")
+        pid, cost = pod["id"], float(pod.get("costPerHr") or price or 0)
+        if cost: A.price = cost; hours = min(A.max_hours, A.budget / cost - .25)
+        if hours < .5: raise RuntimeError(f"${cost}/h leaves under 30 min of the ${A.budget:.0f} budget")
+        log(f"pod {pid}: ${cost}/h, {pod.get('vcpuCount')} vCPU, {pod.get('memoryInGb')} GB RAM, limit now {hours:.1f} h")
+        for _ in range(120):  # up to 20 min: the image is pulled first
+            st, pod = rp("GET", f"/pods/{pid}")
+            if isinstance(pod, dict) and pod.get("publicIp") and (pod.get("portMappings") or {}).get("22"): break
+            time.sleep(10)
+        else: raise RuntimeError("the pod never got an ssh port")
+        ip, port = pod["publicIp"], int(pod["portMappings"]["22"]); log(f"pod up at {ip}:{port} after {fmt_cost(t0)}")
+        box = Box(ip, keydir, user="root", port=port, home="/root")
+        for _ in range(60):
+            if box.ssh("true", timeout=30).returncode == 0: break
+            time.sleep(10)
+        else: raise RuntimeError("ssh never came up")
+        log("GPU: " + box.ssh("nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader").stdout.strip() + "   cpus: " + box.ssh("nproc").stdout.strip())
+        r = box.ssh("command -v uv >/dev/null || pip install -q uv 2>&1 | tail -2; uv --version", timeout=300)
+        if r.returncode: raise RuntimeError("couldn't install uv on the pod: " + (r.stdout + r.stderr)[-300:])
+        code = run_job(box, keydir, wargs_for(hours), tok, t0, hours)
+    except BaseException as e:
+        log(f"FAILED: {type(e).__name__}: {e}"); code = code if code not in (0, None) else 1
+    finally:
+        for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP): signal.signal(s, signal.SIG_IGN)
+        if box is not None: log("collecting results"); box.fetch(outdir)
+        if not A.dry_run:
+            log("tearing down"); ok = rp_teardown(run)
+            (outdir / "state").write_text("clean" if ok else "FAILED")
+            if not ok: log(f"!!! COULD NOT CONFIRM DELETION of {run}. Billing continues until it is gone. Run: uv run train-hot --runpod --reap  (or open the RunPod console) !!!"); code = code or 2
+            else: log(f"pod {run} deleted")
+        if t0: log(f"estimated cost {fmt_cost(t0)}  (${A.price}/h; actual billing may differ)")
+        log(f"outputs: {outdir}")
+    sys.exit(code)
+
 def main():
     global A, EXTRA
     A, EXTRA = ap.parse_known_args()
     if A.watchdog: return watchdog(A.watchdog, A.parent, A.deadline)
     if A.reap or A.reap_all: return reap()
     if not A.dataset: ap.error("dataset is required")
-    if not A.out_repo and not A.local: die("--out-repo (or env OUT_REPO) is required: that's where the checkpoints go")
+    if not A.out_repo and not A.local and not A.runpod: die("--out-repo (or env OUT_REPO) is required: that's where the checkpoints go")
     ds = dataset_id(A.dataset)
     run = f"{PREFIX}{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)[:3]}"
-    outdir = OUTPUTS / run
+    outdir = out_root() / run
     tok = "<token>" if A.dry_run else hf_token(); me = getpass.getuser()
     # worker arguments: what we know + whatever the user passed that we don't parse (epochs, lr, ...)
-    wargs = [ds, "--work", "work", "--out", "out", "--run-id", run, *(["--out-repo", A.out_repo] if A.out_repo else []), "--train-split", A.train_split, "--val-split", A.val_split, "--max-minutes", str(int(A.max_hours * 60 - 25)), *(["--revision", A.revision] if A.revision else []), *EXTRA]
+    def wargs_for(hours): return [ds, "--work", "work", "--out", "out", "--run-id", run, *(["--out-repo", A.out_repo] if A.out_repo else []), "--train-split", A.train_split, "--val-split", A.val_split, "--max-minutes", str(int(hours * 60 - 25)), *(["--revision", A.revision] if A.revision else []), *EXTRA]
+    wargs = wargs_for(A.max_hours)
+    if A.runpod and A.local: ap.error("--runpod and --local are exclusive")
+    if A.runpod:
+        if not A.dry_run: preflight_hf(ds, tok)
+        return run_runpod(run, wargs_for, tok, outdir)
     if A.local:
         if not A.dry_run: preflight_hf(ds, tok)
         return run_local(run, wargs, tok)
@@ -265,7 +409,7 @@ def main():
     for s in (signal.SIGTERM, signal.SIGHUP): signal.signal(s, on_signal)
     try:
         if not A.dry_run:  # the watchdog starts before anything exists, so even a crash mid-create is covered
-            wd = subprocess.Popen([sys.executable, __file__, "--watchdog", run, "--parent", str(os.getpid()), "--deadline", str(time.time() + A.max_hours * 3600 + 1800)],
+            wd = subprocess.Popen([sys.executable, __file__, *(["--runpod"] if A.runpod else []), "--watchdog", run, "--parent", str(os.getpid()), "--deadline", str(time.time() + A.max_hours * 3600 + 1800)],
                                   start_new_session=True, stdin=subprocess.DEVNULL, stdout=open(outdir / "watchdog.log", "w"), stderr=subprocess.STDOUT)
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{keydir}/key", "-C", run], check=True)
         try: src = A.ssh_source or ("<your-ip>/32" if A.dry_run else my_ip())
@@ -301,28 +445,7 @@ def main():
             time.sleep(10)
         else: raise RuntimeError("setup timed out:\n" + box.ssh("tail -20 /var/log/setup.log").stdout)
         log("GPU: " + box.ssh("nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader").stdout.strip())
-        run_sh = ("#!/bin/bash\ncd ~/job\nset -a; . ./.env; set +a\nexport UV_NO_PROGRESS=1\n"
-                  f"uv run --python 3.12 train_worker.py {shlex.join(wargs)} > run.log 2>&1\necho $? > exit_code\n")
-        (Path(keydir) / "run.sh").write_text(run_sh)
-        assert box.ssh("mkdir -p ~/job").returncode == 0
-        for f in (HERE / "train_worker.py", HERE.parent / "inference" / "postprocess.py", Path(keydir) / "run.sh"): assert box.put(f, "job/").returncode == 0, "scp failed"  # postprocess.py is the watershed behind the panoptic quality
-        # the token goes over ssh into a 0600 file, not into custom-data (that is readable from the instance metadata service and stored in the VM's ARM model)
-        assert box.ssh("umask 077; cat > ~/job/.env", input=f"HF_TOKEN={tok}\nHF_HUB_DISABLE_TELEMETRY=1\n").returncode == 0
-        assert box.ssh("cd ~/job && setsid nohup bash run.sh > /dev/null 2>&1 < /dev/null &").returncode == 0
-        log("training started; streaming log (cost is an estimate from the on-demand price)")
-        off, last_ok, last_cost = 0, time.time(), 0
-        while True:
-            r = box.ssh(f"cd ~/job; tail -c +{off + 1} run.log 2>/dev/null | head -c 200000; echo; echo @@EXIT:$(cat exit_code 2>/dev/null)", timeout=60, text=False)
-            if r.returncode == 0 and b"@@EXIT:" in r.stdout:
-                last_ok = time.time(); body, _, ex = r.stdout.rpartition(b"@@EXIT:"); body = body[:-1]  # the lone newline of the `echo`
-                off += len(body)
-                if body.strip(): print(body.decode(errors="replace").rstrip("\n"), flush=True)
-                if ex.strip():
-                    code = int(ex.strip()); log(f"worker exited with {code}"); break
-            elif time.time() - last_ok > 1800: raise RuntimeError("lost ssh to the VM for 30 min")
-            if time.time() - last_cost > 300: log(f"--- running {fmt_cost(t0)} ---"); last_cost = time.time()
-            if time.time() - t0 > A.max_hours * 3600: raise RuntimeError(f"--max-hours {A.max_hours} reached")
-            time.sleep(20)
+        code = run_job(box, keydir, wargs, tok, t0, A.max_hours)
     except BaseException as e:
         log(f"FAILED: {type(e).__name__}: {e}"); code = code if code not in (0, None) else 1
     finally:
