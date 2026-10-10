@@ -19,6 +19,7 @@ dependencies = [
 filter-hot = "inference.filter:main"
 predict-hot = "inference.predict:main"
 run-pipeline = "pipeline.run:main"
+train-hot = "training.train:main"
 viewer = "viewer.app:main"
 
 [build-system]
@@ -26,7 +27,7 @@ requires = ["uv_build>=0.11.0,<0.12.0"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-module-name = ["inference", "pipeline", "viewer"]
+module-name = ["inference", "pipeline", "training", "viewer"]
 
 [dependency-groups]
 dev = [
@@ -40,6 +41,6 @@ dev = [
 
 [tool.pyright]
 include = ["src", "tests", "scripts", "map-inspector/tools"]
-exclude = ["scripts/export_onnx.py"]  # imports torch and transformers, which only that script needs
+exclude = ["scripts/export_onnx.py", "src/training/train_worker.py"]  # import torch and transformers, which only those scripts need (the worker installs its own on the VM)
 venvPath = "."
 venv = ".venv"
