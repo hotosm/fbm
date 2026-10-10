@@ -52,8 +52,9 @@ ap.add_argument("--image", default="Canonical:0001-com-ubuntu-confidential-vm-ja
 ap.add_argument("--ssh-source", help="CIDR allowed to reach port 22; default: this machine's public IP (looked up via api.ipify.org)")
 ap.add_argument("--local", action="store_true", help="run the worker on this machine instead of an Azure VM: same job directory, arguments and log, nothing billed; the device defaults to mps on a Mac. --out-repo is optional then (results stay in outputs/local/<run>/job/out)")
 ap.add_argument("--runpod", action="store_true", help="run on a RunPod GPU pod instead of an Azure VM: the pod is created over the REST API (key in $RUNPOD_API_KEY or ~/.config/runpod/api_key), the job runs over ssh and the pod is always deleted")
-ap.add_argument("--gpu", default="NVIDIA GeForce RTX 4090", help="RunPod GPU type id"); ap.add_argument("--cloud", default="SECURE", choices=["SECURE", "COMMUNITY"], help="RunPod cloud; community is cheaper, secure steadier")
-ap.add_argument("--min-vcpu", type=int, default=16, help="RunPod: vCPUs per GPU at least; the targets are computed on the CPU in the loader workers"); ap.add_argument("--budget", type=float, default=10, help="RunPod: dollars the pod may cost; the job is stopped before that (pod price x time, setup included)")
+ap.add_argument("--gpu", default="NVIDIA GeForce RTX 4090,NVIDIA GeForce RTX 3090,NVIDIA RTX A5000,NVIDIA RTX A6000,NVIDIA A40,NVIDIA L40S", help="RunPod GPU type ids, comma separated, tried in this order"); ap.add_argument("--cloud", default="SECURE", choices=["SECURE", "COMMUNITY"], help="RunPod cloud; community is cheaper, secure steadier")
+ap.add_argument("--fallback-secure", action="store_true", help="RunPod: when the community cloud has none of the GPUs, take them on the secure cloud (about 2.5x the price)")
+ap.add_argument("--min-vcpu", type=int, default=16, help="RunPod: vCPUs per GPU wanted; the targets are computed on the CPU in the loader workers. 12 and 8 are tried when nothing has that many"); ap.add_argument("--budget", type=float, default=10, help="RunPod: dollars the pod may cost; the job is stopped before that (pod price x time, setup included)")
 ap.add_argument("--ssh", metavar="HOST:PORT", help="run on a machine that already exists, e.g. a RunPod pod you deployed in the console (Connect -> SSH over exposed TCP); the pod deletes itself at the end if runpodctl and RUNPOD_POD_ID are there")
 ap.add_argument("--ssh-key", default="~/.ssh/id_ed25519", help="private key for --ssh (the public half is what the pod was given); the ssh agent is not forwarded")
 ap.add_argument("--runpod-image", default="runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu22.04"); ap.add_argument("--pod-disk-gb", type=int, default=60)
@@ -282,18 +283,19 @@ def run_local(run, wargs, tok):
     log(f"worker exited with {code}; results in {job / 'out'}")
     sys.exit(code)
 
-def run_job(box, keydir, wargs, tok, t0, hours):
+def run_job(box, keydir, wargs, tok, t0, hours, outdir=None):
     """ship the worker to ~/job on the machine, start it and stream its log; the worker's exit code"""
     run_sh = ("#!/bin/bash\ncd ~/job\nset -a; . ./.env; set +a\nexport UV_NO_PROGRESS=1\n"
               f"uv run --python 3.12 train_worker.py {shlex.join(wargs)} > run.log 2>&1\necho $? > exit_code\n")
     (Path(keydir) / "run.sh").write_text(run_sh)
-    assert box.ssh("mkdir -p ~/job").returncode == 0
+    r = box.ssh("mkdir -p ~/job"); assert r.returncode == 0, f"mkdir on the machine failed: {r.stderr[-200:]}"
     for f in (HERE / "train_worker.py", HERE.parent / "inference" / "postprocess.py", Path(keydir) / "run.sh"): assert box.put(f, "job/").returncode == 0, "scp failed"  # postprocess.py is the watershed behind the panoptic quality
     # the token goes over ssh into a 0600 file, not into custom-data (that is readable from the instance metadata service and stored in the VM's ARM model)
-    assert box.ssh("umask 077; cat > ~/job/.env", input=f"HF_TOKEN={tok}\nHF_HUB_DISABLE_TELEMETRY=1\n").returncode == 0
-    assert box.ssh("cd ~/job && setsid nohup bash run.sh > /dev/null 2>&1 < /dev/null &").returncode == 0
+    r = box.ssh("umask 077; cat > ~/job/.env", input=f"HF_TOKEN={tok}\nHF_HUB_DISABLE_TELEMETRY=1\n"); assert r.returncode == 0, f"writing .env failed ({r.returncode}): {r.stderr[-200:]}"
+    r = box.ssh("(cd ~/job && exec setsid nohup bash run.sh) > /dev/null 2>&1 < /dev/null &")  # the redirect is on the whole backgrounded list, or ssh waits for it to end
+    assert r.returncode == 0, f"starting the job failed ({r.returncode}): {r.stderr[-200:]}"
     log("training started; streaming log (cost is an estimate from the on-demand price)")
-    off, last_ok, last_cost = 0, time.time(), 0
+    off, last_ok, last_cost, last_fetch = 0, time.time(), 0, time.time()
     while True:
         r = box.ssh(f"cd ~/job; tail -c +{off + 1} run.log 2>/dev/null | head -c 200000; echo; echo @@EXIT:$(cat exit_code 2>/dev/null)", timeout=60, text=False)
         if r.returncode == 0 and b"@@EXIT:" in r.stdout:
@@ -304,24 +306,37 @@ def run_job(box, keydir, wargs, tok, t0, hours):
                 code = int(ex.strip()); log(f"worker exited with {code}"); return code
         elif time.time() - last_ok > 1800: raise RuntimeError("lost ssh to the VM for 30 min")
         if time.time() - last_cost > 300: log(f"--- running {fmt_cost(t0)} ---"); last_cost = time.time()
+        if outdir and time.time() - last_fetch > 1800: box.fetch(outdir); last_fetch = time.time()  # results so far, in case this machine is gone when the pod is
         if time.time() - t0 > hours * 3600: raise RuntimeError(f"the {hours:.1f} h limit reached")
         time.sleep(20)
     raise RuntimeError('unreachable')
 
 POD_ENV = "eval \"$(tr '\\0' '\\n' </proc/1/environ | grep -E '^RUNPOD_(POD_ID|API_KEY)=' | sed \"s/^\\([^=]*\\)=\\(.*\\)$/export \\1='\\2'/\")\"; "  # ssh sessions on a pod don't inherit the container's environment
 
+def box_cpus(box):
+    """the CPUs this container may use: a pod shows the whole host's cores in nproc, but its cgroup quota is what it gets"""
+    out = box.ssh("cat /sys/fs/cgroup/cpu.max 2>/dev/null; nproc").stdout.split()
+    try:
+        if out and out[0] != "max": return max(1, int(-(-int(out[0]) // int(out[1]))))
+    except (ValueError, IndexError): pass
+    return int(out[-1]) if out else 4
+
+def procs_args(box, allocated=None):  # --procs for the worker, unless the caller chose; allocated: the vCPUs the provider says the pod has, which cgroups on a shared host often don't show
+    if "--procs" in EXTRA: return []
+    n = max(2, min(box_cpus(box), int(allocated or 10**6)) - 2); log(f"cpus for this container: {n + 2}, loader/PQ processes: {n}"); return ["--procs", str(n)]
+
 def run_runpod(run, wargs_for, tok, outdir):
     """the same job on a RunPod pod: created over the REST API with a per-run ssh key, always deleted at the end (try/finally, the watchdog, or --runpod --reap)"""
     price = None; A.price = 0  # until the pod reports its own price (the Azure default would be wrong here)
     try:
-        gt = rp_gql('query { gpuTypes(input: {id: "%s"}) { memoryInGb lowestPrice(input: {gpuCount: 1, secureCloud: %s}) { uninterruptablePrice stockStatus } } }' % (A.gpu, str(A.cloud == "SECURE").lower()))["gpuTypes"]
-        lp = (gt[0].get("lowestPrice") or {}) if gt else {}; price = lp.get("uninterruptablePrice"); log(f"RunPod: {A.gpu}, {A.cloud.lower()} cloud, from ${price}/h, stock {lp.get('stockStatus')}")
+        gt = rp_gql('query { gpuTypes(input: {id: "%s"}) { memoryInGb lowestPrice(input: {gpuCount: 1, secureCloud: %s}) { uninterruptablePrice stockStatus } } }' % (A.gpu.split(",")[0], str(A.cloud == "SECURE").lower()))["gpuTypes"]
+        lp = (gt[0].get("lowestPrice") or {}) if gt else {}; price = lp.get("uninterruptablePrice"); log(f"RunPod: {A.gpu.split(',')[0]}, {A.cloud.lower()} cloud, from ${price}/h, stock {lp.get('stockStatus')}")
     except Exception as e: log(f"RunPod: couldn't look up the price ({type(e).__name__})")
     if not A.dry_run:
         old = [p["name"] for p in rp_pods() if p["name"].startswith(PREFIX)]
         if old: log(f"WARNING: pods already running: {old}  (billing! `uv run train-hot --runpod --reap` deletes them)")
     hours = min(A.max_hours, A.budget / price - .25) if price else A.max_hours
-    log(f"run {run}: pod {A.gpu} x1 (>= {A.min_vcpu} vCPU), limit {hours:.1f} h = at most ~${hours * (price or 0):.0f} of the ${A.budget:.0f} budget")
+    log(f"run {run}: pod {A.gpu} x1 (>= {A.min_vcpu} vCPU if available), limit {hours:.1f} h = at most ~${hours * (price or 0):.0f} of the ${A.budget:.0f} budget")
     log(f"worker: train_worker.py {shlex.join(wargs_for(hours))}")
     outdir.mkdir(parents=True, exist_ok=True)
     keydir = tempfile.mkdtemp(prefix="trn-key-"); atexit.register(shutil.rmtree, keydir, True)
@@ -333,16 +348,22 @@ def run_runpod(run, wargs_for, tok, outdir):
             wd = subprocess.Popen([sys.executable, __file__, "--runpod", "--watchdog", run, "--parent", str(os.getpid()), "--deadline", str(time.time() + hours * 3600 + 1800)],
                                   start_new_session=True, stdin=subprocess.DEVNULL, stdout=open(outdir / "watchdog.log", "w"), stderr=subprocess.STDOUT)
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{keydir}/key", "-C", run], check=True)
-        body = {"name": run, "imageName": A.runpod_image, "computeType": "GPU", "cloudType": A.cloud, "gpuTypeIds": [A.gpu], "gpuCount": 1, "containerDiskInGb": A.pod_disk_gb, "volumeInGb": 0,
-                "minVCPUPerGPU": A.min_vcpu, "minRAMPerGPU": 16, "ports": ["22/tcp"], "allowedCudaVersions": ["12.8", "12.9", "13.0"], "env": {"PUBLIC_KEY": (Path(keydir) / "key.pub").read_text().strip()}}
+        body = {"name": run, "imageName": A.runpod_image, "computeType": "GPU", "cloudType": A.cloud, "gpuTypeIds": A.gpu.split(","), "gpuTypePriority": "custom", "gpuCount": 1, "containerDiskInGb": A.pod_disk_gb, "volumeInGb": 0,
+                "minVCPUPerGPU": A.min_vcpu, "minRAMPerGPU": 16, "ports": ["22/tcp"], "supportPublicIp": True, "allowedCudaVersions": ["12.8", "12.9", "13.0"], "env": {"PUBLIC_KEY": (Path(keydir) / "key.pub").read_text().strip()}}
         if A.dry_run: log("dry run: POST /pods " + json.dumps({**body, "env": {"PUBLIC_KEY": "<per-run key>"}})); code = 0; return
         t0 = time.time(); log("creating the pod (billing starts when it runs)")
-        status, pod = rp("POST", "/pods", body, timeout=300)
+        status, pod = 0, None
+        for cloud in [A.cloud, *(["SECURE"] if A.fallback_secure and A.cloud == "COMMUNITY" else [])]:
+            for vcpu in [v for v in (A.min_vcpu, 12, 8) if v <= A.min_vcpu]:
+                status, pod = rp("POST", "/pods", {**body, "cloudType": cloud, "minVCPUPerGPU": vcpu}, timeout=300)
+                if status in (200, 201) or "available" not in str(pod): break
+                log(f"  no {cloud.lower()} instance of these GPUs with {vcpu} vCPU per GPU")
+            if status in (200, 201) or "available" not in str(pod): break
         if status not in (200, 201) or not isinstance(pod, dict): raise RuntimeError(f"RunPod refused the pod ({status}): {pod}")
         pid, cost = pod["id"], float(pod.get("costPerHr") or price or 0)
         if cost: A.price = cost; hours = min(A.max_hours, A.budget / cost - .25)
         if hours < .5: raise RuntimeError(f"${cost}/h leaves under 30 min of the ${A.budget:.0f} budget")
-        log(f"pod {pid}: ${cost}/h, {pod.get('vcpuCount')} vCPU, {pod.get('memoryInGb')} GB RAM, limit now {hours:.1f} h")
+        log(f"pod {pid}: {(pod.get('gpu') or {}).get('displayName')} ${cost}/h, {pod.get('vcpuCount')} vCPU, {pod.get('memoryInGb')} GB RAM, limit now {hours:.1f} h")
         for _ in range(120):  # up to 20 min: the image is pulled first
             st, pod = rp("GET", f"/pods/{pid}")
             if isinstance(pod, dict) and pod.get("publicIp") and (pod.get("portMappings") or {}).get("22"): break
@@ -354,14 +375,14 @@ def run_runpod(run, wargs_for, tok, outdir):
             if box.ssh("true", timeout=30).returncode == 0: break
             time.sleep(10)
         else: raise RuntimeError("ssh never came up")
-        log("GPU: " + box.ssh("nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader").stdout.strip() + "   cpus: " + box.ssh("nproc").stdout.strip())
+        log("GPU: " + box.ssh("nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader").stdout.strip())
         if box.ssh(POD_ENV + 'command -v runpodctl >/dev/null && test -n "$RUNPOD_POD_ID" -a -n "$RUNPOD_API_KEY"').returncode == 0:  # a timer on the pod itself, for the case that this process and its watchdog die (laptop off)
             box.ssh(POD_ENV + f'setsid nohup bash -c "sleep {int(hours * 3600 + 1800)}; runpodctl remove pod $RUNPOD_POD_ID" > /dev/null 2>&1 < /dev/null &')
             log(f"pod-side timer: the pod removes itself after {hours + .5:.1f} h at the latest")
         else: log("WARNING: no runpodctl on the pod, so no pod-side timer; only this process and its watchdog delete the pod")
         r = box.ssh("command -v uv >/dev/null || pip install -q uv 2>&1 | tail -2; uv --version", timeout=300)
         if r.returncode: raise RuntimeError("couldn't install uv on the pod: " + (r.stdout + r.stderr)[-300:])
-        code = run_job(box, keydir, wargs_for(hours), tok, t0, hours)
+        code = run_job(box, keydir, [*wargs_for(hours), *procs_args(box, pod.get("vcpuCount"))], tok, t0, hours, outdir)
     except BaseException as e:
         log(f"FAILED: {type(e).__name__}: {e}"); code = code if code not in (0, None) else 1
     finally:
@@ -395,7 +416,7 @@ def run_existing(run, wargs_for, tok, outdir):
             if box.ssh("true", timeout=30).returncode == 0: break
             time.sleep(10)
         else: raise RuntimeError("ssh never came up")
-        log("GPU: " + box.ssh("nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader").stdout.strip() + "   cpus: " + box.ssh("nproc").stdout.strip())
+        log("GPU: " + box.ssh("nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader").stdout.strip())
         can_remove = box.ssh(POD_ENV + 'command -v runpodctl >/dev/null && test -n "$RUNPOD_POD_ID" -a -n "$RUNPOD_API_KEY"').returncode == 0
         if can_remove:  # a timer on the pod itself, for the case that this process dies
             box.ssh(POD_ENV + f'setsid nohup bash -c "sleep {int(hours * 3600 + 1800)}; runpodctl remove pod $RUNPOD_POD_ID" > /dev/null 2>&1 < /dev/null &')
@@ -403,7 +424,7 @@ def run_existing(run, wargs_for, tok, outdir):
         else: log("WARNING: no runpodctl / RUNPOD_POD_ID on this machine: it is NOT removed automatically, stop it yourself in the console when this ends")
         r = box.ssh("command -v uv >/dev/null || pip install -q uv 2>&1 | tail -2; uv --version", timeout=300)
         if r.returncode: raise RuntimeError("couldn't install uv: " + (r.stdout + r.stderr)[-300:])
-        code = run_job(box, keydir, wargs_for(hours), tok, t0, hours)
+        code = run_job(box, keydir, [*wargs_for(hours), *procs_args(box)], tok, t0, hours, outdir)
     except BaseException as e:
         log(f"FAILED: {type(e).__name__}: {e}"); code = code if code not in (0, None) else 1
     finally:
