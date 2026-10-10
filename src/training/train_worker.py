@@ -24,6 +24,8 @@ import argparse
 import json
 import math
 import os
+import resource
+import subprocess
 import sys
 import time
 import traceback
@@ -62,6 +64,28 @@ assert S % 16 == 0, "img-size must be divisible by the patch size 16"
 WORK, OUT = Path(A.work), Path(A.out); WORK.mkdir(parents=True, exist_ok=True); OUT.mkdir(parents=True, exist_ok=True)
 t_start = time.time()
 def log(*a): print(f"[{time.time() - t_start:7.0f}s]", *a, flush=True)
+
+# ---- performance records for later analysis: out/perf.jsonl (one json per line: a window of training steps, an epoch, the sweep) and out/system.json ----
+def perf(**kw):
+    with open(OUT / "perf.jsonl", "a") as f: f.write(json.dumps({"t": round(time.time() - t_start, 1), **kw}) + "\n")
+
+def gpu_stats():  # utilisation, memory, power, clock, temperature of the GPU, from nvidia-smi
+    if dev.type != "cuda": return {}
+    try:
+        v = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu,utilization.memory,memory.used,power.draw,clocks.sm,temperature.gpu", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5).stdout.split(",")
+        return dict(zip(("gpu_util", "gpu_mem_util", "gpu_mem_mb", "gpu_power_w", "sm_clock_mhz", "gpu_temp_c"), (float(x) for x in v)))
+    except Exception: return {}
+
+def host_stats():
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1 << 20 if sys.platform == "darwin" else 1 << 10)  # bytes on mac, KB on linux
+    return dict(load1=round(os.getloadavg()[0], 1), main_rss_mb=round(rss), **({"cuda_peak_mb": round(torch.cuda.max_memory_allocated() / 2**20)} if dev.type == "cuda" else {}))
+
+def system_info():
+    d = dict(torch=torch.__version__, device=str(dev), cpu_count=os.cpu_count(), procs=A.procs, batch_size=A.batch_size, grad_accum=A.grad_accum, img_size=S, python=sys.version.split()[0])
+    try: d["ram_gb"] = round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30)
+    except (ValueError, OSError, AttributeError): pass
+    if dev.type == "cuda": pr = torch.cuda.get_device_properties(0); d.update(gpu=pr.name, gpu_mem_gb=round(pr.total_memory / 2**30, 1), cuda=torch.version.cuda, **gpu_stats())
+    return d
 
 # ---- model (run.py, unchanged apart from taking the 4 tapped feature maps stacked as one tensor) ----
 class ConvBlock(nn.Module):
@@ -222,7 +246,7 @@ def load(split):
     return Tiles(ds.cast_column("image", Image(decode=False)), np.arange(min(len(ds), A.limit) if A.limit else len(ds)))
 
 def loader(c, bs, shuffle):  # the train loader drops the ragged tail so the compiled graph keeps one shape
-    def init(_): torch.set_num_threads(1); cv2.setNumThreads(1)
+    def init(_): import faulthandler; faulthandler.enable(); torch.set_num_threads(1); cv2.setNumThreads(1)  # faulthandler: a segfault in a worker leaves a stack in the log
     return torch.utils.data.DataLoader(c, batch_size=bs, shuffle=shuffle, drop_last=shuffle, num_workers=A.procs, worker_init_fn=init, multiprocessing_context="fork",
                                        pin_memory=dev.type == "cuda", persistent_workers=shuffle, prefetch_factor=4)
 
@@ -269,6 +293,7 @@ def validate(dec, vit, c):  # batches of --batch-size, not larger: a 64-tile eag
     pool.close(); log(f"validation: {n} tiles in {time.time() - t_val:.0f}s, of which {t_pq:.0f}s the panoptic quality"); iou, f1 = inter / union.clamp(min=1), 2 * inter / (sp + st).clamp(min=1)
     m = {c_: {"iou": iou[i].item(), "f1": f1[i].item()} for i, c_ in enumerate(("interior", "border", "contact"))}
     m["loss_parts"] = dict(zip(("interior", "border", "contact"), (parts_sum / n).tolist()))  # before the lambdas
+    m["timing"] = {"val_s": round(time.time() - t_val, 1), "pq_s": round(t_pq, 1)}
     m["panoptic"] = pq_summary(pq_acc, pq_n)
     return crit_sum / n, m
 
@@ -308,7 +333,7 @@ def push():
 def main():
     global crit
     torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = True; torch.backends.cudnn.benchmark = True
-    (OUT / "config.json").write_text(json.dumps(vars(A), indent=1))
+    (OUT / "config.json").write_text(json.dumps(vars(A), indent=1)); (OUT / "system.json").write_text(json.dumps(system_info(), indent=1))
     tr = load(A.train_split)
     try: va = load(A.val_split)
     except (ValueError, KeyError) as e:  # datasets raises ValueError for an unknown split
@@ -326,26 +351,47 @@ def main():
     hist, best, ep_times = {"train_loss": [], "val_loss": [], "val_pq": [], "samples_per_s": []}, float("inf"), []
     for ep in range(A.epochs):
         dec.train(); opt.zero_grad(set_to_none=True); t0, tot, nb, seen = time.time(), 0., 0, 0
-        for img, tgt in train_loader:
-            t = tgt.to(dev, non_blocking=True).float() / 255
-            x, t = aug(upsample(img.to(dev, non_blocking=True)), t)
-            xn = normalise(x)
-            with torch.autocast(dev.type, torch.bfloat16): lg = cdec(encode(enc, xn).to(torch.bfloat16), (S, S), xn)
-            loss = crit(lg.float(), t); (loss / A.grad_accum).backward(); nb += 1; seen += len(t); tot += loss.detach()
-            if nb % A.grad_accum == 0: opt.step(); opt.zero_grad(set_to_none=True)
-            if nb % 50 == 0: log(f"  ep{ep + 1} step {nb}  loss {loss.item():.4f}  {seen / (time.time() - t0):.0f} samples/s")
+        ep_wait, win_t, win_wait = 0., time.time(), 0.
+        try:
+            it = iter(train_loader)
+            while True:
+                tw = time.time()
+                try: img, tgt = next(it)
+                except StopIteration: break
+                ep_wait += time.time() - tw; win_wait += time.time() - tw  # time the main process waited for the loader: if it is a large part of a window, the CPUs are the limit
+                t = tgt.to(dev, non_blocking=True).float() / 255
+                x, t = aug(upsample(img.to(dev, non_blocking=True)), t)
+                xn = normalise(x)
+                with torch.autocast(dev.type, torch.bfloat16): lg = cdec(encode(enc, xn).to(torch.bfloat16), (S, S), xn)
+                loss = crit(lg.float(), t); (loss / A.grad_accum).backward(); nb += 1; seen += len(t); tot += loss.detach()
+                if nb % A.grad_accum == 0: opt.step(); opt.zero_grad(set_to_none=True)
+                if nb % 50 == 0:
+                    lv, now = loss.item(), time.time(); w = now - win_t  # .item() waits for the GPU, so the window includes all of its work
+                    log(f"  ep{ep + 1} step {nb}  loss {lv:.4f}  {seen / (now - t0):.0f} samples/s")
+                    perf(kind="train", epoch=ep + 1, step=nb, loss=round(lv, 4), samples_per_s=round(50 * len(t) / w, 1), window_s=round(w, 2), data_wait_frac=round(win_wait / w, 3), **gpu_stats(), **host_stats())
+                    win_t, win_wait = now, 0.
+        except RuntimeError as e:  # a loader worker died (it happened once, in a segfault, at the end of an epoch on a rented machine): end this epoch early with fresh workers, don't lose the run
+            if "DataLoader worker" not in str(e) or nb == 0: raise
+            log(f"loader worker crashed after {nb} steps ({str(e)[:120]}); ending epoch {ep + 1} early with new workers"); train_loader = loader(tr, A.batch_size, True); opt.zero_grad(set_to_none=True)
         if dev.type == "cuda": torch.cuda.synchronize()
-        sps = seen / (time.time() - t0); vl, m = validate(dec, vit, va); tl = (tot / max(nb, 1)).item()
+        sps = seen / (time.time() - t0); train_s = time.time() - t0
+        try: vl, m = validate(dec, vit, va)
+        except RuntimeError as e:
+            if "DataLoader worker" not in str(e): raise
+            log(f"loader worker crashed in validation ({str(e)[:120]}); trying once more"); vl, m = validate(dec, vit, va)
+        tl = (tot / max(nb, 1)).item()
         hist["train_loss"].append(tl); hist["val_loss"].append(vl); hist["val_pq"].append(m["panoptic"]["pq"]); hist["samples_per_s"].append(sps); ep_times.append(time.time() - t0)
-        log(f"epoch {ep + 1}/{A.epochs}  train {tl:.4f}  val {vl:.4f}  {sps:.0f} samples/s  " + "  ".join(f"{k} iou {v['iou']:.3f}" for k, v in m.items() if k not in ("panoptic", "loss_parts")) + f"  PQ {m['panoptic']['pq']:.3f} (SQ {m['panoptic']['sq']:.3f} RQ {m['panoptic']['rq']:.3f})")
+        log(f"epoch {ep + 1}/{A.epochs}  train {tl:.4f}  val {vl:.4f}  {sps:.0f} samples/s  " + "  ".join(f"{k} iou {v['iou']:.3f}" for k, v in m.items() if k not in ("panoptic", "loss_parts", "timing")) + f"  PQ {m['panoptic']['pq']:.3f} (SQ {m['panoptic']['sq']:.3f} RQ {m['panoptic']['rq']:.3f})")
+        perf(kind="epoch", epoch=ep + 1, train_s=round(train_s, 1), data_wait_s=round(ep_wait, 1), steps=nb, train_samples_per_s=round(sps, 1), val_loss=round(vl, 4), pq=round(m["panoptic"]["pq"], 4), **m["timing"], **host_stats())
         torch.save(dec.state_dict(), OUT / "dinov3_decoder_last.pt")  # bare decoder state dict, the format of the Hub checkpoint
+        torch.save(dec.state_dict(), OUT / f"epoch{ep + 1}.pt")  # every epoch is kept: the best loss is not the best PQ
         if vl < best:
             best = vl; torch.save(dec.state_dict(), OUT / "dinov3_decoder_best.pt")
             (OUT / "metrics.json").write_text(json.dumps({"epoch": ep + 1, "val_loss": vl, **m}, indent=1))
         (OUT / "loss_history.json").write_text(json.dumps(hist, indent=1))
         if A.max_minutes and (time.time() - t_start) / 60 + max(ep_times) / 60 > A.max_minutes: log("time budget reached, stopping"); break
     try:
-        dec.load_state_dict(torch.load(OUT / "dinov3_decoder_best.pt", map_location=dev)); th, r, trail = sweep(dec, vit, va)
+        ts = time.time(); dec.load_state_dict(torch.load(OUT / "dinov3_decoder_best.pt", map_location=dev)); th, r, trail = sweep(dec, vit, va); perf(kind="sweep", s=round(time.time() - ts, 1), evals=len(trail), pq=round(r["pq"], 4))
         mj = json.loads((OUT / "metrics.json").read_text()); mj["panoptic_tuned"] = {"thresholds": th, **r}; (OUT / "metrics.json").write_text(json.dumps(mj, indent=1))
         (OUT / "pq_sweep.json").write_text(json.dumps(trail, indent=1)); log(f"sweep: PQ {mj['panoptic']['pq']:.4f} at the defaults -> {r['pq']:.4f} at {th}")
     except Exception: traceback.print_exc(); log("sweep failed, continuing to the push")
