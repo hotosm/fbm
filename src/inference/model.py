@@ -7,6 +7,7 @@ and are pinned here by revision and checksum; `load_session` downloads them once
 """
 
 import hashlib
+import os
 from pathlib import Path
 
 import numpy as np
@@ -54,8 +55,24 @@ def load_session(verify: bool = True) -> ort.InferenceSession:
             actual = _sha256(paths[name])
             if actual != expected:
                 raise RuntimeError(f"{name} sha256 {actual} != pinned {expected}")
-    providers = [p for p in ("CUDAExecutionProvider", "CPUExecutionProvider") if p in ort.get_available_providers()]
-    return ort.InferenceSession(str(paths[MODEL_FILE]), providers=providers)
+    return ort.InferenceSession(str(paths[MODEL_FILE]), providers=_providers())
+
+
+def _providers() -> list:
+    """Where the model runs: CUDA if onnxruntime has it, else CoreML (the GPU of an Apple chip, about 4x faster than its
+    CPU cores), else the CPU. Set HOT_ONNX_DEVICE=cpu to force the CPU: the other devices round slightly differently
+    (logits within about 1e-3), so a run to be reproduced on another machine should use the CPU.
+
+    CoreML compiles the model on first use, about 30 s, and keeps the result in `MODELS_DIR/coreml-cache`."""
+    available = ort.get_available_providers()
+    if os.environ.get("HOT_ONNX_DEVICE") == "cpu":
+        return ["CPUExecutionProvider"]
+    if "CUDAExecutionProvider" in available:
+        return ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    if "CoreMLExecutionProvider" in available:
+        coreml = {"ModelFormat": "MLProgram", "MLComputeUnits": "ALL", "ModelCacheDirectory": str(MODELS_DIR / "coreml-cache")}
+        return [("CoreMLExecutionProvider", coreml), "CPUExecutionProvider"]
+    return ["CPUExecutionProvider"]
 
 
 def preprocess(rgb_hwc_uint8: np.ndarray) -> np.ndarray:
