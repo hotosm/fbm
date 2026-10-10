@@ -1,24 +1,23 @@
-"""The dataset layout: a `manifest.json` and tile files sorted by tile key.
+"""The dataset layout: a `manifest.json` and tile files, one set per split, sorted by tile key.
 
-    manifest.json              dataset version, projects, and the tile files with their row counts and key ranges
-    tiles/part-XXXXX.parquet   one row per tile: project_id, tile_x, tile_y, split, image, image_format, labels
+    manifest.json                  dataset version, projects, and the tile files with their split, row count and key range
+    tiles/<split>-XXXXX.parquet    one row per tile: project_id, tile_x, tile_y, split, image, labels
 
 A tile is identified by its key (project_id, tile_x, tile_y): the z19 tile name repeats across projects, so the project
 is part of it. A project is one manifest entry plus a `project_id` on its tiles; its name, country and imagery URL are
 not repeated on every row. `labels` lists the buildings on the tile, each cut to the tile exactly (a building that spans
 several tiles is one piece per tile, all with the same `osm_id`); `is_clipped` marks the pieces the tile border cut.
 
-Files are sorted by key, with `ROW_GROUP` rows per row group and a page index, so a viewer can read one tile from a
+The files of a split (`train`, `validation`, `test`) are what the Hugging Face dataset card maps to that split. Within a
+split the files are sorted by key, with `ROW_GROUP` rows per row group and a page index, so a viewer can read one tile from a
 remote file with a couple of range requests (see `check_version`).
 """
 
 import io
 import json
-import math
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 import pyarrow as pa
@@ -26,9 +25,9 @@ import pyarrow.parquet as pq
 import shapely
 from huggingface_hub import hf_hub_download
 from PIL import Image
-from shapely.geometry import box, mapping, shape
+from shapely.geometry import box
 
-from pipeline.base import GeoJSON, TileMeta
+from pipeline.base import Building, TileMeta
 from pipeline.tile import tile_bounds
 
 SPLITS = ("train", "validation", "test")
@@ -39,31 +38,36 @@ PAGE_BYTES = 256 * 1024  # a data page holds about fifteen tiles, so one tile is
 CLIP_TOLERANCE = 1e-9  # degrees; the source cut buildings to the tile exactly, give or take float noise
 
 BUILDING = pa.struct([("osm_id", pa.int64()), ("geometry", pa.binary()), ("is_clipped", pa.bool_())])
+IMAGE = pa.struct([("bytes", pa.binary()), ("path", pa.string())])  # what the Hugging Face `Image` feature is stored as
+# tells the Hugging Face dataset viewer to show `image` as a picture
+_HF_FEATURES = {
+    "project_id": {"dtype": "int32", "_type": "Value"},
+    "tile_x": {"dtype": "int32", "_type": "Value"},
+    "tile_y": {"dtype": "int32", "_type": "Value"},
+    "split": {"dtype": "string", "_type": "Value"},
+    "image": {"_type": "Image"},
+    "labels": [
+        {
+            "osm_id": {"dtype": "int64", "_type": "Value"},
+            "geometry": {"dtype": "binary", "_type": "Value"},
+            "is_clipped": {"dtype": "bool", "_type": "Value"},
+        }
+    ],
+}
 SCHEMA = pa.schema(
     [
         ("project_id", pa.int32()),
         ("tile_x", pa.int32()),
         ("tile_y", pa.int32()),
         ("split", pa.string()),
-        ("image", pa.binary()),
-        ("image_format", pa.string()),
+        ("image", IMAGE),
         ("labels", pa.list_(BUILDING)),
-    ]
+    ],
+    metadata={b"huggingface": json.dumps({"info": {"features": _HF_FEATURES}}).encode()},
 )
 
 
 # ---------------------------------------------------------------- tiles
-
-
-def image_format(data: bytes) -> str:
-    """Sniffed from the bytes: the files are all named .tif, whatever they hold."""
-    if data[:3] == b"\xff\xd8\xff":
-        return "jpeg"
-    if data[:8] == b"\x89PNG\r\n\x1a\n":
-        return "png"
-    if data[:4] in (b"II*\x00", b"MM\x00*"):
-        return "tiff"
-    raise ValueError(f"unknown image format {data[:8]!r}")
 
 
 # ---------------------------------------------------------------- buildings
@@ -98,33 +102,26 @@ def _touches_border(g: shapely.Geometry, x: int, y: int) -> bool:
     )
 
 
-def buildings_from_geojson(geojson: GeoJSON, x: int, y: int) -> list[dict[str, Any]]:
-    """A tile's label GeoJSON (lon/lat) as building pieces cut to the tile. Only `osm_id` is kept of the properties."""
+def to_pieces(buildings: Iterable[Building], x: int, y: int) -> list[dict[str, Any]]:
+    """Buildings as the stored pieces of tile (x, y): each cut to the tile, with its WKB and whether the border cut it."""
     out = []
-    for f in geojson["features"]:
-        if not f.get("geometry"):
-            continue
-        g = clip_to_tile(shape(f["geometry"]), x, y)
-        if g is None:
-            continue
-        out.append({"osm_id": int(f["properties"]["osm_id"]), "geometry": shapely.to_wkb(g), "is_clipped": _touches_border(g, x, y)})
+    for b in buildings:
+        g = clip_to_tile(b.geometry, x, y)
+        if g is not None:
+            out.append({"osm_id": b.osm_id, "geometry": shapely.to_wkb(g), "is_clipped": _touches_border(g, x, y)})
     return out
 
 
-def geojson_from_buildings(buildings: list[dict[str, Any]]) -> GeoJSON:
-    """The steps' view of a tile's labels: a GeoJSON FeatureCollection with an `osm_id` on each feature."""
-    features = [
-        {"type": "Feature", "properties": {"osm_id": b["osm_id"]}, "geometry": mapping(shapely.from_wkb(b["geometry"]))}
-        for b in buildings
-    ]
-    return {"type": "FeatureCollection", "features": features}
+def from_pieces(pieces: Iterable[dict[str, Any]]) -> list[Building]:
+    return [Building(p["osm_id"], shapely.from_wkb(p["geometry"])) for p in pieces]
 
 
 # ---------------------------------------------------------------- writing
 
 
 def build_table(rows: list[dict[str, Any]]) -> pa.Table:
-    """Rows with the columns of SCHEMA, sorted by tile key."""
+    """Rows with the columns of SCHEMA (`image` as the encoded bytes), sorted by tile key."""
+    rows = [{**r, "image": {"bytes": r["image"], "path": None}} for r in rows]
     return pa.Table.from_pylist(rows, schema=SCHEMA).sort_by([(k, "ascending") for k in KEY])
 
 
@@ -140,10 +137,26 @@ def add_tile_to_project(project: dict[str, Any], x: int, y: int) -> None:
     project["bbox"] = [min(b[0], west), min(b[1], south), max(b[2], east), max(b[3], north)]
 
 
-def write_version(
-    table: pa.Table,
-    projects: dict[int, dict[str, Any]],
+def write_part(table: pa.Table, path: Path) -> None:
+    """One tile file: `table` (rows of SCHEMA, sorted by key, all of one split)."""
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    # JPEG does not compress and the buildings are small, so nothing is compressed: a read is a copy, not a decode.
+    # write_batch_size is how often the page size is checked; the default of 1024 rows would allow a 17 MB page
+    pq.write_table(
+        table,
+        path,
+        row_group_size=ROW_GROUP,
+        compression="none",
+        use_dictionary=["split"],
+        write_page_index=True,
+        data_page_size=PAGE_BYTES,
+        write_batch_size=16,
+    )
+
+
+def write_manifest(
     out: Path,
+    projects: dict[int, dict[str, Any]],
     *,
     version: int,
     label: str,
@@ -151,29 +164,13 @@ def write_version(
     commit: str | None = None,
     derived_from: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Write `table` (sorted by tile key) as tile files plus a manifest in `out`; returns the manifest."""
-    out = Path(out)
-    (out / "tiles").mkdir(parents=True, exist_ok=True)
-    for old in (out / "tiles").glob("part-*.parquet"):
-        old.unlink()
+    """Write `out/manifest.json` for the tile files in `out/tiles` (named `<split>-<n>.parquet`); returns the manifest."""
     files = []
-    for i, start in enumerate(range(0, len(table), PART_ROWS)):
-        chunk = table.slice(start, PART_ROWS)
-        path = f"tiles/part-{i:05d}.parquet"
-        # JPEG does not compress and the buildings are small, so nothing is compressed: a read is a copy, not a decode.
-        # write_batch_size is how often the page size is checked; the default of 1024 rows would allow a 17 MB page
-        pq.write_table(
-            chunk,
-            out / path,
-            row_group_size=ROW_GROUP,
-            compression="none",
-            use_dictionary=["split", "image_format"],
-            write_page_index=True,
-            data_page_size=PAGE_BYTES,
-            write_batch_size=16,
-        )
-        first, last = chunk.slice(0, 1).to_pylist()[0], chunk.slice(len(chunk) - 1, 1).to_pylist()[0]
-        files.append({"path": path, "rows": len(chunk), "first": [first[k] for k in KEY], "last": [last[k] for k in KEY]})
+    for split in SPLITS:
+        for path in sorted((out / "tiles").glob(f"{split}-*.parquet")):
+            keys = pq.read_table(path, columns=list(KEY))
+            rows = [keys.slice(i, 1).to_pylist()[0] for i in (0, len(keys) - 1)]
+            files.append({"path": f"tiles/{path.name}", "split": split, "rows": len(keys), "first": [rows[0][k] for k in KEY], "last": [rows[1][k] for k in KEY]})
     manifest: dict[str, Any] = {
         "format": 2,
         "dataset": {
@@ -182,7 +179,7 @@ def write_version(
             "repo": repo,
             "revision": f"v{version}",
             "commit": commit,
-            "tiles": len(table),
+            "tiles": sum(f["rows"] for f in files),
             **({"derived_from": derived_from} if derived_from else {}),
         },
         "projects": {str(k): v for k, v in sorted(projects.items(), key=lambda kv: -kv[1]["tiles"])},
@@ -192,13 +189,33 @@ def write_version(
     return manifest
 
 
+def write_version(table: pa.Table, projects: dict[int, dict[str, Any]], out: Path, **manifest_args: Any) -> dict[str, Any]:
+    """Write `table` (sorted by tile key) as tile files of at most PART_ROWS rows per split, plus a manifest, in `out`."""
+    out = Path(out)
+    (out / "tiles").mkdir(parents=True, exist_ok=True)
+    for old in (out / "tiles").glob("*.parquet"):
+        old.unlink()
+    splits = table.column("split").to_pylist()
+    for split in SPLITS:
+        rows = table.filter(pa.array([x == split for x in splits]))  # keeps the key order
+        for i, start in enumerate(range(0, len(rows), PART_ROWS)):
+            write_part(rows.slice(start, PART_ROWS), out / "tiles" / f"{split}-{i:05d}.parquet")
+    manifest = write_manifest(out, projects, **manifest_args)
+    if manifest["dataset"]["tiles"] != len(table):
+        raise ValueError(f"tiles with a split other than {SPLITS}")
+    return manifest
+
+
 def check_version(out: Path) -> list[str]:
-    """What a viewer relies on: sorted keys without duplicates, row groups of the planned size, a page index on the
-    image column, and a manifest that agrees with the files. Returns the problems found."""
+    """What a viewer relies on: keys sorted within a split and unique in the version, every file holding only its split,
+    row groups of the planned size, a page index on the image column, and a manifest that agrees with the files.
+    Returns the problems found."""
     out = Path(out)
     m = json.loads((out / "manifest.json").read_text())
     problems: list[str] = []
-    previous, rows = None, 0
+    previous: dict[str, tuple] = {}
+    seen: set[tuple] = set()
+    rows = 0
     for f in m["tile_files"]:
         pf = pq.ParquetFile(out / f["path"])
         md = pf.metadata
@@ -211,11 +228,18 @@ def check_version(out: Path) -> list[str]:
         if not md.row_group(0).column(image).has_offset_index:
             problems.append(f"{f['path']}: no page index")
         keys = list(zip(*(pf.read(columns=[k]).column(0).to_pylist() for k in KEY), strict=True))
-        if keys != sorted(keys) or len(set(keys)) != len(keys):
-            problems.append(f"{f['path']}: tile keys are not sorted and unique")
-        if previous is not None and keys[0] <= previous:
-            problems.append(f"{f['path']}: overlaps the previous file")
-        previous = keys[-1]
+        if keys != sorted(keys):
+            problems.append(f"{f['path']}: tile keys are not sorted")
+        if seen.intersection(keys) or len(set(keys)) != len(keys):
+            problems.append(f"{f['path']}: tile keys are not unique")
+        seen.update(keys)
+        if set(pf.read(columns=["split"]).column(0).to_pylist()) != {f["split"]}:
+            problems.append(f"{f['path']}: holds tiles that are not in the {f['split']} split")
+        if f["split"] in previous and keys[0] <= previous[f["split"]]:
+            problems.append(f"{f['path']}: overlaps the previous {f['split']} file")
+        previous[f["split"]] = keys[-1]
+        if b"huggingface" not in (pf.schema_arrow.metadata or {}):
+            problems.append(f"{f['path']}: no Hugging Face features, so the viewer would not show the images")
     if rows != m["dataset"]["tiles"]:
         problems.append(f"{rows} rows, manifest says {m['dataset']['tiles']}")
     if sum(p["tiles"] for p in m["projects"].values()) != rows:
@@ -226,11 +250,12 @@ def check_version(out: Path) -> list[str]:
 # ---------------------------------------------------------------- reading
 
 
-@dataclass(frozen=True)
-class Tile:
+class Tile(NamedTuple):
     image: np.ndarray  # HWC uint8 RGB
-    buildings: list[dict[str, Any]]
+    buildings: list[Building]
     meta: TileMeta
+    split: str
+    encoded: bytes  # the image as stored
 
 
 class Dataset:
@@ -284,11 +309,20 @@ class Dataset:
             self._open = (file, group, pf.read_row_group(group).to_pydict())
         return self._open[2], local
 
+    def rows_by_file(self, rows: Iterable[int]) -> list[tuple[int, list[int]]]:
+        """`rows` (global row numbers, ascending) grouped by the tile file that holds them: (file index, its rows)."""
+        grouped: dict[int, list[int]] = {}
+        for row in rows:
+            grouped.setdefault(int(np.searchsorted(self._starts, row, side="right")) - 1, []).append(int(row))
+        return sorted(grouped.items())
+
     def rows(self, rows: Iterable[int]) -> Iterator[dict[str, Any]]:
-        """The stored rows at global row numbers `rows`, in that order, with the image still encoded."""
+        """The stored rows at global row numbers `rows`, in that order, with the image as its encoded bytes."""
         for row in rows:
             group, i = self._group(row)
-            yield {name: values[i] for name, values in group.items()}
+            out = {name: values[i] for name, values in group.items()}
+            out["image"] = out["image"]["bytes"]
+            yield out
 
     def tiles(self, rows: Iterable[int]) -> Iterator[Tile]:
         """The tiles at global row numbers `rows`, in that order. Ascending rows read each row group once."""
@@ -296,7 +330,7 @@ class Dataset:
             with Image.open(io.BytesIO(row["image"])) as im:
                 image = np.asarray(im.convert("RGB"))
             meta = TileMeta(row["project_id"], row["tile_x"], row["tile_y"], image.shape[1], image.shape[0])
-            yield Tile(image, row["labels"], meta)
+            yield Tile(image, from_pieces(row["labels"]), meta, row["split"], row["image"])
 
 
 def open_dataset(source: str | None = None) -> Dataset:

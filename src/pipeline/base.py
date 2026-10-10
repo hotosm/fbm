@@ -6,11 +6,17 @@ from typing import Any
 
 import numpy as np
 import rasterio
+import shapely
 from rasterio.transform import from_bounds
 
 from pipeline.tile import lat, lon
 
-GeoJSON = dict[str, Any]
+@dataclass(frozen=True)
+class Building:
+    """A building as the steps see it: the OSM id and the outline in lon/lat. `layout.to_pieces` cuts them to the tile."""
+
+    osm_id: int
+    geometry: shapely.Geometry
 
 
 @dataclass(frozen=True)
@@ -57,11 +63,11 @@ class TileMeta:
 
 @dataclass(frozen=True)
 class StepResult:
-    geojson: GeoJSON
+    buildings: list[Building]
     confidence: float
     drop: bool = False
     info: dict[str, Any] = field(default_factory=dict)  # extra per-tile values, written to results.csv as JSON
 
 
 # A step gets the RGB image (HWC uint8), the current labels and the tile metadata.
-Step = Callable[[np.ndarray, GeoJSON, TileMeta], StepResult]
+Step = Callable[[np.ndarray, list[Building], TileMeta], StepResult]

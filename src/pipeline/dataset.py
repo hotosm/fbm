@@ -1,14 +1,13 @@
-"""Load tiles (image + label GeoJSON) from a dataset version in the layout described in `pipeline.layout`."""
+"""Load tiles (image, buildings, meta) from a dataset version in the layout described in `pipeline.layout`."""
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from functools import cache
 
 import numpy as np
-import shapely
 from rasterio.features import rasterize
 
-from pipeline.base import GeoJSON, TileMeta
-from pipeline.layout import Dataset, geojson_from_buildings, open_dataset
+from pipeline.base import Building, TileMeta
+from pipeline.layout import Dataset, Tile, open_dataset
 
 
 @cache
@@ -21,21 +20,18 @@ def split_size(split: str, source: str | None = None) -> int:
     return len(dataset(source).split_rows(split))
 
 
-def iter_tiles(
-    split: str, limit: int | None = None, indices: list[int] | None = None, source: str | None = None
-) -> Iterator[tuple[np.ndarray, GeoJSON, TileMeta]]:
+def iter_tiles(split: str, limit: int | None = None, indices: list[int] | None = None, source: str | None = None) -> Iterator[Tile]:
     """Yield tiles of `split`: the first `limit`, or the ones at `indices` (positions within the split) in that order."""
     ds = dataset(source)
     rows = ds.split_rows(split)
     if indices is None:
         indices = list(range(len(rows) if limit is None else min(limit, len(rows))))
-    for tile in ds.tiles([int(rows[i]) for i in indices]):
-        yield tile.image, geojson_from_buildings(tile.buildings), tile.meta
+    yield from ds.tiles([int(rows[i]) for i in indices])
 
 
-def label_mask(geojson: GeoJSON, meta: TileMeta) -> np.ndarray:
-    """The labels rasterised on the tile grid, True inside a building. The dataset stores no masks: this is the mask."""
-    geoms = [shapely.geometry.shape(f["geometry"]) for f in geojson["features"] if f.get("geometry")]
+def label_mask(buildings: Iterable[Building], meta: TileMeta) -> np.ndarray:
+    """The buildings rasterised on the tile grid, True inside a building. The dataset stores no masks: this is the mask."""
+    geoms = [b.geometry for b in buildings]
     if not geoms:
         return np.zeros((meta.height, meta.width), dtype=bool)
     return rasterize(geoms, out_shape=(meta.height, meta.width), transform=meta.transform).astype(bool)

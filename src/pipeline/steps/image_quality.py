@@ -21,7 +21,7 @@ tile, else 1.0. Labels are passed through unchanged.
 
 import numpy as np
 
-from pipeline.base import GeoJSON, StepResult, TileMeta
+from pipeline.base import Building, StepResult, TileMeta
 
 MAX_NODATA = 0.1
 MAX_HAZE = 0.25
@@ -53,7 +53,7 @@ def measure(image: np.ndarray) -> dict[str, float]:
     }
 
 
-def image_quality(image: np.ndarray, geojson: GeoJSON, meta: TileMeta) -> StepResult:
+def image_quality(image: np.ndarray, buildings: list[Building], meta: TileMeta) -> StepResult:
     """Pipeline step: drop the tile if its imagery is unusable; never touches the labels.
 
     Measures (via `measure`):
@@ -66,9 +66,9 @@ def image_quality(image: np.ndarray, geojson: GeoJSON, meta: TileMeta) -> StepRe
       - else haze > MAX_HAZE (0.25) -> drop, reason "haze"
       - else keep
     A dropped tile gets confidence 0.0 and the pipeline skips the remaining steps for it; a kept tile gets
-    confidence 1.0 and its GeoJSON is passed on unchanged. `info` holds all four measures plus `reason`.
+    confidence 1.0 and its buildings are passed on unchanged. `info` holds all four measures plus `reason`.
     """
     m = measure(image)
     # nodata is checked first, so a tile failing both is reported as "nodata"
     reason = "nodata" if m["nodata"] > MAX_NODATA else "haze" if m["haze"] > MAX_HAZE else None
-    return StepResult(geojson=geojson, confidence=0.0 if reason else 1.0, drop=reason is not None, info=m | {"reason": reason})
+    return StepResult(buildings=buildings, confidence=0.0 if reason else 1.0, drop=reason is not None, info=m | {"reason": reason})

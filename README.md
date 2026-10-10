@@ -77,11 +77,11 @@ Runs a list of steps over every tile in a split. Each step lives in its own file
 and has the signature
 
 ```python
-def my_step(image: np.ndarray, geojson: dict, meta: TileMeta) -> StepResult:  # StepResult(geojson, confidence, drop)
+def my_step(image: np.ndarray, buildings: list[Building], meta: TileMeta) -> StepResult:  # StepResult(buildings, confidence, drop)
 ```
 
-`image` is HWC uint8 RGB, `geojson` is the tile's label FeatureCollection (CRS84) as returned by the previous
-step (one feature per building, with its `osm_id`), and `meta` has the tile key (`meta.key`), its bounds and
+`image` is HWC uint8 RGB, `buildings` are the tile's labels as returned by the previous step (a `Building` is an
+`osm_id` and a shapely outline in lon/lat), and `meta` has the tile key (`meta.key`), its bounds and
 `meta.transform`, which maps pixels to lon/lat. Steps run in the order of `STEPS` in `src/pipeline/run.py`; a tile is
 dropped at the first step that returns `drop=True`.
 
@@ -102,29 +102,27 @@ tiles. `labels` lists the buildings on the tile, each cut to the tile: `osm_id`,
 `is_clipped`. There is no mask column: the labels are the truth, and a mask is `pipeline.dataset.label_mask`.
 
 ```bash
-uv run python scripts/convert_dataset.py <hotosm shards folder> 0 "v0 (original HOT dataset)" build/v0   # version 0
-uv run run-pipeline --dataset build/v0 --split train --sample 100                                        # read a local version
+uv run run-pipeline --dataset build/v0 --split train --sample 100 --out outputs/try   # a quick trial on 100 tiles
+uv run run-pipeline --dataset build/v0 --out outputs/v1                               # every split: the next version
 ```
 
-`results.csv` has one row per tile with `dropped`, `dropped_by`, each step's confidence and its `info` dict as JSON; `labels.jsonl`
-has the final GeoJSON for each kept tile. `dropped/` has the same two files for the dropped tiles, so they show up in the
-viewer as their own source.
-
-`--full-dataset` runs train, validation and test into `outputs/full_dataset/<split>/` and then writes the next version,
-numbered one above the one it read, to `outputs/full_dataset/hf/` (`manifest.json`, `tiles/`, `README.md`): only the
-kept tiles, with the labels the steps changed rebuilt as building pieces cut to their tile. Tiles the steps did not change
-keep their stored pieces exactly. Upload it with
+The output folder is itself a dataset version: `manifest.json`, `README.md` and `tiles/<split>-<n>.parquet` with only the
+kept tiles, numbered one above the one that was read. Images are copied as stored, tiles the steps did not change keep
+their stored pieces exactly, and changed labels are cut to their tile again. `results.csv` has one row per tile that was
+run with `dropped`, `dropped_by`, each step's confidence and its `info` dict as JSON; the dropped tiles are the ones
+missing from the version. A run that was interrupted resumes where it stopped when started again with the same `--out`.
+Upload it with
 
 ```bash
 uv run hf auth login                                      # once, with a write token
-uv run python scripts/upload_hf.py outputs/full_dataset/hf "Cleaned labels via pipeline"
+uv run python scripts/upload_hf.py outputs/v1 "Cleaned labels via pipeline"
 ```
 
 This replaces the files of `main` of `LundAISociety/hot-building-segmentation` (`DATASET_REPO`) with the version and tags the
 commit `v<version>`; earlier commits stay in the repo's history, and an existing tag is only moved with `--replace-tag`.
 Set `DATASET_REVISION` in `src/inference/model.py` to the tag, or to the commit it printed, to make the pipeline read it.
 
-Tiles are processed in chunks of `--batch` (default 64). A step can set a `prefetch(images, metas)` attribute,
+Tiles are processed in chunks of `--batch` (default 64). A step can set a `prefetch(images, buildings, metas)` attribute,
 which is called once per chunk before the step runs on its tiles, to batch expensive work like model inference.
 
 ### Steps
@@ -134,7 +132,7 @@ which is called once per chunk before the step runs on its tiles, to batch expen
   values are mostly empty fields, not bad imagery. On 1000 train tiles it drops 6 (4 no-data, 2 haze).
 - `align_shift`: shifts all label polygons of a tile by the whole-pixel translation (within ±6 m) that maximises
   tile IoU against the model's predicted buildings, if it gains at least 0.02 IoU. Confidence is the IoU after
-  the shift. Ported from `best_shift` in dinov3-hot `notebooks/Categories.ipynb`. ~0.3 s/tile on CPU.
+  the shift. Ported from `best_shift` in dinov3-hot `notebooks/Categories.ipynb`. About 0.04 s/tile on an Apple GPU (CoreML) and 0.19 s on the CPU; `HOT_ONNX_DEVICE=cpu` forces the CPU (CUDA is used if onnxruntime has it).
 
 ## Viewer (`src/viewer`)
 
@@ -144,8 +142,8 @@ First draft of a small web app for comparing the labels of two sources tile by t
 uv run viewer          # http://127.0.0.1:8787
 ```
 
-A source is either a version of the HF dataset (a tag such as `v0`, or any branch or commit) or a local `outputs/**/` directory
-with a `labels.jsonl` from `run-pipeline`. Tiles are matched by their key (`project_id`, `tile_x`, `tile_y`); a tile on only one side (e.g. dropped by
+A source is either a version of the HF dataset (a tag such as `v0`, or any branch or commit) or a version folder written by `run-pipeline`
+under `outputs/` (its `results.csv` gives the metrics). Tiles are matched by their key (`project_id`, `tile_x`, `tile_y`); a tile on only one side (e.g. dropped by
 a cleaning step) is shown with the other side black. Images come from the HF side that has the tile, or from the
 pinned revision. Each tile shows A, B and both overlaid; show tiles whose labels differ or that are only in one source, sorted by the label IoU between A and B or by how much the polygon or vertex counts differ. Hover the `i` for tile metadata
 and each side's `results.csv` columns.

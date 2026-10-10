@@ -32,11 +32,11 @@ def score_split(split: str, out_csv: Path, batch: int = 64, limit: int | None = 
         writer.writerow(["project_id", "tile_x", "tile_y", "iou", "gt_frac", "pred_frac"])
         done = 0
         for chunk in itertools.batched(iter_tiles(split, limit=limit, source=source), batch):
-            interior, boundary, contact = predict_maps(session, [image for image, _, _ in chunk])
-            for k, (_, geojson, meta) in enumerate(chunk):
-                gt = _center_crop(label_mask(geojson, meta))
+            interior, boundary, contact = predict_maps(session, [tile.image for tile in chunk])
+            for k, tile in enumerate(chunk):
+                gt = _center_crop(label_mask(tile.buildings, tile.meta))
                 pred = building_mask(interior[k], boundary[k], contact[k])
-                writer.writerow([*meta.key, tile_iou(pred, gt), gt.mean(), pred.mean()])
+                writer.writerow([*tile.meta.key, tile_iou(pred, gt), gt.mean(), pred.mean()])
             done += len(chunk)
             print(f"{done}/{total}", end="\r", flush=True)
     print(f"\nwrote {out_csv}")
