@@ -32,7 +32,14 @@ module-name = ["inference", "pipeline", "viewer"]
 dev = [
     "ipykernel>=7.4.0",
     "matplotlib>=3.11.2",
+    "pyright>=1.1.414",
     "pytest>=8.0",
     "tqdm>=4.70.1",
 ]
 
+
+[tool.pyright]
+include = ["src", "tests", "scripts", "map-inspector/tools"]
+exclude = ["scripts/export_onnx.py"]  # imports torch and transformers, which only that script needs
+venvPath = "."
+venv = ".venv"

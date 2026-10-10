@@ -6,7 +6,7 @@ from typing import Any
 
 import numpy as np
 import rasterio
-import shapely
+from shapely.geometry.base import BaseGeometry
 from rasterio.transform import from_bounds
 
 from pipeline.tile import lat, lon
@@ -16,7 +16,7 @@ class Building:
     """A building as the steps see it: the OSM id and the outline in lon/lat. `layout.to_pieces` cuts them to the tile."""
 
     osm_id: int
-    geometry: shapely.Geometry
+    geometry: BaseGeometry
 
 
 @dataclass(frozen=True)

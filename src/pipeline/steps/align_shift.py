@@ -57,7 +57,7 @@ def _mask(geoms: list, shape: tuple[int, int], transform: "rasterio.Affine") -> 
     geoms = [g for g in geoms if g is not None and not g.is_empty]
     if not geoms:
         return np.zeros(shape, dtype=bool)
-    return rasterize(geoms, out_shape=shape, transform=transform).astype(bool)
+    return np.asarray(rasterize(geoms, out_shape=shape, transform=transform), dtype=bool)
 
 
 def _iou_surface(om: np.ndarray, pm: np.ndarray, k: int) -> np.ndarray:
@@ -129,4 +129,4 @@ def align_shift(image: np.ndarray, buildings: list[Building], meta: TileMeta) ->
     return StepResult(buildings=shifted, confidence=float(surf[a, b]), info=info)
 
 
-align_shift.prefetch = _prefetch
+align_shift.prefetch = _prefetch  # pyright: ignore[reportFunctionMemberAccess]

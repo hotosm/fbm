@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 import rasterio
 import shapely
+from shapely.geometry.base import BaseGeometry
 from rasterio.features import shapes
 
 INTERIOR_THRESH = 0.55
@@ -38,7 +39,7 @@ def instance_map(interior: np.ndarray, boundary: np.ndarray, contact: np.ndarray
     footprint = ((interior > FOOTPRINT_INTERIOR) | (contact > FOOTPRINT_CONTACT)).astype(np.uint8)
     near_seed = cv2.dilate(seeds, _K3, iterations=2) > 0
     footprint |= ((boundary > FOOTPRINT_BORDER) & near_seed).astype(np.uint8)
-    footprint |= seeds
+    footprint = np.maximum(footprint, seeds)  # both 0 or 1, so this is an or
     markers[footprint == 0] = 1
     markers[(footprint == 1) & (seeds == 0)] = 0
 
@@ -69,7 +70,7 @@ def building_mask(interior: np.ndarray, boundary: np.ndarray, contact: np.ndarra
     return instance_map(interior, boundary, contact) > 0
 
 
-def instance_polygons(instances: np.ndarray, transform: "rasterio.Affine") -> list[shapely.Polygon]:
+def instance_polygons(instances: np.ndarray, transform: "rasterio.Affine") -> list[BaseGeometry]:
     """The outline of each instance as a polygon in the CRS of `transform`, without further simplification."""
     return [
         shapely.geometry.shape(g)

@@ -37,7 +37,7 @@ def sources() -> Response:
 
 
 @app.get("/api/compare")
-def compare() -> Response:
+def compare() -> Response | tuple[Response, int]:
     a, b, split = _args()
     try:
         tiles = data.compare(a, b, split)

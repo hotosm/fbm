@@ -101,7 +101,7 @@ def predict_maps(session: ort.InferenceSession, images: list[np.ndarray]) -> Map
         n = len(chunk)
         if n < batch:
             chunk = np.concatenate([chunk, np.zeros((batch - n, 3, SIZE, SIZE), np.float32)])
-        out.append(_sigmoid(session.run(None, {inp.name: chunk})[0][:n]))
+        out.append(_sigmoid(np.asarray(session.run(None, {inp.name: chunk})[0])[:n]))
     logits = np.concatenate(out)
     return logits[:, 0], logits[:, 1], logits[:, 2]
 

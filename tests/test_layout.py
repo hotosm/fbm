@@ -160,7 +160,10 @@ def test_a_run_writes_the_next_version_with_the_steps_labels_and_can_resume(tmp_
     assert sum(p["tiles"] for p in new.projects.values()) == len(new)
     assert len((out / "results.csv").read_text().splitlines()) == 1 + len(old)  # a row for every tile that was run
     # a second run finds every file finished and runs no step
-    again = run(out, steps=[lambda *a: 1 / 0], source=str(src))
+    def fail(image, buildings, meta) -> StepResult:
+        raise AssertionError("no step may run")
+
+    again = run(out, steps=[fail], source=str(src))
     assert again["dataset"]["tiles"] == len(new)
 
 

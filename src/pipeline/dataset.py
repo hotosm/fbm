@@ -34,4 +34,4 @@ def label_mask(buildings: Iterable[Building], meta: TileMeta) -> np.ndarray:
     geoms = [b.geometry for b in buildings]
     if not geoms:
         return np.zeros((meta.height, meta.width), dtype=bool)
-    return rasterize(geoms, out_shape=(meta.height, meta.width), transform=meta.transform).astype(bool)
+    return np.asarray(rasterize(geoms, out_shape=(meta.height, meta.width), transform=meta.transform), dtype=bool)

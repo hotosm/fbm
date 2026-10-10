@@ -17,12 +17,13 @@ import threading
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import shapely
 from huggingface_hub import HfApi
 from shapely.affinity import affine_transform
 from shapely.geometry import box
+from shapely.geometry.base import BaseGeometry
 
 from inference.model import DATASET_REPO, DATASET_REVISION, SIZE
 from pipeline.layout import Dataset
@@ -177,10 +178,10 @@ def _to_pixels(bbox: tuple[float, float, float, float]) -> list[float]:
     return [sx, 0, 0, -sy, -west * sx, north * sy]
 
 
-def _union_px(geoms: list[bytes], bbox: tuple[float, float, float, float]) -> shapely.Geometry:
+def _union_px(geoms: list[bytes], bbox: tuple[float, float, float, float]) -> BaseGeometry:
     m = _to_pixels(bbox)
     shapes = [affine_transform(shapely.make_valid(shapely.from_wkb(g)), m) for g in geoms]
-    return shapely.union_all(shapes).intersection(box(0, 0, SIZE, SIZE))
+    return cast(BaseGeometry, shapely.union_all(shapes)).intersection(box(0, 0, SIZE, SIZE))
 
 
 def _iou(ga: list[bytes], gb: list[bytes], bbox: tuple[float, float, float, float]) -> float:

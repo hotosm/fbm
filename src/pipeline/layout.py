@@ -25,7 +25,9 @@ import pyarrow.parquet as pq
 import shapely
 from huggingface_hub import hf_hub_download
 from PIL import Image
+from shapely import wkb
 from shapely.geometry import box
+from shapely.geometry.base import BaseGeometry
 
 from pipeline.base import Building, TileMeta
 from pipeline.tile import tile_bounds
@@ -73,14 +75,14 @@ SCHEMA = pa.schema(
 # ---------------------------------------------------------------- buildings
 
 
-def _polygonal(g: shapely.Geometry) -> shapely.Geometry | None:
+def _polygonal(g: BaseGeometry) -> BaseGeometry | None:
     parts = [p for p in shapely.get_parts(g) if p.geom_type == "Polygon" and not p.is_empty]
     if not parts:
         return None
     return parts[0] if len(parts) == 1 else shapely.MultiPolygon(parts)
 
 
-def clip_to_tile(g: shapely.Geometry, x: int, y: int) -> shapely.Geometry | None:
+def clip_to_tile(g: BaseGeometry, x: int, y: int) -> BaseGeometry | None:
     """The part of `g` inside tile (x, y), unchanged when it already lies inside. None when nothing is left."""
     west, south, east, north = tile_bounds(x, y)
     minx, miny, maxx, maxy = g.bounds
@@ -90,7 +92,7 @@ def clip_to_tile(g: shapely.Geometry, x: int, y: int) -> shapely.Geometry | None
     return _polygonal(g.intersection(box(west, south, east, north)))
 
 
-def _touches_border(g: shapely.Geometry, x: int, y: int) -> bool:
+def _touches_border(g: BaseGeometry, x: int, y: int) -> bool:
     west, south, east, north = tile_bounds(x, y)
     c = shapely.get_coordinates(g)
     t = CLIP_TOLERANCE
@@ -113,7 +115,7 @@ def to_pieces(buildings: Iterable[Building], x: int, y: int) -> list[dict[str, A
 
 
 def from_pieces(pieces: Iterable[dict[str, Any]]) -> list[Building]:
-    return [Building(p["osm_id"], shapely.from_wkb(p["geometry"])) for p in pieces]
+    return [Building(p["osm_id"], wkb.loads(p["geometry"])) for p in pieces]
 
 
 # ---------------------------------------------------------------- writing
@@ -147,7 +149,7 @@ def write_part(table: pa.Table, path: Path) -> None:
         path,
         row_group_size=ROW_GROUP,
         compression="none",
-        use_dictionary=["split"],
+        use_dictionary=["split"],  # pyright: ignore[reportArgumentType] (the stubs only allow a bool)
         write_page_index=True,
         data_page_size=PAGE_BYTES,
         write_batch_size=16,

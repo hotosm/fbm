@@ -73,8 +73,8 @@ def run_file(ds: Dataset, rows: list[int], out_dir: Path, name: str, steps: list
     kept, results = [], []
     for chunk in _ahead(itertools.batched(ds.tiles(rows), batch)):
         for step in steps:
-            if hasattr(step, "prefetch"):
-                step.prefetch([t.image for t in chunk], [t.buildings for t in chunk], [t.meta for t in chunk])
+            if prefetch := getattr(step, "prefetch", None):
+                prefetch([t.image for t in chunk], [t.buildings for t in chunk], [t.meta for t in chunk])
         for tile in chunk:
             buildings, meta = tile.buildings, tile.meta
             confidences: list[float | str] = []
