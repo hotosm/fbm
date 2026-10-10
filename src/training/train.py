@@ -308,6 +308,8 @@ def run_job(box, keydir, wargs, tok, t0, hours):
         time.sleep(20)
     raise RuntimeError('unreachable')
 
+POD_ENV = "eval \"$(tr '\\0' '\\n' </proc/1/environ | grep -E '^RUNPOD_(POD_ID|API_KEY)=' | sed \"s/^\\([^=]*\\)=\\(.*\\)$/export \\1='\\2'/\")\"; "  # ssh sessions on a pod don't inherit the container's environment
+
 def run_runpod(run, wargs_for, tok, outdir):
     """the same job on a RunPod pod: created over the REST API with a per-run ssh key, always deleted at the end (try/finally, the watchdog, or --runpod --reap)"""
     price = None; A.price = 0  # until the pod reports its own price (the Azure default would be wrong here)
@@ -353,6 +355,10 @@ def run_runpod(run, wargs_for, tok, outdir):
             time.sleep(10)
         else: raise RuntimeError("ssh never came up")
         log("GPU: " + box.ssh("nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader").stdout.strip() + "   cpus: " + box.ssh("nproc").stdout.strip())
+        if box.ssh(POD_ENV + 'command -v runpodctl >/dev/null && test -n "$RUNPOD_POD_ID" -a -n "$RUNPOD_API_KEY"').returncode == 0:  # a timer on the pod itself, for the case that this process and its watchdog die (laptop off)
+            box.ssh(POD_ENV + f'setsid nohup bash -c "sleep {int(hours * 3600 + 1800)}; runpodctl remove pod $RUNPOD_POD_ID" > /dev/null 2>&1 < /dev/null &')
+            log(f"pod-side timer: the pod removes itself after {hours + .5:.1f} h at the latest")
+        else: log("WARNING: no runpodctl on the pod, so no pod-side timer; only this process and its watchdog delete the pod")
         r = box.ssh("command -v uv >/dev/null || pip install -q uv 2>&1 | tail -2; uv --version", timeout=300)
         if r.returncode: raise RuntimeError("couldn't install uv on the pod: " + (r.stdout + r.stderr)[-300:])
         code = run_job(box, keydir, wargs_for(hours), tok, t0, hours)
@@ -370,7 +376,6 @@ def run_runpod(run, wargs_for, tok, outdir):
         log(f"outputs: {outdir}")
     sys.exit(code)
 
-POD_ENV = "eval \"$(tr '\\0' '\\n' </proc/1/environ | grep -E '^RUNPOD_(POD_ID|API_KEY)=' | sed \"s/^\\([^=]*\\)=\\(.*\\)$/export \\1='\\2'/\")\"; "  # ssh sessions on a pod don't inherit the container's environment
 
 def run_existing(run, wargs_for, tok, outdir):
     """the same job on a machine that already exists (a pod deployed by hand); nothing here can create or bill, but the pod is removed from the inside at the end and by a timer"""
