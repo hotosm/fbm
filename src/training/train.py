@@ -359,7 +359,7 @@ def run_runpod(run, wargs_for, tok, outdir):
         if A.dry_run: log("dry run: POST /pods " + json.dumps({**body, "env": {"PUBLIC_KEY": "<per-run key>"}})); code = 0; return
         t0 = time.time(); log("creating the pod (billing starts when it runs)"); mark("create_pod")
         pod = None
-        for cloud in [A.cloud, A.cloud, *(["SECURE"] if A.fallback_secure and A.cloud == "COMMUNITY" else [])]:  # a community host that is slow to start is tried once more, then the secure cloud
+        for cloud in [A.cloud, *(["SECURE"] if A.fallback_secure and A.cloud == "COMMUNITY" else [])]:  # a community host that gets no ssh port is replaced by the secure cloud (three community pods in a row did not start)
             status = 0
             for vcpu in [v for v in (A.min_vcpu, 12, 8) if v <= A.min_vcpu]:
                 status, pod = rp("POST", "/pods", {**body, "cloudType": cloud, "minVCPUPerGPU": vcpu}, timeout=300)
