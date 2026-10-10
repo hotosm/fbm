@@ -54,6 +54,8 @@ ap.add_argument("--local", action="store_true", help="run the worker on this mac
 ap.add_argument("--runpod", action="store_true", help="run on a RunPod GPU pod instead of an Azure VM: the pod is created over the REST API (key in $RUNPOD_API_KEY or ~/.config/runpod/api_key), the job runs over ssh and the pod is always deleted")
 ap.add_argument("--gpu", default="NVIDIA GeForce RTX 4090", help="RunPod GPU type id"); ap.add_argument("--cloud", default="SECURE", choices=["SECURE", "COMMUNITY"], help="RunPod cloud; community is cheaper, secure steadier")
 ap.add_argument("--min-vcpu", type=int, default=16, help="RunPod: vCPUs per GPU at least; the targets are computed on the CPU in the loader workers"); ap.add_argument("--budget", type=float, default=10, help="RunPod: dollars the pod may cost; the job is stopped before that (pod price x time, setup included)")
+ap.add_argument("--ssh", metavar="HOST:PORT", help="run on a machine that already exists, e.g. a RunPod pod you deployed in the console (Connect -> SSH over exposed TCP); the pod deletes itself at the end if runpodctl and RUNPOD_POD_ID are there")
+ap.add_argument("--ssh-key", default="~/.ssh/id_ed25519", help="private key for --ssh (the public half is what the pod was given); the ssh agent is not forwarded")
 ap.add_argument("--runpod-image", default="runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu22.04"); ap.add_argument("--pod-disk-gb", type=int, default=60)
 ap.add_argument("--dry-run", action="store_true", help="print the plan and the az commands, run nothing")
 ap.add_argument("--validate-only", action="store_true", help="preflight + `az vm create --validate` (creates nothing, bills nothing), then exit")
@@ -151,7 +153,7 @@ def teardown(run):
         time.sleep(5)
     return False
 
-def out_root(): return OUTPUTS / ("runpod" if A.runpod else "azure")
+def out_root(): return OUTPUTS / ("runpod" if A.runpod or A.ssh else "azure")
 
 def pid_alive(pid):
     try: os.kill(pid, 0); return True
@@ -223,9 +225,9 @@ def rp_gql(query):
 
 # ---- ssh ----
 class Box:
-    def __init__(self, host, keydir, user=USER, port=22, home=f"/home/{USER}"):
+    def __init__(self, host, keydir, user=USER, port=22, home=f"/home/{USER}", key=None):
         self.host, self.user, self.port, self.home = host, user, port, home
-        self.o = ["-i", f"{keydir}/key", "-o", f"UserKnownHostsFile={keydir}/known", "-o", "StrictHostKeyChecking=accept-new", "-o", "BatchMode=yes",
+        self.o = ["-i", key or f"{keydir}/key", *(["-o", "IdentitiesOnly=yes", "-o", "ForwardAgent=no"] if key else []), "-o", f"UserKnownHostsFile={keydir}/known", "-o", "StrictHostKeyChecking=accept-new", "-o", "BatchMode=yes",
                              "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "-o", "LogLevel=ERROR"]  # key + known_hosts are per run
     def ssh(self, cmd, input=None, timeout=90, text=True) -> subprocess.CompletedProcess[Any]:
         try: return subprocess.run(["ssh", "-p", str(self.port), *self.o, f"{self.user}@{self.host}", cmd], input=input, capture_output=True, text=text, timeout=timeout)
@@ -368,13 +370,52 @@ def run_runpod(run, wargs_for, tok, outdir):
         log(f"outputs: {outdir}")
     sys.exit(code)
 
+POD_ENV = "eval \"$(tr '\\0' '\\n' </proc/1/environ | grep -E '^RUNPOD_(POD_ID|API_KEY)=' | sed \"s/^\\([^=]*\\)=\\(.*\\)$/export \\1='\\2'/\")\"; "  # ssh sessions on a pod don't inherit the container's environment
+
+def run_existing(run, wargs_for, tok, outdir):
+    """the same job on a machine that already exists (a pod deployed by hand); nothing here can create or bill, but the pod is removed from the inside at the end and by a timer"""
+    host, _, port = A.ssh.rpartition(":")
+    if not host or not port.isdigit(): die("--ssh wants HOST:PORT")
+    hours = A.max_hours; A.price = 0
+    outdir.mkdir(parents=True, exist_ok=True); keydir = tempfile.mkdtemp(prefix="trn-key-"); atexit.register(shutil.rmtree, keydir, True)
+    log(f"run {run}: existing machine {host}:{port}, limit {hours:.1f} h"); log(f"worker: train_worker.py {shlex.join(wargs_for(hours))}")
+    if A.dry_run: return 0
+    t0, code, box = time.time(), 1, None
+    def on_signal(n, _): raise SystemExit(128 + n)
+    for s in (signal.SIGTERM, signal.SIGHUP): signal.signal(s, on_signal)
+    can_remove = False
+    try:
+        box = Box(host, keydir, user="root", port=int(port), home="/root", key=str(Path(A.ssh_key).expanduser()))
+        for _ in range(30):
+            if box.ssh("true", timeout=30).returncode == 0: break
+            time.sleep(10)
+        else: raise RuntimeError("ssh never came up")
+        log("GPU: " + box.ssh("nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader").stdout.strip() + "   cpus: " + box.ssh("nproc").stdout.strip())
+        can_remove = box.ssh(POD_ENV + 'command -v runpodctl >/dev/null && test -n "$RUNPOD_POD_ID" -a -n "$RUNPOD_API_KEY"').returncode == 0
+        if can_remove:  # a timer on the pod itself, for the case that this process dies
+            box.ssh(POD_ENV + f'setsid nohup bash -c "sleep {int(hours * 3600 + 1800)}; runpodctl remove pod $RUNPOD_POD_ID" > /dev/null 2>&1 < /dev/null &')
+            log(f"the pod removes itself in {hours + .5:.1f} h at the latest, and when the job ends")
+        else: log("WARNING: no runpodctl / RUNPOD_POD_ID on this machine: it is NOT removed automatically, stop it yourself in the console when this ends")
+        r = box.ssh("command -v uv >/dev/null || pip install -q uv 2>&1 | tail -2; uv --version", timeout=300)
+        if r.returncode: raise RuntimeError("couldn't install uv: " + (r.stdout + r.stderr)[-300:])
+        code = run_job(box, keydir, wargs_for(hours), tok, t0, hours)
+    except BaseException as e:
+        log(f"FAILED: {type(e).__name__}: {e}"); code = code if code not in (0, None) else 1
+    finally:
+        for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP): signal.signal(s, signal.SIG_IGN)
+        if box is not None:
+            log("collecting results"); box.fetch(outdir)
+            if can_remove: log("removing the pod"); box.ssh(POD_ENV + "runpodctl remove pod $RUNPOD_POD_ID", timeout=60)
+        log(f"ran {(time.time() - t0) / 60:.0f} min; outputs: {outdir}")
+    sys.exit(code)
+
 def main():
     global A, EXTRA
     A, EXTRA = ap.parse_known_args()
     if A.watchdog: return watchdog(A.watchdog, A.parent, A.deadline)
     if A.reap or A.reap_all: return reap()
     if not A.dataset: ap.error("dataset is required")
-    if not A.out_repo and not A.local and not A.runpod: die("--out-repo (or env OUT_REPO) is required: that's where the checkpoints go")
+    if not A.out_repo and not A.local and not A.runpod and not A.ssh: die("--out-repo (or env OUT_REPO) is required: that's where the checkpoints go")
     ds = dataset_id(A.dataset)
     run = f"{PREFIX}{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)[:3]}"
     outdir = out_root() / run
@@ -382,7 +423,10 @@ def main():
     # worker arguments: what we know + whatever the user passed that we don't parse (epochs, lr, ...)
     def wargs_for(hours): return [ds, "--work", "work", "--out", "out", "--run-id", run, *(["--out-repo", A.out_repo] if A.out_repo else []), "--train-split", A.train_split, "--val-split", A.val_split, "--max-minutes", str(int(hours * 60 - 25)), *(["--revision", A.revision] if A.revision else []), *EXTRA]
     wargs = wargs_for(A.max_hours)
-    if A.runpod and A.local: ap.error("--runpod and --local are exclusive")
+    if sum([A.runpod, A.local, bool(A.ssh)]) > 1: ap.error("--runpod, --local and --ssh are exclusive")
+    if A.ssh:
+        if not A.dry_run: preflight_hf(ds, tok)
+        return run_existing(run, wargs_for, tok, outdir)
     if A.runpod:
         if not A.dry_run: preflight_hf(ds, tok)
         return run_runpod(run, wargs_for, tok, outdir)
