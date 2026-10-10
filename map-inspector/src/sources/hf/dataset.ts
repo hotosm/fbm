@@ -21,7 +21,7 @@ interface Manifest {
   readonly format: number;
   readonly dataset: { readonly version: number; readonly tiles: number };
   readonly projects: Readonly<Record<string, { name: string; country: string; imagery_url: string; tiles: number }>>;
-  readonly tile_files: readonly { path: string; rows: number }[];
+  readonly tile_files: readonly { path: string; split: string; rows: number }[];
 }
 
 interface TileLocation {
@@ -161,8 +161,9 @@ export class HfDataset implements DatasetProvider {
   }
 
   private async imageTile(key: TileKey): Promise<RgbaTile | null> {
-    const image = await this.cell(key, "image");
-    return image instanceof Uint8Array ? decodeImagery(image) : null;
+    // the image column is the Hugging Face Image type: a struct of the encoded bytes and a path
+    const image = (await this.cell(key, "image")) as { bytes?: unknown } | null;
+    return image?.bytes instanceof Uint8Array ? decodeImagery(image.bytes) : null;
   }
 
   private async vectorTile(key: TileKey): Promise<VectorTile | null> {
