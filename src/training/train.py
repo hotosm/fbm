@@ -352,23 +352,28 @@ def run_runpod(run, wargs_for, tok, outdir):
                 "minVCPUPerGPU": A.min_vcpu, "minRAMPerGPU": 16, "ports": ["22/tcp"], "supportPublicIp": True, "allowedCudaVersions": ["12.8", "12.9", "13.0"], "env": {"PUBLIC_KEY": (Path(keydir) / "key.pub").read_text().strip()}}
         if A.dry_run: log("dry run: POST /pods " + json.dumps({**body, "env": {"PUBLIC_KEY": "<per-run key>"}})); code = 0; return
         t0 = time.time(); log("creating the pod (billing starts when it runs)")
-        status, pod = 0, None
-        for cloud in [A.cloud, *(["SECURE"] if A.fallback_secure and A.cloud == "COMMUNITY" else [])]:
+        pod = None
+        for cloud in [A.cloud, A.cloud, *(["SECURE"] if A.fallback_secure and A.cloud == "COMMUNITY" else [])]:  # a community host that is slow to start is tried once more, then the secure cloud
+            status = 0
             for vcpu in [v for v in (A.min_vcpu, 12, 8) if v <= A.min_vcpu]:
                 status, pod = rp("POST", "/pods", {**body, "cloudType": cloud, "minVCPUPerGPU": vcpu}, timeout=300)
                 if status in (200, 201) or "available" not in str(pod): break
                 log(f"  no {cloud.lower()} instance of these GPUs with {vcpu} vCPU per GPU")
-            if status in (200, 201) or "available" not in str(pod): break
-        if status not in (200, 201) or not isinstance(pod, dict): raise RuntimeError(f"RunPod refused the pod ({status}): {pod}")
-        pid, cost = pod["id"], float(pod.get("costPerHr") or price or 0)
-        if cost: A.price = cost; hours = min(A.max_hours, A.budget / cost - .25)
-        if hours < .5: raise RuntimeError(f"${cost}/h leaves under 30 min of the ${A.budget:.0f} budget")
-        log(f"pod {pid}: {(pod.get('gpu') or {}).get('displayName')} ${cost}/h, {pod.get('vcpuCount')} vCPU, {pod.get('memoryInGb')} GB RAM, limit now {hours:.1f} h")
-        for _ in range(120):  # up to 20 min: the image is pulled first
-            st, pod = rp("GET", f"/pods/{pid}")
-            if isinstance(pod, dict) and pod.get("publicIp") and (pod.get("portMappings") or {}).get("22"): break
-            time.sleep(10)
-        else: raise RuntimeError("the pod never got an ssh port")
+            if status not in (200, 201) or not isinstance(pod, dict):
+                if "available" in str(pod): continue
+                raise RuntimeError(f"RunPod refused the pod ({status}): {pod}")
+            pid, cost = pod["id"], float(pod.get("costPerHr") or price or 0)
+            if cost: A.price = cost; hours = min(A.max_hours, A.budget / cost - .25)
+            if hours < .5: raise RuntimeError(f"${cost}/h leaves under 30 min of the ${A.budget:.0f} budget")
+            log(f"pod {pid}: {cloud.lower()} ${cost}/h, {pod.get('vcpuCount')} vCPU, {pod.get('memoryInGb')} GB RAM, limit now {hours:.1f} h")
+            for _ in range(36):  # 6 min: the image is pulled first, and some hosts never finish
+                st, pod = rp("GET", f"/pods/{pid}")
+                if isinstance(pod, dict) and pod.get("publicIp") and (pod.get("portMappings") or {}).get("22"): break
+                time.sleep(10)
+            else:
+                log(f"  pod {pid} got no ssh port in 6 min, replacing it"); rp("DELETE", f"/pods/{pid}"); pod = None; continue
+            break
+        if not isinstance(pod, dict) or not pod.get("publicIp"): raise RuntimeError("no pod with an ssh port could be started")
         ip, port = pod["publicIp"], int(pod["portMappings"]["22"]); log(f"pod up at {ip}:{port} after {fmt_cost(t0)}")
         box = Box(ip, keydir, user="root", port=port, home="/root")
         for _ in range(60):
