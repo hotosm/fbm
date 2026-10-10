@@ -50,6 +50,7 @@ ap.add_argument("--price", type=float, default=10.7, help="$/h used for the cost
 ap.add_argument("--location", default="westeurope"); ap.add_argument("--size", default="Standard_NCC40ads_H100_v5")
 ap.add_argument("--image", default="Canonical:0001-com-ubuntu-confidential-vm-jammy:22_04-lts-cvm:latest"); ap.add_argument("--disk-gb", type=int, default=512, help="OS disk; holds the dataset, the uint8 caches")
 ap.add_argument("--ssh-source", help="CIDR allowed to reach port 22; default: this machine's public IP (looked up via api.ipify.org)")
+ap.add_argument("--local", action="store_true", help="run the worker on this machine instead of an Azure VM: same job directory, arguments and log, nothing billed; the device defaults to mps on a Mac. --out-repo is optional then (results stay in outputs/local/<run>/job/out)")
 ap.add_argument("--dry-run", action="store_true", help="print the plan and the az commands, run nothing")
 ap.add_argument("--validate-only", action="store_true", help="preflight + `az vm create --validate` (creates nothing, bills nothing), then exit")
 ap.add_argument("--reap", action="store_true", help="list leftover runs of yours in the resource group and delete them; --reap-all includes other owners'")
@@ -106,8 +107,8 @@ def preflight_hf(ds, token):
     for what, url in (("dataset " + ds, f"https://huggingface.co/api/datasets/{ds}" + (f"/revision/{A.revision}" if A.revision else "")), ("DINOv3 licence", f"https://huggingface.co/{VIT_REPO}/resolve/main/config.json")):
         try: hf_get(url, token, "HEAD" if "resolve" in url else "GET")
         except urllib.error.HTTPError as e: die(f"no access to {what} ({e.code}): " + ("accept the licence at https://huggingface.co/" + VIT_REPO if "licence" in what else "check the link / token"))
-    ns = A.out_repo.split("/")[0]
-    if ns != who.get("name") and ns not in [o.get("name") for o in who.get("orgs", [])]: log(f"WARNING: {ns} isn't {who.get('name')} or one of its orgs as far as this token shows; the final push may fail (fine-grained tokens often hide orgs)")
+    ns = (A.out_repo or "/").split("/")[0]
+    if A.out_repo and ns != who.get("name") and ns not in [o.get("name") for o in who.get("orgs", [])]: log(f"WARNING: {ns} isn't {who.get('name')} or one of its orgs as far as this token shows; the final push may fail (fine-grained tokens often hide orgs)")
     try:  # best effort: catch wrong column names before paying for a GPU
         _, b = hf_get(f"https://datasets-server.huggingface.co/splits?dataset={ds}", token); sp = json.loads(b)["splits"]
         cfg = sp[0]["config"]; have = {s["split"] for s in sp if s["config"] == cfg}
@@ -210,17 +211,40 @@ def my_ip():
 
 def fmt_cost(t0): return f"${(time.time() - t0) / 3600 * A.price:.2f} ({(time.time() - t0) / 60:.0f} min)"
 
+def run_local(run, wargs, tok):
+    """the same job as on the VM (a job/ directory with the worker and postprocess.py, the arguments, run.log, out/), run here with uv instead of over ssh"""
+    job = OUTPUTS.parent / "local" / run / "job"; job.mkdir(parents=True)
+    for f in (HERE / "train_worker.py", HERE.parent / "inference" / "postprocess.py"): shutil.copy(f, job)
+    if "--device" not in EXTRA and sys.platform == "darwin": wargs = [*wargs, "--device", "mps"]
+    cmd = [*(["caffeinate", "-i"] if sys.platform == "darwin" else []), "uv", "run", "--python", "3.12", "train_worker.py", *wargs]  # caffeinate: no idle sleep while it trains
+    log(f"run {run} locally in {job}: {shlex.join(cmd)}")
+    if A.dry_run: return 0
+    p = subprocess.Popen(cmd, cwd=job, env={**os.environ, "HF_TOKEN": tok, "HF_HUB_DISABLE_TELEMETRY": "1", "UV_NO_PROGRESS": "1"}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    try:
+        with open(job / "run.log", "w") as f:
+            for line in p.stdout or []: f.write(line); f.flush(); print(line, end="", flush=True)
+        code = p.wait()
+    except BaseException:
+        p.terminate(); p.wait(); raise
+    log(f"worker exited with {code}; results in {job / 'out'}")
+    sys.exit(code)
+
 def main():
     global A, EXTRA
     A, EXTRA = ap.parse_known_args()
     if A.watchdog: return watchdog(A.watchdog, A.parent, A.deadline)
     if A.reap or A.reap_all: return reap()
     if not A.dataset: ap.error("dataset is required")
-    if not A.out_repo: die("--out-repo (or env OUT_REPO) is required: that's where the checkpoints go")
+    if not A.out_repo and not A.local: die("--out-repo (or env OUT_REPO) is required: that's where the checkpoints go")
     ds = dataset_id(A.dataset)
     run = f"{PREFIX}{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)[:3]}"
     outdir = OUTPUTS / run
     tok = "<token>" if A.dry_run else hf_token(); me = getpass.getuser()
+    # worker arguments: what we know + whatever the user passed that we don't parse (epochs, lr, ...)
+    wargs = [ds, "--work", "work", "--out", "out", "--run-id", run, *(["--out-repo", A.out_repo] if A.out_repo else []), "--train-split", A.train_split, "--val-split", A.val_split, "--max-minutes", str(int(A.max_hours * 60 - 25)), *(["--revision", A.revision] if A.revision else []), *EXTRA]
+    if A.local:
+        if not A.dry_run: preflight_hf(ds, tok)
+        return run_local(run, wargs, tok)
     if not A.dry_run:
         acct = json.loads(az("account", "show", "-o", "json", check=False) or "{}")
         if acct.get("id") != SUB: die(f"az isn't logged in to the sponsorship subscription (got {acct.get('id')}). run: az login --tenant {TENANT}")
@@ -230,8 +254,6 @@ def main():
         if old: log(f"WARNING: runs already in {RG}: {old}  (billing! `uv run train-hot --reap` deletes yours; the quota is 2 machines)")
         use = json.loads(az("vm", "list-usage", "-l", A.location, "--query", "[?contains(name.value,'NCCads')]|[0]", "-o", "json") or "null")
         if use and int(use["limit"]) - int(use["currentValue"]) < 40: die(f"no GPU quota left in {A.location} ({use['currentValue']}/{use['limit']} vCPUs in use): another run or a leftover VM holds it")
-    # worker arguments: what we know + whatever the user passed that we don't parse (epochs, lr, ...)
-    wargs = [ds, "--work", "work", "--out", "out", "--run-id", run, "--out-repo", A.out_repo, "--train-split", A.train_split, "--val-split", A.val_split, "--max-minutes", str(int(A.max_hours * 60 - 25)), *(["--revision", A.revision] if A.revision else []), *EXTRA]
     log(f"run {run}: {ds} -> {A.out_repo}/runs/{run}  {A.size} in {A.location}, limit {A.max_hours}h = at most ~${A.max_hours * A.price:.0f}")
     log(f"worker: train_worker.py {shlex.join(wargs)}")
     if A.dry_run: log("dry run: the az commands below are what would execute")
