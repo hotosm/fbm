@@ -2,8 +2,8 @@
 
 A source spec is a string:
   hf:<revision>   labels of `DATASET_REPO` at that tag (a version, `v0`), branch or commit
-  local:<name>    `outputs/<name>/labels.jsonl` from `run-pipeline` (plus its `results.csv` metrics);
-                  <name> may be nested, e.g. `full_dataset/train`
+  local:<name>    the version in `outputs/<name>` written by `run-pipeline` (plus its `results.csv` metrics);
+                  <name> may be nested
 
 Tiles are matched by key, `<project_id>/<tile_x>/<tile_y>`: the tile name repeats across projects, which then have
 different imagery and labels. A tile on only one side (e.g. dropped by a cleaning step) is shown with the other side
@@ -22,7 +22,7 @@ from typing import Any
 import shapely
 from huggingface_hub import HfApi
 from shapely.affinity import affine_transform
-from shapely.geometry import box, mapping, shape
+from shapely.geometry import box
 
 from inference.model import DATASET_REPO, DATASET_REVISION, SIZE
 from pipeline.layout import Dataset
@@ -37,7 +37,7 @@ _lock = threading.Lock()
 
 @dataclass
 class Side:
-    labels: dict[str, list[dict]]  # key -> the geometries of the tile's buildings (GeoJSON geometry dicts)
+    labels: dict[str, list[bytes]]  # key -> the WKB outlines of the tile's buildings, so two sides compare byte for byte
     metrics: dict[str, dict[str, float]] = field(default_factory=dict)  # key -> numeric columns
 
 
@@ -68,7 +68,7 @@ def list_revisions() -> list[dict[str, str]]:
 
 
 def list_local() -> list[str]:
-    return sorted(p.parent.relative_to(OUTPUTS_DIR).as_posix() for p in OUTPUTS_DIR.glob("**/labels.jsonl"))
+    return sorted(p.parent.relative_to(OUTPUTS_DIR).as_posix() for p in OUTPUTS_DIR.glob("**/manifest.json"))
 
 
 @cache
@@ -76,23 +76,13 @@ def _dataset(revision: str) -> Dataset:
     return Dataset(repo=DATASET_REPO, revision=revision)
 
 
-def _lists(value: Any) -> Any:
-    """Nested tuples as lists, the way GeoJSON read back from a file has them, so sides compare equal."""
-    return [_lists(v) for v in value] if isinstance(value, tuple | list) else value
-
-
-def _geometry_dicts(buildings: list[dict]) -> list[dict]:
-    out = []
-    for b in buildings:
-        g = mapping(shapely.from_wkb(b["geometry"]))
-        out.append({"type": g["type"], "coordinates": _lists(g["coordinates"])})
-    return out
+def _labels(ds: Dataset, split: str) -> dict[str, list[bytes]]:
+    rows = ds.split_rows(split)
+    return {tile_key(r["project_id"], r["tile_x"], r["tile_y"]): [p["geometry"] for p in r["labels"]] for r in ds.rows(map(int, rows))}
 
 
 def _load_hf(revision: str, split: str) -> Side:
-    ds = _dataset(revision)
-    rows = ds.split_rows(split)
-    return Side({tile_key(r["project_id"], r["tile_x"], r["tile_y"]): _geometry_dicts(r["labels"]) for r in ds.rows(map(int, rows))})
+    return Side(_labels(_dataset(revision), split))
 
 
 def _row_key(row: dict[str, Any]) -> str:
@@ -123,11 +113,9 @@ def _flatten_results(path: Path) -> dict[str, dict[str, float]]:
     return out
 
 
-def _load_local(name: str) -> Side:
+def _load_local(name: str, split: str) -> Side:
     out_dir = OUTPUTS_DIR / name
-    with (out_dir / "labels.jsonl").open() as f:
-        labels = {_row_key(row): [x["geometry"] for x in row["geojson"]["features"] if x.get("geometry")] for row in map(json.loads, f)}
-    return Side(labels, _flatten_results(out_dir / "results.csv"))
+    return Side(_labels(Dataset(root=out_dir), split), _flatten_results(out_dir / "results.csv"))
 
 
 @cache
@@ -136,7 +124,7 @@ def load_side(spec: str, split: str) -> Side:
     if kind == "hf":
         return _load_hf(value, split)
     if kind == "local":
-        return _load_local(value)
+        return _load_local(value, split)
     raise ValueError(f"bad source spec {spec!r}")
 
 
@@ -178,13 +166,8 @@ def image_bytes(a: str, b: str, split: str, key: str) -> bytes:
     return next(base.ds.rows([base.rows[key]]))["image"]
 
 
-def _polygons(g: dict) -> list:
-    """The polygons (each a list of rings) of a Polygon or MultiPolygon geometry; other types have none."""
-    return [g["coordinates"]] if g["type"] == "Polygon" else g["coordinates"] if g["type"] == "MultiPolygon" else []
-
-
-def _n_vertices(geoms: list[dict]) -> int:
-    return sum(len(ring) for g in geoms for rings in _polygons(g) for ring in rings)
+def _n_vertices(geoms: list[bytes]) -> int:
+    return int(sum(shapely.get_num_coordinates(shapely.from_wkb(g)) for g in geoms))
 
 
 def _to_pixels(bbox: tuple[float, float, float, float]) -> list[float]:
@@ -194,13 +177,13 @@ def _to_pixels(bbox: tuple[float, float, float, float]) -> list[float]:
     return [sx, 0, 0, -sy, -west * sx, north * sy]
 
 
-def _union_px(geoms: list[dict], bbox: tuple[float, float, float, float]) -> shapely.Geometry:
+def _union_px(geoms: list[bytes], bbox: tuple[float, float, float, float]) -> shapely.Geometry:
     m = _to_pixels(bbox)
-    shapes = [affine_transform(shapely.make_valid(shape(g)), m) for g in geoms]
+    shapes = [affine_transform(shapely.make_valid(shapely.from_wkb(g)), m) for g in geoms]
     return shapely.union_all(shapes).intersection(box(0, 0, SIZE, SIZE))
 
 
-def _iou(ga: list[dict], gb: list[dict], bbox: tuple[float, float, float, float]) -> float:
+def _iou(ga: list[bytes], gb: list[bytes], bbox: tuple[float, float, float, float]) -> float:
     ua, ub = _union_px(ga, bbox), _union_px(gb, bbox)
     union = ua.union(ub).area
     return 1.0 if union == 0 else ua.intersection(ub).area / union
@@ -251,19 +234,15 @@ def compare(a: str, b: str, split: str) -> list[dict[str, Any]]:
     return rows
 
 
-def _paths(geoms: list[dict], bbox: tuple[float, float, float, float]) -> list[str]:
+def _paths(geoms: list[bytes], bbox: tuple[float, float, float, float]) -> list[str]:
     """SVG path data (pixel coords) for each polygon; holes are separate subpaths (use fill-rule evenodd)."""
     west, south, east, north = bbox
     sx, sy = SIZE / (east - west), SIZE / (north - south)
     out = []
-    for g in geoms:
-        for rings in _polygons(g):
-            out.append(
-                " ".join(
-                    "M" + " L".join(f"{(x - west) * sx:.2f},{(north - y) * sy:.2f}" for x, y, *_ in ring) + " Z"
-                    for ring in rings
-                )
-            )
+    for wkb in geoms:
+        for polygon in shapely.get_parts(shapely.from_wkb(wkb)):
+            rings = [polygon.exterior, *polygon.interiors]
+            out.append(" ".join("M" + " L".join(f"{(x - west) * sx:.2f},{(north - y) * sy:.2f}" for x, y, *_ in r.coords) + " Z" for r in rings))
     return out
 
 
