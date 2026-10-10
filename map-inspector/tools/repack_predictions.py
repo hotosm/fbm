@@ -3,7 +3,10 @@
 # the viewer fetches one tile's cell per channel, which is cheap only if the file has (1) rows sorted so a project's tiles sit together,
 # (2) small row groups, so no read has to decode far more than it needs, and (3) a page index, so a read can skip to the one data page
 # holding its row. A single 72k-row group without one costs a 589 MB decode per tile
-import sys, pyarrow as pa, pyarrow.compute as pc, pyarrow.parquet as pq
+import sys
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
 
 ROWS_PER_GROUP = 1000
 PAGE_BYTES = 256 * 1024  # about 32 rows of an 8 KB cell, so a read pulls tens of KB rather than a megabyte
