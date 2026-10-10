@@ -1,6 +1,15 @@
 # /// script
 # requires-python = ">=3.12,<3.13"
 # dependencies = ["torch", "torchvision", "transformers>=4.56", "kornia", "datasets", "huggingface_hub", "numpy", "opencv-python-headless", "shapely", "pillow", "rasterio"]
+#
+# [[tool.uv.index]]
+# name = "pytorch-cu128"
+# url = "https://download.pytorch.org/whl/cu128"
+# explicit = true
+#
+# [tool.uv.sources]
+# torch = [{ index = "pytorch-cu128", marker = "sys_platform == 'linux'" }]  # the default wheel is built for CUDA 13, which needs driver 580+; the rented machines have 570 (CUDA 12.8)
+# torchvision = [{ index = "pytorch-cu128", marker = "sys_platform == 'linux'" }]
 # ///
 # runs ON the GPU VM (shipped and started by train.py, which also tears the VM down): trains the fixed asymmetric building segmenter on any HF dataset
 # model + loss are LundAISociety's (branch lundai/feat/asymmetric-loss, run.py): frozen DINOv3-ViT-S taps blocks 2/5/8/11 -> trainable decoder -> 3 logits
