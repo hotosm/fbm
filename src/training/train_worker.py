@@ -39,7 +39,7 @@ p.add_argument("--interior-margin", type=float, default=1., help="px; the interi
 p.add_argument("--contact-tail", type=float, default=.25, help="target value at the reach, decaying over another reach beyond it (0 = no tail)")
 p.add_argument("--contact-max-gap", type=float, default=3.5, help="px; the contact target fades out linearly as the gap between the two buildings grows to this (0.14 of the peak at 3 px)")
 p.add_argument("--train-split", default="train"); p.add_argument("--val-split", default="validation"); p.add_argument("--val-frac", type=float, default=0.02, help="held out of train if there is no val split")
-p.add_argument("--epochs", type=int, default=15); p.add_argument("--batch-size", type=int, default=32); p.add_argument("--lr", type=float, default=5e-4)
+p.add_argument("--epochs", type=int, default=15); p.add_argument("--batch-size", type=int, default=32); p.add_argument("--grad-accum", type=int, default=1, help="batches per optimizer step, for a machine that fits less than --batch-size at once (the optimizer sees batch-size x grad-accum)"); p.add_argument("--lr", type=float, default=5e-4)
 p.add_argument("--img-size", type=int, default=512); p.add_argument("--limit", type=int, default=0, help="first N rows per split (smoke test)")
 p.add_argument("--pq-tiles", type=int, default=2000, help="panoptic quality is computed on the first N validation tiles (0 = all); the watershed is CPU work")
 p.add_argument("--pq-thresh", nargs="*", default=[], metavar="NAME=VALUE", help="override thresholds of postprocess.py for the panoptic quality, e.g. CONTACT_THRESH=0.3 INTERIOR_THRESH=0.5")
@@ -316,14 +316,14 @@ def main():
     train_loader = loader(tr, A.batch_size, True)
     hist, best, ep_times = {"train_loss": [], "val_loss": [], "val_pq": [], "samples_per_s": []}, float("inf"), []
     for ep in range(A.epochs):
-        dec.train(); t0, tot, nb, seen = time.time(), 0., 0, 0
+        dec.train(); opt.zero_grad(set_to_none=True); t0, tot, nb, seen = time.time(), 0., 0, 0
         for img, tgt in train_loader:
             t = tgt.to(dev, non_blocking=True).float() / 255
             x, t = aug(upsample(img.to(dev, non_blocking=True)), t)
             xn = normalise(x)
             with torch.autocast(dev.type, torch.bfloat16): lg = cdec(encode(enc, xn).to(torch.bfloat16), (S, S), xn)
-            loss = crit(lg.float(), t); opt.zero_grad(set_to_none=True); loss.backward(); opt.step()
-            tot += loss.detach(); nb += 1; seen += len(t)
+            loss = crit(lg.float(), t); (loss / A.grad_accum).backward(); nb += 1; seen += len(t); tot += loss.detach()
+            if nb % A.grad_accum == 0: opt.step(); opt.zero_grad(set_to_none=True)
             if nb % 50 == 0: log(f"  ep{ep + 1} step {nb}  loss {loss.item():.4f}  {seen / (time.time() - t0):.0f} samples/s")
         if dev.type == "cuda": torch.cuda.synchronize()
         sps = seen / (time.time() - t0); vl, m = validate(dec, vit, va); tl = (tot / max(nb, 1)).item()
