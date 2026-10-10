@@ -24,6 +24,7 @@ import argparse
 import json
 import math
 import os
+import random
 import resource
 import subprocess
 import sys
@@ -50,6 +51,7 @@ p.add_argument("--interior-margin", type=float, default=1., help="px; the interi
 p.add_argument("--contact-tail", type=float, default=.25, help="target value at the reach, decaying over another reach beyond it (0 = no tail)")
 p.add_argument("--contact-max-gap", type=float, default=3.5, help="px; the contact target fades out linearly as the gap between the two buildings grows to this (0.14 of the peak at 3 px)")
 p.add_argument("--train-split", default="train"); p.add_argument("--val-split", default="validation"); p.add_argument("--val-frac", type=float, default=0.02, help="held out of train if there is no val split")
+p.add_argument("--seed", type=int, default=0, help="seeds the weights, the shuffling and the augmentation draws; the same seed on another dataset revision starts the same way (cudnn autotuning still makes the gpu kernels non-deterministic)")
 p.add_argument("--epochs", type=int, default=15); p.add_argument("--batch-size", type=int, default=32); p.add_argument("--grad-accum", type=int, default=1, help="batches per optimizer step, for a machine that fits less than --batch-size at once (the optimizer sees batch-size x grad-accum)"); p.add_argument("--lr", type=float, default=5e-4)
 p.add_argument("--img-size", type=int, default=512); p.add_argument("--limit", type=int, default=0, help="first N rows per split (smoke test)")
 p.add_argument("--pq-tiles", type=int, default=2000, help="panoptic quality is computed on the first N validation tiles (0 = all); the watershed is CPU work")
@@ -247,7 +249,8 @@ def load(split):
 
 def loader(c, bs, shuffle):  # the train loader drops the ragged tail so the compiled graph keeps one shape
     def init(_): import faulthandler; faulthandler.enable(); torch.set_num_threads(1); cv2.setNumThreads(1)  # faulthandler: a segfault in a worker leaves a stack in the log
-    return torch.utils.data.DataLoader(c, batch_size=bs, shuffle=shuffle, drop_last=shuffle, num_workers=A.procs, worker_init_fn=init, multiprocessing_context="fork",
+    g = torch.Generator().manual_seed(A.seed)  # the shuffling order (and the workers' base seeds) come from this
+    return torch.utils.data.DataLoader(c, batch_size=bs, shuffle=shuffle, generator=g, drop_last=shuffle, num_workers=A.procs, worker_init_fn=init, multiprocessing_context="fork",
                                        pin_memory=dev.type == "cuda", persistent_workers=shuffle, prefetch_factor=4)
 
 def upsample(img):  # (B,STORE,STORE,3) uint8 on device -> (B,3,S,S) float in [0,1], bilinear like cv2.INTER_LINEAR
@@ -333,6 +336,7 @@ def push():
 def main():
     global crit
     torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = True; torch.backends.cudnn.benchmark = True
+    random.seed(A.seed); np.random.seed(A.seed); torch.manual_seed(A.seed); torch.cuda.manual_seed_all(A.seed)  # before the decoder is created: its initial weights, and the augmentation draws on the gpu
     (OUT / "config.json").write_text(json.dumps(vars(A), indent=1)); (OUT / "system.json").write_text(json.dumps(system_info(), indent=1))
     tr = load(A.train_split)
     try: va = load(A.val_split)
