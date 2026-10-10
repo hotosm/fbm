@@ -228,8 +228,9 @@ def rp_gql(query):
 class Box:
     def __init__(self, host, keydir, user=USER, port=22, home=f"/home/{USER}", key=None):
         self.host, self.user, self.port, self.home = host, user, port, home
-        self.o = ["-i", key or f"{keydir}/key", *(["-o", "IdentitiesOnly=yes", "-o", "ForwardAgent=no"] if key else []), "-o", f"UserKnownHostsFile={keydir}/known", "-o", "StrictHostKeyChecking=accept-new", "-o", "BatchMode=yes",
-                             "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "-o", "LogLevel=ERROR"]  # key + known_hosts are per run
+        # IdentitiesOnly: the agent's other keys would use up the server's authentication attempts; key + known_hosts are per run
+        self.o = ["-i", key or f"{keydir}/key", "-o", "IdentitiesOnly=yes", "-o", "ForwardAgent=no", "-o", f"UserKnownHostsFile={keydir}/known", "-o", "StrictHostKeyChecking=accept-new", "-o", "BatchMode=yes",
+                  "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "-o", "LogLevel=ERROR"]
     def ssh(self, cmd, input=None, timeout=90, text=True) -> subprocess.CompletedProcess[Any]:
         try: return subprocess.run(["ssh", "-p", str(self.port), *self.o, f"{self.user}@{self.host}", cmd], input=input, capture_output=True, text=text, timeout=timeout)
         except subprocess.TimeoutExpired: return subprocess.CompletedProcess(cmd, 124, "" if text else b"", "timeout")
