@@ -1,5 +1,5 @@
 import { type ChannelName } from "@/core/manifest";
-import { type Tile } from "@/core/raster";
+import { type Tile, type VectorTile } from "@/core/raster";
 import { type TileKey } from "@/core/tile";
 
 // everything the map draws is a TileSource; where the bytes come from (server, HF range requests, a local folder) stays behind it
@@ -36,9 +36,12 @@ export interface PredictionInfo {
   readonly id: string;
   readonly label: string;
   readonly channels: readonly ChannelName[];
+  readonly polygons: boolean;
 }
 
 export interface PredictionProvider {
   list(signal?: AbortSignal): Promise<readonly PredictionInfo[]>;
   channel(id: string, channel: ChannelName): TileSource;
+  // the buildings the set found as geometry, null when it has none
+  polygons(id: string): TileSource<VectorTile> | null;
 }

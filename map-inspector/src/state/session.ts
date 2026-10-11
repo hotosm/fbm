@@ -8,7 +8,7 @@ import { type DatasetProvider, type PredictionInfo, type PredictionProvider, typ
 
 import { useCompare } from "./compare";
 import { discoverHubDatasets, getDataset, useDatasetSpecs } from "./datasets";
-import { defaultLayers, layerKey, type PaneLayer } from "./layers";
+import { defaultLayers, layerKey, type PaneLayer, POLYGONS_OPACITY } from "./layers";
 import { applyLayerPrefs, loadPrefs, mergeLayerPrefs, savePrefs } from "./prefs";
 
 export interface Camera {
@@ -48,15 +48,19 @@ const fail = (e: unknown): void => {
   useSession.setState({ error: e instanceof Error ? e.message : String(e) });
 };
 
-// the model's channels sit above the dataset layers; `mask` starts visible, the rest are one click away
+// the model's channels sit above the dataset layers, its polygons (when it has them) above those; `mask` starts visible, the rest are one
+// click away
 function withModel(layers: readonly PaneLayer[], model: PredictionInfo | undefined): PaneLayer[] {
-  const base = layers.filter((l) => l.spec.kind !== "pred");
+  const base = layers.filter((l) => l.spec.kind !== "pred" && l.spec.kind !== "polygons");
   const channels = (model?.channels ?? []).map((channel, i): PaneLayer => ({
     spec: { kind: "pred", set: model?.id ?? "", channel },
     visible: i === 0,
     opacity: 0.85,
   }));
-  return applyLayerPrefs([...base, ...channels], loadPrefs());
+  const polygons: PaneLayer[] = model?.polygons
+    ? [{ spec: { kind: "polygons", set: model.id }, visible: false, opacity: POLYGONS_OPACITY }]
+    : [];
+  return applyLayerPrefs([...base, ...channels, ...polygons], loadPrefs());
 }
 
 const saved = loadPrefs();

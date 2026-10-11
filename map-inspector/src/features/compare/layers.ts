@@ -1,4 +1,4 @@
-import { type ChannelName, CHANNELS } from "@/core/manifest";
+import { type Overlay, OVERLAYS } from "@/core/manifest";
 import { type PredictionInfo } from "@/sources/types";
 import { type CompareConfig, type Pair } from "@/state/compare";
 import { COVERAGE_OPACITY, GT_OPACITY, layerKey, type LayerSpec, type PaneLayer } from "@/state/layers";
@@ -15,17 +15,21 @@ export function resolveSides(c: CompareConfig, models: readonly PredictionInfo[]
   return { a: known(c.models.a) ? c.models.a : first, b: known(c.models.b) ? c.models.b : (models[1]?.id ?? first) };
 }
 
-// the channels both models have; comparing models only makes sense on one they share
-export function commonChannels(sides: Sides, models: readonly PredictionInfo[]): ChannelName[] {
-  const has = (id: string): readonly ChannelName[] => models.find((m) => m.id === id)?.channels ?? [];
-  return CHANNELS.filter((ch) => has(sides.a).includes(ch) && has(sides.b).includes(ch));
+// the channels both models have, and their polygons when both have them; comparing models only makes sense on one they share
+export function commonChannels(sides: Sides, models: readonly PredictionInfo[]): Overlay[] {
+  const has = (id: string): readonly Overlay[] => {
+    const m = models.find((p) => p.id === id);
+    return m ? [...m.channels, ...(m.polygons ? (["polygons"] as const) : [])] : [];
+  };
+  return OVERLAYS.filter((ch) => has(sides.a).includes(ch) && has(sides.b).includes(ch));
 }
 
 const layer = (spec: LayerSpec, visible: boolean, opacity: number): PaneLayer => ({ spec, visible, opacity });
 
-// what one side draws: a model's channel, or a dataset's ground truth
-export function contentSpec(c: CompareConfig, side: string, channel: ChannelName): LayerSpec {
-  return c.subject === "models" ? { kind: "pred", set: side, channel } : { kind: "gt", dataset: side };
+// what one side draws: a model's channel or polygons, or a dataset's ground truth
+export function contentSpec(c: CompareConfig, side: string, channel: Overlay): LayerSpec {
+  if (c.subject !== "models") return { kind: "gt", dataset: side };
+  return channel === "polygons" ? { kind: "polygons", set: side } : { kind: "pred", set: side, channel };
 }
 
 export interface CompareLayers {
@@ -37,7 +41,7 @@ export interface CompareLayers {
 
 // every layer stack of the comparison from one configuration. `datasetId` is the dataset behind the base imagery and, when comparing
 // models, behind the ground truth that can be shown under them
-export function compareLayers(c: CompareConfig, sides: Sides, channel: ChannelName, datasetId: string): CompareLayers {
+export function compareLayers(c: CompareConfig, sides: Sides, channel: Overlay, datasetId: string): CompareLayers {
   // comparing datasets, each side greys out what its own dataset lacks; comparing models they share one dataset
   const datasetOf = (side: "a" | "b"): string => (c.subject === "datasets" ? sides[side] : datasetId);
   const base = [

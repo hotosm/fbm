@@ -62,6 +62,9 @@ export function useRegisterSources(
             { channel },
           );
       }
+      const polygons = predictions.polygons(p.id);
+      if (polygons)
+        registerSource(layerKey({ kind: "polygons", set: p.id }), withCache(polygons, 1024), { vector: true });
     }
   }, [predictions, list]);
 }

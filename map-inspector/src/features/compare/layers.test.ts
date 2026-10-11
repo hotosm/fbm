@@ -16,8 +16,9 @@ const config = (patch: Partial<CompareConfig> = {}): CompareConfig => ({
   datasets: { a: "v0", b: "v1" },
   ...patch,
 });
-const asym = { id: "asym", label: "asym", channels: ["mask", "boundary", "contact"] } as const;
-const hotv5 = { id: "hotv5", label: "hotv5", channels: ["mask", "boundary"] } as const;
+const asym = { id: "asym", label: "asym", channels: ["mask", "boundary", "contact"], polygons: true } as const;
+const hotv5 = { id: "hotv5", label: "hotv5", channels: ["mask", "boundary"], polygons: true } as const;
+const plain = { id: "plain", label: "plain", channels: ["mask"], polygons: false } as const;
 
 describe("resolveSides", () => {
   it("falls back to the first two models, and to the one model on both sides", () => {
@@ -40,7 +41,11 @@ describe("resolveSides", () => {
 
 describe("commonChannels", () => {
   it("lists only the channels both models have", () => {
-    expect(commonChannels({ a: "asym", b: "hotv5" }, [asym, hotv5])).toEqual(["mask", "boundary"]);
+    expect(commonChannels({ a: "asym", b: "hotv5" }, [asym, hotv5])).toEqual(["mask", "boundary", "polygons"]);
+  });
+
+  it("offers polygons only when both models have them", () => {
+    expect(commonChannels({ a: "asym", b: "plain" }, [asym, plain])).toEqual(["mask"]);
   });
 });
 
@@ -51,6 +56,16 @@ describe("compareLayers", () => {
     expect(l.b.at(-1)?.spec).toEqual({ kind: "pred", set: "hotv5", channel: "mask" });
     expect(l.a.find((x) => x.spec.kind === "oam")?.visible).toBe(true);
     expect(l.a.find((x) => x.spec.kind === "imagery")?.visible).toBe(false);
+  });
+
+  it("draws each side's polygons when that is what is compared", () => {
+    const l = compareLayers(config({ channel: "polygons" }), { a: "asym", b: "hotv5" }, "polygons", "v0");
+    expect(l.a.at(-1)?.spec).toEqual({ kind: "polygons", set: "asym" });
+    expect(l.diff.at(-1)?.spec).toEqual({
+      kind: "diff",
+      a: { kind: "polygons", set: "asym" },
+      b: { kind: "polygons", set: "hotv5" },
+    });
   });
 
   it("draws each dataset's ground truth when comparing datasets", () => {

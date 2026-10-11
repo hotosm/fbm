@@ -1,7 +1,7 @@
 import { create } from "zustand";
 
 import { markAction } from "@/core/activity";
-import { type ChannelName } from "@/core/manifest";
+import { type Overlay } from "@/core/manifest";
 
 export type CompareSubject = "models" | "datasets";
 // side by side: two maps; swipe: one over the other behind a divider; blink: one map flipping between the two; diff: where they agree
@@ -17,7 +17,7 @@ export interface Pair<T> {
 export interface CompareConfig {
   readonly subject: CompareSubject;
   readonly mode: CompareMode;
-  readonly channel: ChannelName;
+  readonly channel: Overlay; // a channel of the models, or their polygons
   readonly base: CompareBase;
   readonly opacity: number;
   readonly groundTruth: boolean;

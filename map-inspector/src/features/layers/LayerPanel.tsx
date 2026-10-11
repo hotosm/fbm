@@ -1,4 +1,14 @@
-import { Ban, Image as ImageIcon, Link2, Map as MapIcon, Satellite, Shapes, Square, SquareDashed } from "lucide-react";
+import {
+  Ban,
+  Image as ImageIcon,
+  Link2,
+  Map as MapIcon,
+  Pentagon,
+  Satellite,
+  Shapes,
+  Square,
+  SquareDashed,
+} from "lucide-react";
 import { useState } from "react";
 
 import { LAYER_GROUPS, layerGroup, layerKey, type PaneLayer } from "@/state/layers";
@@ -11,6 +21,7 @@ const NAMES: Record<string, string> = {
   imagery: "Dataset imagery",
   gt: "Ground truth",
   coverage: "Outside dataset",
+  polygons: "Polygons",
 };
 const cap = (s: string): string => `${s[0]?.toUpperCase() ?? ""}${s.slice(1)}`;
 const label = (l: PaneLayer): string =>
@@ -30,6 +41,8 @@ function LayerIcon({ layer }: { layer: PaneLayer }): React.JSX.Element {
     case "gt":
     case "diff":
       return <Shapes size={size} />;
+    case "polygons":
+      return <Pentagon size={size} />;
     case "pred":
       return layer.spec.channel === "boundary" ? (
         <SquareDashed size={size} />

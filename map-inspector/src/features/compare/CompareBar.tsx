@@ -1,7 +1,7 @@
 import { ArrowLeftRight, Box, ChevronsLeftRight, Columns2, Database, Diff, Shapes, Zap } from "lucide-react";
 import { useMemo } from "react";
 
-import { CHANNELS } from "@/core/manifest";
+import { OVERLAYS } from "@/core/manifest";
 import { type PredictionInfo } from "@/sources/types";
 import { type CompareMode, type CompareSubject, useCompare } from "@/state/compare";
 import { useDatasetSpecs } from "@/state/datasets";
@@ -95,7 +95,7 @@ export function CompareBar({ sides, models, channels }: Props): React.JSX.Elemen
           onChange={(id) => {
             set({ channel: id });
           }}
-          options={CHANNELS.map((id) => ({
+          options={OVERLAYS.map((id) => ({
             id,
             label: `${id[0]?.toUpperCase() ?? ""}${id.slice(1)}`,
             disabled: !channels.includes(id),

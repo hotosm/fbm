@@ -19,9 +19,17 @@ export async function discoverDatasets(folder: DataFolder): Promise<HfDatasetSpe
     datasetDirs(await folder.list()).map(async (dir): Promise<HfDatasetSpec | null> => {
       const src = await folder.source(`${dir}/manifest.json`);
       if (src.kind !== "url") return null;
-      const m = (await (await fetch(src.url)).json()) as { format?: number; dataset?: { label: string; version: number } };
+      const m = (await (await fetch(src.url)).json()) as {
+        format?: number;
+        dataset?: { label: string; version: number };
+      };
       return m.format === 2 && m.dataset
-        ? { id: `local:${dir}`, label: `${m.dataset.label} (local)`, base: src.url.slice(0, -"manifest.json".length), version: m.dataset.version }
+        ? {
+            id: `local:${dir}`,
+            label: `${m.dataset.label} (local)`,
+            base: src.url.slice(0, -"manifest.json".length),
+            version: m.dataset.version,
+          }
         : null;
     }),
   );
@@ -42,6 +50,7 @@ export async function discoverPredictions(folder: DataFolder): Promise<Predictio
         label: p.label ?? id,
         channels: p.channels,
         source: await folder.source(p.file),
+        ...(p.polygons && files.includes(p.polygons) && { polygons: await folder.source(p.polygons) }),
       })),
     );
   }
@@ -56,8 +65,16 @@ export async function discoverPredictions(folder: DataFolder): Promise<Predictio
       scan.tick();
       const names = new Set(metadata.schema.map((s) => s.name));
       const channels = CHANNELS.filter((c): c is ChannelName => names.has(c));
+      // without a manifest, a polygons file next to a channels file belongs to it
+      const beside = path.replace(/[^/]+$/, "polygons.parquet");
       return channels.length && names.has("project_id") && names.has("tile_id")
-        ? { id: stem(path), label: stem(path), channels, source }
+        ? {
+            id: stem(path),
+            label: stem(path),
+            channels,
+            source,
+            ...(path !== beside && files.includes(beside) && { polygons: await folder.source(beside) }),
+          }
         : null;
     }),
   );
