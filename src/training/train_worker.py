@@ -335,6 +335,7 @@ def push():
 
 def main():
     global crit
+    if dev.type == "cuda": torch.zeros(1, device=dev)  # fail now if cuda does not work on this machine, instead of finding out from a CPU-speed epoch
     torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = True; torch.backends.cudnn.benchmark = True
     random.seed(A.seed); np.random.seed(A.seed); torch.manual_seed(A.seed); torch.cuda.manual_seed_all(A.seed)  # before the decoder is created: its initial weights, and the augmentation draws on the gpu
     (OUT / "config.json").write_text(json.dumps(vars(A), indent=1)); (OUT / "system.json").write_text(json.dumps(system_info(), indent=1))

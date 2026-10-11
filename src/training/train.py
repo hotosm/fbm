@@ -322,6 +322,8 @@ def box_cpus(box):
     except (ValueError, IndexError): pass
     return int(out[-1]) if out else 4
 
+def device_args(): return [] if "--device" in EXTRA else ["--device", "cuda"]  # never the CPU fallback on a rented GPU
+
 def procs_args(box, allocated=None):  # --procs for the worker, unless the caller chose; allocated: the vCPUs the provider says the pod has, which cgroups on a shared host often don't show
     if "--procs" in EXTRA: return []
     n = min(24, max(2, min(box_cpus(box), int(allocated or 10**6)) - 2))  # 24: more processes only cost memory, a 4090 trains at 150-200 samples/s
@@ -394,7 +396,7 @@ def run_runpod(run, wargs_for, tok, outdir):
         else: log("WARNING: no runpodctl on the pod, so no pod-side timer; only this process and its watchdog delete the pod")
         r = box.ssh("command -v uv >/dev/null || pip install -q uv 2>&1 | tail -2; uv --version", timeout=300)
         if r.returncode: raise RuntimeError("couldn't install uv on the pod: " + (r.stdout + r.stderr)[-300:])
-        mark("setup_done"); code = run_job(box, keydir, [*wargs_for(hours), *procs_args(box, pod.get("vcpuCount"))], tok, t0, hours, outdir); mark("job_done", code=code)
+        mark("setup_done"); code = run_job(box, keydir, [*wargs_for(hours), *device_args(), *procs_args(box, pod.get("vcpuCount"))], tok, t0, hours, outdir); mark("job_done", code=code)
     except BaseException as e:
         log(f"FAILED: {type(e).__name__}: {e}"); code = code if code not in (0, None) else 1; mark("failed", error=f"{type(e).__name__}: {e}"[:300])
     finally:
@@ -437,7 +439,7 @@ def run_existing(run, wargs_for, tok, outdir):
         else: log("WARNING: no runpodctl / RUNPOD_POD_ID on this machine: it is NOT removed automatically, stop it yourself in the console when this ends")
         r = box.ssh("command -v uv >/dev/null || pip install -q uv 2>&1 | tail -2; uv --version", timeout=300)
         if r.returncode: raise RuntimeError("couldn't install uv: " + (r.stdout + r.stderr)[-300:])
-        code = run_job(box, keydir, [*wargs_for(hours), *procs_args(box)], tok, t0, hours, outdir)
+        code = run_job(box, keydir, [*wargs_for(hours), *device_args(), *procs_args(box)], tok, t0, hours, outdir)
     except BaseException as e:
         log(f"FAILED: {type(e).__name__}: {e}"); code = code if code not in (0, None) else 1
     finally:
