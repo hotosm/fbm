@@ -221,6 +221,7 @@ __marimo__/
 
 # Exported ONNX weights: kept local, pinned by sha256 in src/dataset_hot/model.py
 models/
+!src/predictions/models/
 outputs/
 
 # Exploration notebooks: kept local
