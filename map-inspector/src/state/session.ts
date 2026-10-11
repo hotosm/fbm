@@ -1,9 +1,10 @@
 import { create } from "zustand";
 
 import { markAction } from "@/core/activity";
+import { discoverHubPredictions } from "@/sources/hf/predictions";
 import { discoverDatasets, discoverPredictions } from "@/sources/local/discover";
 import { type DataFolder, httpFolder, pickFolder } from "@/sources/local/folder";
-import { ParquetPredictions } from "@/sources/predictions";
+import { ParquetPredictions, type PredictionFileSpec } from "@/sources/predictions";
 import { type DatasetProvider, type PredictionInfo, type PredictionProvider, type ProjectInfo } from "@/sources/types";
 
 import { useCompare } from "./compare";
@@ -92,7 +93,8 @@ export const useSession = create<Session>((set, get) => ({
         useCompare.getState().set({ datasets: { a: specs[0]?.id ?? "", b: specs[1]?.id ?? specs[0]?.id ?? "" } });
       // the remembered dataset if it is still offered (a local one only exists once the folder was read), else the first
       const id = [saved.datasetId, get().datasetId].find((i) => specs.some((d) => d.id === i)) ?? specs[0]?.id ?? "";
-      await Promise.all([get().selectDataset(id), folder ? attachFolder(folder) : undefined]);
+      hubPredictions = await discoverHubPredictions();
+      await Promise.all([get().selectDataset(id), attachPredictions(folder)]);
     } catch (e) {
       fail(e);
     }
@@ -140,7 +142,7 @@ export const useSession = create<Session>((set, get) => ({
   async openFolder() {
     markAction();
     try {
-      await attachFolder(await pickFolder());
+      await attachPredictions(await pickFolder());
     } catch (e) {
       if (!(e instanceof DOMException && e.name === "AbortError")) fail(e);
     }
@@ -167,8 +169,13 @@ useSession.subscribe((s) => {
   });
 });
 
-async function attachFolder(folder: DataFolder): Promise<void> {
-  const predictions = new ParquetPredictions(await discoverPredictions(folder));
+// the prediction sets of the hub repo, which every session offers; a folder's sets are added to them, and win on the same id
+let hubPredictions: readonly PredictionFileSpec[] = [];
+
+async function attachPredictions(folder: DataFolder | null): Promise<void> {
+  const local = folder ? await discoverPredictions(folder) : [];
+  const taken = new Set(local.map((s) => s.id));
+  const predictions = new ParquetPredictions([...local, ...hubPredictions.filter((s) => !taken.has(s.id))]);
   const list = await predictions.list();
   // the chosen (or remembered) model carries over if this folder has one of that name; otherwise the first model is picked, so there
   // is always a model on screen when there is one to show
@@ -178,6 +185,6 @@ async function attachFolder(folder: DataFolder): Promise<void> {
     predictionList: list,
     modelId: model?.id ?? null,
     layers: withModel(s.layers, model),
-    folderName: folder.name,
+    folderName: folder?.name ?? null,
   }));
 }
