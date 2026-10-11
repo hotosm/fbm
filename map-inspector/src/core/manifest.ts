@@ -16,6 +16,8 @@ export interface ModelEntry {
 }
 
 export interface PredictionEntry {
+  // the name to show, when the id is only a slug
+  readonly label?: string;
   readonly model: string;
   readonly dataset: string;
   readonly channels: readonly ChannelName[];

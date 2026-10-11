@@ -39,7 +39,7 @@ export async function discoverPredictions(folder: DataFolder): Promise<Predictio
     return Promise.all(
       Object.entries(m.predictions).map(async ([id, p]) => ({
         id,
-        label: id,
+        label: p.label ?? id,
         channels: p.channels,
         source: await folder.source(p.file),
       })),
