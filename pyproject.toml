@@ -13,6 +13,7 @@ dependencies = [
     "pyarrow>=18.0",
     "rasterio>=1.5.2",
     "shapely>=2.2.0",
+    "polymetrics>=0.2.2",
 ]
 
 [project.scripts]
@@ -20,6 +21,7 @@ filter-hot = "inference.filter:main"
 predict-hot = "inference.predict:main"
 make-predictions = "predictions.cli:main"
 run-pipeline = "pipeline.run:main"
+score-predictions = "predictions.cli:score_main"
 train-hot = "training.train:main"
 viewer = "viewer.app:main"
 
