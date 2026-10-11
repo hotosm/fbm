@@ -1,0 +1,122 @@
+"""One pass over the tiles of a dataset version with one model, writing `channels.parquet` and `polygons.parquet`.
+
+The pass is built for a model that is the slow part: tiles are read and decoded in the background, batches go to the model one after another (the GPU is never waited on for
+reading), the polygons of the previous batches are made in worker processes meanwhile, and a part of PART tiles is written as soon as it is complete, so an interrupted run
+picks up at the first missing part.
+"""
+
+import multiprocessing as mp
+import sys
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from multiprocessing.pool import AsyncResult, Pool
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pyarrow as pa
+
+from pipeline.tile import Z
+from predictions.format import LEVELS, SIZE, Parts, channel_table, polygon_table, to_levels
+from predictions.geo import Vectorised, vectorise
+from predictions.model import PredictionModel
+from predictions.tiles import TileStream
+
+_worker_model: PredictionModel | None = None
+
+
+def _init_worker(model: PredictionModel) -> None:
+    global _worker_model
+    _worker_model = model
+
+
+@contextmanager
+def worker_pool(model: PredictionModel, processes: int = 8) -> Iterator[Pool]:
+    """The processes that make polygons for `model`. Make it first thing, before anything that starts threads (reading parquet does) and before the model is loaded, so the
+    workers stay plain numpy processes: forking a process that has threads can deadlock, and OpenCV's thread pool does not survive a fork at all."""
+    cv2.setNumThreads(1)
+    with mp.get_context("fork").Pool(processes, initializer=_init_worker, initargs=(model,)) as pool:
+        yield pool
+
+
+def _polygons(task: tuple[np.ndarray, int, int]) -> Vectorised:
+    work, x, y = task
+    assert _worker_model is not None
+    found = _worker_model.instances(work)
+    return vectorise(found.labels, found.score, x, y, _worker_model.simplify_px)
+
+
+@dataclass(frozen=True)
+class Report:
+    tiles: int
+    polygons: int
+    tiles_with_polygons: int
+    foreground_px: int
+    area_px: float
+    seconds: float
+    channels_file: Path
+    polygons_file: Path
+
+
+def _log(message: str) -> None:
+    print(message, file=sys.stderr, flush=True)
+
+
+def run(model: PredictionModel, stream: TileStream, out: Path, prediction_id: str, source: str, batch: int = 32, workers: int = 8, device: str | None = None, pool: Pool | None = None) -> Report:
+    """Predict every tile of `stream` with `model`; the files are `<out>/predictions/<prediction_id>/{channels,polygons}.parquet`. Finished parts under `<out>/.work` are kept.
+    `pool` is a `worker_pool(model)` made earlier (see there); without one, `workers` processes are started here."""
+    if pool is None:
+        with worker_pool(model, workers) as own:
+            return run(model, stream, out, prediction_id, source, batch, workers, device, own)
+    model.check()
+    parts = Parts(out / ".work" / prediction_id)
+    starts = [a for a, _ in stream.parts()]
+    todo = [(a, b) for a, b in stream.parts() if not parts.done(a)]
+    left = sum(b - a for a, b in todo)
+    _log(f"{len(stream)} tiles of {stream.total}, {len(starts)} parts, {len(todo)} to do")
+    t0, done = time.time(), 0
+    totals = [0, 0, 0, 0.0]  # polygons, tiles with polygons, foreground px, polygon area px
+    model.load(device)
+    channel_tables: list[pa.Table] = []
+    pending: list[tuple[np.ndarray, AsyncResult]] = []
+    current: int | None = None
+
+    def flush(start: int) -> None:
+        parts.write("channels", start, pa.concat_tables(channel_tables))
+        tables = []
+        for rows, result in pending:
+            found = result.get()
+            tables.append(polygon_table(stream.keys(rows), stream.tile_xy(rows), [v.instances for v in found]))
+            for v in found:
+                totals[0] += len(v.instances)
+                totals[1] += bool(v.instances)
+                totals[2] += v.foreground_px
+                totals[3] += v.area_px
+        parts.write("polygons", start, pa.concat_tables(tables))
+        channel_tables.clear()
+        pending.clear()
+
+    for item in stream.batches(todo, batch):
+        if current is not None and item.part != current:
+            flush(current)
+        current = item.part
+        prediction = model.predict(item.images)
+        levels = {c: to_levels(prediction.channels[c]).reshape(len(item.rows), -1) for c in model.channels}
+        channel_tables.append(channel_table(stream.keys(item.rows), levels))
+        xy = stream.tile_xy(item.rows)
+        tasks = [(prediction.work[i], int(x), int(y)) for i, (x, y) in enumerate(xy)]
+        pending.append((item.rows, pool.map_async(_polygons, tasks, chunksize=4)))
+        done += len(item.rows)
+        if (done // batch) % 20 == 0:
+            rate = done / (time.time() - t0)
+            _log(f"{done} tiles  {rate:.1f} tiles/s  about {(left - done) / rate / 60:.0f} min left")
+    if current is not None:
+        flush(current)
+    provenance = model.provenance()
+    folder = out / "predictions" / prediction_id
+    common = {"model": f"{provenance['repo']}@{provenance['revision']}", "src": source}
+    parts.merge("channels", starts, folder / "channels.parquet", {"size": SIZE, "levels": LEVELS, "channels": ",".join(model.channels), **common})
+    parts.merge("polygons", starts, folder / "polygons.parquet", {"crs": "EPSG:4326", "zoom": Z, "grid_px": model.grid, "simplify_px": model.simplify_px, "postprocess": provenance["postprocess"], "score": provenance["score"], **common})
+    return Report(len(stream), totals[0], totals[1], totals[2], totals[3], time.time() - t0, folder / "channels.parquet", folder / "polygons.parquet")
