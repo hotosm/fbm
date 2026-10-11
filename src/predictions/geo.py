@@ -27,6 +27,20 @@ def lonlat(coords: np.ndarray, x: int, y: int, grid: int) -> np.ndarray:
     return np.column_stack([lon, lat])
 
 
+def pixels(coords: np.ndarray, x: int, y: int, grid: int) -> np.ndarray:
+    """Lon/lat to pixel coordinates on a grid x grid tile (y down); the inverse of `lonlat`."""
+    c = np.asarray(coords, np.float64)
+    tile_x = (c[:, 0] + 180) / 360 * 2**Z
+    tile_y = (1 - np.arcsinh(np.tan(np.radians(c[:, 1]))) / np.pi) / 2 * 2**Z
+    return np.column_stack([(tile_x - x) * grid, (tile_y - y) * grid])
+
+
+def mercator(coords: np.ndarray) -> np.ndarray:
+    """Lon/lat to web mercator metres (EPSG:3857), what polymetrics measures in."""
+    c = np.asarray(coords, np.float64)
+    return np.column_stack([6378137.0 * np.radians(c[:, 0]), 6378137.0 * np.log(np.tan(np.pi / 4 + np.radians(c[:, 1]) / 2))])
+
+
 def vectorise(labels: np.ndarray, score: np.ndarray, x: int, y: int, simplify_px: float, min_hole_px: float = 2.0) -> Vectorised:
     """One polygon (or multipolygon) per instance of `labels` (0 = background), simplified by `simplify_px` pixels (1 px removes the staircase of a pixel outline), holes
     under `min_hole_px` pixels filled, in lon/lat of tile (x, y). The mean of `score` inside the instance is its score."""

@@ -75,7 +75,7 @@ def polygon_table(keys: Mapping[str, pa.Array], tile_xy: np.ndarray, instances: 
     return pa.table(cols, schema=POLYGON_SCHEMA)
 
 
-def _write_options(columns: Iterable[str]) -> dict:
+def write_options(columns: Iterable[str]) -> dict:
     return dict(compression="snappy", write_page_index=True, data_page_size=PAGE_BYTES, write_batch_size=16, use_dictionary=[c for c in _DICTIONARY_COLUMNS if c in columns])
 
 
@@ -94,7 +94,7 @@ class Parts:
     def write(self, kind: str, start: int, table: pa.Table) -> None:
         path = self.path(kind, start)
         path.parent.mkdir(parents=True, exist_ok=True)
-        pq.write_table(table, f"{path}.tmp", row_group_size=ROW_GROUP, **_write_options(table.column_names))
+        pq.write_table(table, f"{path}.tmp", row_group_size=ROW_GROUP, **write_options(table.column_names))
         os.replace(f"{path}.tmp", path)
 
     def merge(self, kind: str, starts: Iterable[int], final: Path, metadata: Mapping[str, object]) -> None:
@@ -102,7 +102,7 @@ class Parts:
         starts = list(starts)
         schema = pq.read_schema(self.path(kind, starts[0])).with_metadata({k: str(v) for k, v in metadata.items()})
         final.parent.mkdir(parents=True, exist_ok=True)
-        with pq.ParquetWriter(f"{final}.tmp", schema, **_write_options(schema.names)) as w:
+        with pq.ParquetWriter(f"{final}.tmp", schema, **write_options(schema.names)) as w:
             for s in starts:
                 w.write_table(pq.read_table(self.path(kind, s)).cast(schema), row_group_size=ROW_GROUP)
         os.replace(f"{final}.tmp", final)

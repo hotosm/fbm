@@ -30,3 +30,15 @@ def add_prediction(path: Path, *, dataset_key: str, dataset: dict[str, Any], mod
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(manifest, indent=2) + "\n")
+
+
+def add_metrics(path: Path, prediction_id: str, dataset_key: str, summary: dict[str, Any]) -> bool:
+    """Record a metrics file in the entry of `prediction_id`: `metrics[dataset_key]` is the file and a summary of its scores. True when the manifest has the prediction."""
+    if not path.exists():
+        return False
+    manifest = json.loads(path.read_text())
+    if prediction_id not in manifest["predictions"]:
+        return False
+    manifest["predictions"][prediction_id].setdefault("metrics", {})[dataset_key] = summary
+    path.write_text(json.dumps(manifest, indent=2) + "\n")
+    return True
