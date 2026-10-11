@@ -15,9 +15,10 @@ from huggingface_hub import HfApi
 
 import predictions.models  # noqa: F401  registers the models
 from pipeline.layout import Dataset, open_dataset
-from predictions.manifest import add_prediction
+from predictions.manifest import add_metrics, add_prediction
 from predictions.model import REGISTRY
 from predictions.run import run, worker_pool
+from predictions.score import Labels, describe, label_dataset, label_source, score_set
 from predictions.tiles import TileStream
 from predictions.verify import verify
 
@@ -36,6 +37,8 @@ def _parser() -> argparse.ArgumentParser:
     common.add_argument("--device", help="cuda, mps or cpu (default: the best there is)")
     common.add_argument("--model-id", help="key of the model in the manifest (default: the id)")
     common.add_argument("--trained-on", help="key of the dataset the model was trained on, in the manifest's `datasets` (default: the dataset it runs on)")
+    common.add_argument("--labels", help="where the scores' labels come from: a version like v1, hub:<repo>@<revision>, or a folder (default: the newest v<N> tag of the dataset)")
+    common.add_argument("--no-score", action="store_true", help="do not score the set against the labels (see predictions.score)")
     common.add_argument("--no-verify", action="store_true", help="skip reading the files back")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="model", required=True, metavar="MODEL")
@@ -54,6 +57,28 @@ def _dataset_entry(dataset: Dataset, source: str) -> tuple[str, dict]:
     return revision, {"repo": dataset.repo, "revision": revision, "label": dataset.manifest["dataset"]["label"], "tiles": len(dataset), "commit": commit}
 
 
+def _score(folder: Path, labels: str | None, workers: int) -> None:
+    dataset, key = label_dataset(labels)
+    print(f"scoring {folder.name} against the labels of {key}")
+    report = score_set(folder, Labels(dataset), key, label_source(dataset), workers)
+    print(describe(report))
+    manifest = folder.parent.parent / "manifest.json"
+    if add_metrics(manifest, folder.name, key, report.summary(manifest.parent)):
+        print(f"metrics entry in {manifest}")
+
+
+def score_main(argv: list[str] | None = None) -> None:
+    """`score-predictions`: score prediction sets that are already made against a dataset version: metrics/<id>/<version>.parquet next to predictions/, one file per pair."""
+    parser = argparse.ArgumentParser(prog="score-predictions", description=score_main.__doc__)
+    parser.add_argument("folders", nargs="+", type=Path, help="prediction folders, each with channels.parquet and polygons.parquet (outputs/predictions/<id>)")
+    parser.add_argument("--labels", help="a version like v1, hub:<repo>@<revision>, or a folder (default: the newest v<N> tag of the dataset)")
+    parser.add_argument("--workers", type=int, default=8, help="processes scoring tiles")
+    args = parser.parse_args(argv)
+    for folder in args.folders:
+        print(folder)
+        _score(folder, args.labels, args.workers)
+
+
 def main(argv: list[str] | None = None) -> None:
     args = _parser().parse_args(argv)
     model = REGISTRY[args.model].from_args(args)
@@ -69,8 +94,12 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(1)
     if args.sample:
         print("a --sample run covers part of the dataset: no manifest entry written")
+        if not args.no_score:
+            _score(report.channels_file.parent, args.labels, args.workers)
         return
     key, entry = _dataset_entry(dataset, args.dataset)
     manifest = args.out / "manifest.json"
     add_prediction(manifest, dataset_key=key, dataset=entry, model_id=args.model_id or args.id, model=model, trained_on=args.trained_on or key, prediction_id=args.id, label=args.label or args.id)
     print(f"manifest entries in {manifest}")
+    if not args.no_score:
+        _score(report.channels_file.parent, args.labels, args.workers)
