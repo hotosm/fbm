@@ -147,6 +147,12 @@ of the measurements within one tile of it (weighed by IoU), and each building mo
 of it, as one piece, so buildings that cross a tile border are not torn apart and a part pushed over a border enters the
 next tile. A building whose shift is zero keeps its stored pieces exactly. `realign.csv` lists the shifts applied.
 
+Realign then moves single buildings further (`pipeline.label_shift`): a label that, where the tile shift put it, matches no
+predicted building with IoU 0.75, but one at IoU >= 0.8 after a whole-pixel translation of at least 1 m (within ±6 m), is
+moved onto it, unless another label already sits on that building or the label would reach a tile outside the dataset.
+`label_shift.csv` lists them. It needs the predictions, so it runs whenever `align_shift` does. On 2000 validation tiles
+of one project it moves 102 of 4660 labels, on 200 random tiles 16 of 2188.
+
 ## Viewer (`src/viewer`)
 
 A way to get a human's verdict on a change to the labels, e.g. from Claude after it changed a cleaning step. Give it the

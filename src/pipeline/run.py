@@ -18,6 +18,7 @@ that were kept, ready for `scripts/upload_hf.py`:
   manifest.json, README.md   the version, numbered one above the one that was read, and its dataset card
   tiles/<split>-<n>.parquet  the kept tiles with their final labels, one file per file of the version that was read
   realign.csv                the shift applied to each tile that has one, in metres (see `pipeline.realign`)
+  label_shift.csv            the buildings moved further than their tile, in metres (see `pipeline.label_shift`)
   stage/tiles/               the kept tiles as the steps left them, before the labels were moved; what a resumed run reuses
   results.csv                one row per tile that was run: project_id, tile_x, tile_y, dropped, dropped_by,
                              <step>_confidence..., <step>_info... (`<step>_info` is the step's `info` dict as JSON);
@@ -26,7 +27,8 @@ that were kept, ready for `scripts/upload_hf.py`:
 A tile is identified by its key (project_id, tile_x, tile_y): the tile name repeats across projects.
 
 The steps work on one tile at a time; once every tile is done, `pipeline.realign` moves the labels by the shifts the
-`align_shift` step measured, one shift per building, and writes the final tile files. Then the cell steps run on those.
+`align_shift` step measured, one shift per building, then single buildings further onto the model's buildings
+(`pipeline.label_shift`, listed in `label_shift.csv`), and writes the final tile files. Then the cell steps run on those.
 
 A run takes a while on the whole dataset, so it can be resumed: a file of the version that was read is finished when its
 `results/<file>.csv` exists, and a run started again with the same `--out` skips those. Delete `--out` to start over,
@@ -162,7 +164,9 @@ def run(
         print(f"[{number}/{len(todo)}] {name}: {kept}/{total} kept", flush=True)
     _write_results(out_dir)
     print("moving the labels by the measured shifts", flush=True)
-    print(realign(out_dir / "stage", out_dir, out_dir / "results.csv"), flush=True)
+    # with align_shift's predictions, realign also moves single labels further onto the model's buildings
+    predictions = next((s.predictions for s in steps if isinstance(s, AlignShift)), None)
+    print(realign(out_dir / "stage", out_dir, out_dir / "results.csv", predictions), flush=True)
     print(f"{run_cells(out_dir, cell_steps)} tiles dropped by the cell steps", flush=True)
     _write_results(out_dir)  # the cell steps mark the tiles they dropped in the results of their files
     manifest = finish_version(out_dir, ds, [_name(s) for s in [*steps, *cell_steps]])
