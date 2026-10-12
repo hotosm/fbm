@@ -44,9 +44,11 @@ from pipeline.layout import Dataset, build_table, to_pieces, write_part
 from pipeline.steps.align_shift import align_shift
 from pipeline.steps.dedup import dedup
 from pipeline.steps.image_quality import image_quality
+from pipeline.steps.nested import nested
 
 STEPS: list[Step] = [
     image_quality,
+    nested,  # before dedup: geometry only, and a removed sliver is no duplicate pair for dedup to run the model on
     dedup,  # before align_shift: it reads the maps that align_shift's prefetch made, which align_shift then takes
     align_shift,
 ]
