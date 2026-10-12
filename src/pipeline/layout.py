@@ -288,8 +288,11 @@ class Dataset:
     def keys(self) -> pa.Table:
         """project_id, tile_x, tile_y and split of every tile, in file order (which is key order)."""
         if self._keys is None:
-            cols = [*KEY, "split"]
-            self._keys = pa.concat_tables([pq.read_table(self.file(f["path"]), columns=cols) for f in self.files])
+            # the split is the file's, from the manifest: the files on the hub have no split column (the card maps files to splits)
+            tables = [pq.read_table(self.file(f["path"]), columns=list(KEY)) for f in self.files]
+            self._keys = pa.concat_tables(
+                [t.append_column("split", pa.array([f["split"]] * len(t), pa.string())) for t, f in zip(tables, self.files, strict=True)]
+            )
         return self._keys
 
     def split_rows(self, split: str) -> np.ndarray:
@@ -323,6 +326,7 @@ class Dataset:
         for row in rows:
             group, i = self._group(row)
             out = {name: values[i] for name, values in group.items()}
+            out.setdefault("split", self.files[int(np.searchsorted(self._starts, row, side="right")) - 1]["split"])
             out["image"] = out["image"]["bytes"]
             yield out
 
