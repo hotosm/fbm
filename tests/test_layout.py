@@ -1,4 +1,5 @@
 import io
+import json
 
 import numpy as np
 import pytest
@@ -17,6 +18,7 @@ from pipeline.layout import (
     from_pieces,
     project_entry,
     to_pieces,
+    write_part,
     write_version,
 )
 from pipeline.tile import lat, lon, tile_bounds, tile_id
@@ -72,20 +74,21 @@ def test_stored_pieces_survive_a_trip_through_the_steps_unchanged():
 
 
 def make_version(tmp_path, n=2500):
-    rows, projects = [], {}
+    by_split: dict[str, list] = {"train": [], "test": []}
+    projects = {}
     for i in range(n):
         project, x, y = 100 + i // 1500, X + i // 40, Y + i % 40
         p = projects.setdefault(project, project_entry(f"Project {project} ", "Tajikistan", "HOT", "https://tiles.example/{z}/{x}/{y}"))
         add_tile_to_project(p, x, y)
         b = square(x, y, (0.2, 0.6), (0.2, 0.6))
-        rows.append(
-            {"project_id": project, "tile_x": x, "tile_y": y, "split": "train" if i % 5 else "test", "image": jpeg(i % 7, 32),
-             "labels": to_pieces([b], x, y)}
+        by_split["train" if i % 5 else "test"].append(
+            {"project_id": project, "tile_x": x, "tile_y": y, "image": jpeg(i % 7, 32), "labels": to_pieces([b], x, y)}
         )
     rng = np.random.default_rng(0)
-    rng.shuffle(rows)  # the writer sorts
+    for rows in by_split.values():
+        rng.shuffle(rows)  # the writer sorts
     out = tmp_path / "v0"
-    write_version(build_table(rows), projects, out, version=0, label="v0", repo="x/y")
+    write_version({split: build_table(rows) for split, rows in by_split.items()}, projects, out, version=0, label="v0", repo="x/y")
     return out, projects
 
 
@@ -167,19 +170,48 @@ def test_a_run_writes_the_next_version_with_the_steps_labels_and_can_resume(tmp_
     assert again["dataset"]["tiles"] == len(new)
 
 
-def test_align_shift_does_not_run_the_model_for_a_tile_without_labels(monkeypatch):
+@pytest.fixture
+def predictions(tmp_path, monkeypatch):
+    """A prediction set with one building on tile (X, Y), and none on (X + 1, Y), read through the hub download."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from pipeline.predictions import PredictionSet
+    from predictions.format import polygon_table
+
+    predicted = square(X, Y, (0.4, 0.6), (0.4, 0.6)).geometry
+    keys = {"project_id": pa.array([1, 1], pa.int32()), "tile_id": pa.array([tile_id(X, Y), tile_id(X + 1, Y)]), "split": pa.array(["train", "train"])}
+    table = polygon_table(keys, np.array([[X, Y], [X + 1, Y]]), [[(1, shapely.to_wkb(predicted), 0.9, False)], []])
+    path = tmp_path / "polygons.parquet"
+    pq.write_table(table, path)
+    monkeypatch.setattr("pipeline.predictions.hf_hub_download", lambda *a, **k: str(path))
+    return PredictionSet("test")
+
+
+def test_a_prediction_set_gives_the_buildings_of_a_tile_by_its_key(predictions):
     from pipeline.base import TileMeta
-    from pipeline.steps import align_shift as step
 
-    def no_model():
-        raise AssertionError("the model must not run")
+    mask = predictions.mask(TileMeta(1, X, Y, 256, 256))
+    assert mask.shape == (256, 256) and mask[128, 128] and mask.mean() == pytest.approx(0.04, abs=0.005)
+    assert not predictions.mask(TileMeta(1, X + 1, Y, 256, 256)).any()  # covered, with no building
+    assert (1, X + 2, Y) not in predictions
+    with pytest.raises(KeyError, match="no tile"):
+        predictions.mask(TileMeta(1, X + 2, Y, 256, 256))
 
-    monkeypatch.setattr(step, "_session", no_model)
-    image = np.zeros((256, 256, 3), dtype=np.uint8)
-    step._prefetch([image], [[]], [TileMeta(1, X, Y, 256, 256)])
-    assert step._maps == {}
-    result = step.align_shift(image, [], TileMeta(1, X, Y, 256, 256))
-    assert result.buildings == [] and result.confidence == 1.0 and result.info == dict.fromkeys(step.INFO_KEYS)
+
+def test_align_shift_measures_the_shift_against_the_predictions(predictions):
+    from pipeline.base import TileMeta
+    from pipeline.steps.align_shift import INFO_KEYS, AlignShift
+
+    step, image, meta = AlignShift(predictions), np.zeros((256, 256, 3), dtype=np.uint8), TileMeta(1, X, Y, 256, 256)
+    label = square(X, Y, (0.4, 0.6), (0.4, 0.6))
+    result = step(image, [label], meta)
+    assert result.info["east_m"] == 0.0 and result.info["north_m"] == 0.0 and result.confidence > 0.9  # already lined up
+    west, _, east, _ = tile_bounds(X, Y)
+    east_of_it = Building(7, shapely.affinity.translate(label.geometry, 0.01 * (east - west)))
+    moved = step(image, [east_of_it], meta)
+    assert moved.info["east_m"] < 0 and moved.info["iou_after"] > moved.info["iou_before"]  # the labels are east of the building: move them west
+    assert step(image, [], meta).info == dict.fromkeys(INFO_KEYS)  # no labels: nothing to measure, and the set is not even read
 
 
 def test_the_shift_surface_equals_trying_every_shift():
@@ -197,3 +229,67 @@ def test_the_shift_surface_equals_trying_every_shift():
                 if (win | pm).sum():
                     expected[a, b] = (win & pm).sum() / (win | pm).sum()
         np.testing.assert_allclose(_iou_surface(om, pm, k), expected, rtol=0, atol=1e-12, equal_nan=True)
+
+
+def _building_across(x: int, y: int) -> Building:
+    """A building over the east border of tile (x, y): 0.3 of a tile on the east side of it, 0.3 on the west side of the next."""
+    west, south, east, north = tile_bounds(x, y)
+    w, h = east - west, north - south
+    return Building(9, box(east - 0.3 * w, north - 0.6 * h, east + 0.3 * w, north - 0.4 * h))
+
+
+def test_weighted_median_and_smoothing():
+    from pipeline.realign import smooth, weighted_median
+
+    assert weighted_median([3.0, 1.0, 2.0], [1, 1, 1]) == 2.0
+    assert weighted_median([0.0, 5.0], [1, 3]) == 5.0
+    measured = {(1, 10, 10): ((2.0, -1.0), 0.8), (1, 11, 10): ((2.0, -1.0), 0.8), (1, 12, 12): ((9.0, 9.0), 0.1)}
+    out = smooth(measured, {(1, 10, 10), (1, 11, 11), (1, 20, 20), (1, 12, 12)})
+    assert out[(1, 10, 10)] == (2.0, -1.0) and out[(1, 11, 11)] == (2.0, -1.0)  # a tile without a measurement borrows
+    assert (1, 20, 20) not in out  # nothing near it
+    assert (1, 12, 12) not in out  # a lone poor match is not believed
+
+
+@pytest.mark.parametrize("east_m", [12.0, 40.0])
+def test_a_building_across_a_border_moves_as_one_even_into_the_next_tile(tmp_path, east_m):
+    import csv
+
+    import pyarrow.parquet as pq
+
+    from pipeline.realign import _degrees, realign
+
+    building = _building_across(X, Y)
+    rows = [
+        {"project_id": 1, "tile_x": x, "tile_y": Y, "image": jpeg(x, 32), "labels": to_pieces([building], x, Y)}
+        for x in (X, X + 1, X + 2)
+    ]  # the third tile has no part of the building
+    stage = tmp_path / "stage"
+    write_part(build_table(rows), stage / "tiles" / "train-00000.parquet")
+    # only the first tile measured a shift; the second borrows it from its neighbour, and the third is too far to see either
+    with (tmp_path / "results.csv").open("w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["project_id", "tile_x", "tile_y", "dropped", "dropped_by", "align_shift_confidence", "align_shift_info"])
+        w.writerow([1, X, Y, False, "", 0.9, json.dumps({"iou_before": 0.3, "iou_after": 0.9, "east_m": east_m, "north_m": 0.0})])
+    stats = realign(stage, tmp_path / "out", tmp_path / "results.csv")
+    assert stats["buildings_moved"] == 1 and stats["across_tiles"] == 1
+    got = {r["tile_x"]: r["labels"] for r in pq.read_table(tmp_path / "out" / "tiles" / "train-00000.parquet").to_pylist()}
+    dx, dy = _degrees((east_m, 0.0), X, Y)
+    expected = shapely.affinity.translate(building.geometry, dx, dy)
+    whole = shapely.union_all([shapely.from_wkb(p["geometry"]) for x in got for p in got[x]])
+    assert whole.symmetric_difference(expected).area < 1e-12 * expected.area  # moved as one, nothing lost or torn
+    assert got[X + 2] == []  # it did not reach the third tile
+    for x in (X, X + 1):  # each piece is cut to its tile
+        for p in got[x]:
+            assert shapely.from_wkb(p["geometry"]).within(box(*tile_bounds(x, Y)).buffer(1e-9))
+    if east_m == 40.0:
+        assert got[X] == [] and len(got[X + 1]) == 1  # all of it moved into the next tile
+
+
+def test_a_run_without_measured_shifts_leaves_the_labels_alone(tmp_path):
+    from pipeline.realign import realign
+
+    rows = [{"project_id": 1, "tile_x": X, "tile_y": Y, "image": jpeg(1, 32), "labels": to_pieces([_building_across(X, Y)], X, Y)}]
+    write_part(build_table(rows), tmp_path / "stage" / "tiles" / "train-00000.parquet")
+    stats = realign(tmp_path / "stage", tmp_path / "out", tmp_path / "missing.csv")
+    assert stats["buildings_moved"] == 0 and stats["files_rewritten"] == 0
+    assert (tmp_path / "out" / "tiles" / "train-00000.parquet").read_bytes() == (tmp_path / "stage" / "tiles" / "train-00000.parquet").read_bytes()

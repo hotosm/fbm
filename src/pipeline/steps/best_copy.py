@@ -6,18 +6,21 @@ any empty tile). Ties go to the copy with more labels, then the lower project_id
 """
 
 from inference.filter import tile_iou
-from inference.model import predict_image_maps
-from inference.postprocess import building_mask
 from pipeline.base import CellResult
 from pipeline.dataset import label_mask
 from pipeline.layout import Tile
-from pipeline.steps.align_shift import _session
+from pipeline.predictions import PredictionSet
 
 
-def model_iou(tile: Tile) -> float:
-    return tile_iou(building_mask(*predict_image_maps(_session(), tile.image)), label_mask(tile.buildings, tile.meta))
+class BestCopy:
+    """Cell step: keeps the copy that agrees best with the buildings of `predictions` (see the module docstring)."""
 
+    def __init__(self, predictions: PredictionSet):
+        self.predictions = predictions
 
-def best_copy(tiles: list[Tile]) -> CellResult:
-    info = {t.meta.key: {"iou": model_iou(t), "labels": len(t.buildings)} for t in tiles}
-    return CellResult(keep=[max(info, key=lambda k: (info[k]["iou"], info[k]["labels"], -k[0]))], info=info)
+    def model_iou(self, tile: Tile) -> float:
+        return tile_iou(self.predictions.mask(tile.meta), label_mask(tile.buildings, tile.meta))
+
+    def __call__(self, tiles: list[Tile]) -> CellResult:
+        info = {t.meta.key: {"iou": self.model_iou(t), "labels": len(t.buildings)} for t in tiles}
+        return CellResult(keep=[max(info, key=lambda k: (info[k]["iou"], info[k]["labels"], -k[0]))], info=info)

@@ -1,14 +1,15 @@
 """The dataset layout: a `manifest.json` and tile files, one set per split, sorted by tile key.
 
     manifest.json                  dataset version, projects, and the tile files with their split, row count and key range
-    tiles/<split>-XXXXX.parquet    one row per tile: project_id, tile_x, tile_y, split, image, labels
+    tiles/<split>-XXXXX.parquet    one row per tile: project_id, tile_x, tile_y, image, labels
 
 A tile is identified by its key (project_id, tile_x, tile_y): the z19 tile name repeats across projects, so the project
 is part of it. A project is one manifest entry plus a `project_id` on its tiles; its name, country and imagery URL are
 not repeated on every row. `labels` lists the buildings on the tile, each cut to the tile exactly (a building that spans
 several tiles is one piece per tile, all with the same `osm_id`); `is_clipped` marks the pieces the tile border cut.
 
-The files of a split (`train`, `validation`, `test`) are what the Hugging Face dataset card maps to that split. Within a
+The split of a tile is the one its file is named for and the manifest lists (`train`, `validation`, `test`); the Hugging
+Face dataset card maps the files to splits the same way, so rows carry no split of their own. Within a
 split the files are sorted by key, with `ROW_GROUP` rows per row group and a page index, so a viewer can read one tile from a
 remote file with a couple of range requests (see `check_version`).
 """
@@ -46,7 +47,6 @@ _HF_FEATURES = {
     "project_id": {"dtype": "int32", "_type": "Value"},
     "tile_x": {"dtype": "int32", "_type": "Value"},
     "tile_y": {"dtype": "int32", "_type": "Value"},
-    "split": {"dtype": "string", "_type": "Value"},
     "image": {"_type": "Image"},
     "labels": [
         {
@@ -61,7 +61,6 @@ SCHEMA = pa.schema(
         ("project_id", pa.int32()),
         ("tile_x", pa.int32()),
         ("tile_y", pa.int32()),
-        ("split", pa.string()),
         ("image", IMAGE),
         ("labels", pa.list_(BUILDING)),
     ],
@@ -149,7 +148,6 @@ def write_part(table: pa.Table, path: Path) -> None:
         path,
         row_group_size=ROW_GROUP,
         compression="none",
-        use_dictionary=["split"],  # pyright: ignore[reportArgumentType] (the stubs only allow a bool)
         write_page_index=True,
         data_page_size=PAGE_BYTES,
         write_batch_size=16,
@@ -191,25 +189,23 @@ def write_manifest(
     return manifest
 
 
-def write_version(table: pa.Table, projects: dict[int, dict[str, Any]], out: Path, **manifest_args: Any) -> dict[str, Any]:
-    """Write `table` (sorted by tile key) as tile files of at most PART_ROWS rows per split, plus a manifest, in `out`."""
+def write_version(tables: dict[str, pa.Table], projects: dict[int, dict[str, Any]], out: Path, **manifest_args: Any) -> dict[str, Any]:
+    """Write the tables of each split (sorted by tile key) as tile files of at most PART_ROWS rows, plus a manifest, in `out`."""
     out = Path(out)
     (out / "tiles").mkdir(parents=True, exist_ok=True)
     for old in (out / "tiles").glob("*.parquet"):
         old.unlink()
-    splits = table.column("split").to_pylist()
-    for split in SPLITS:
-        rows = table.filter(pa.array([x == split for x in splits]))  # keeps the key order
-        for i, start in enumerate(range(0, len(rows), PART_ROWS)):
-            write_part(rows.slice(start, PART_ROWS), out / "tiles" / f"{split}-{i:05d}.parquet")
+    for split, table in tables.items():
+        if split not in SPLITS:
+            raise ValueError(f"unknown split {split!r}")
+        for i, start in enumerate(range(0, len(table), PART_ROWS)):
+            write_part(table.slice(start, PART_ROWS), out / "tiles" / f"{split}-{i:05d}.parquet")
     manifest = write_manifest(out, projects, **manifest_args)
-    if manifest["dataset"]["tiles"] != len(table):
-        raise ValueError(f"tiles with a split other than {SPLITS}")
     return manifest
 
 
 def check_version(out: Path) -> list[str]:
-    """What a viewer relies on: keys sorted within a split and unique in the version, every file holding only its split,
+    """What a viewer relies on: keys sorted within a split and unique in the version,
     row groups of the planned size, a page index on the image column, and a manifest that agrees with the files.
     Returns the problems found."""
     out = Path(out)
@@ -235,8 +231,6 @@ def check_version(out: Path) -> list[str]:
         if seen.intersection(keys) or len(set(keys)) != len(keys):
             problems.append(f"{f['path']}: tile keys are not unique")
         seen.update(keys)
-        if set(pf.read(columns=["split"]).column(0).to_pylist()) != {f["split"]}:
-            problems.append(f"{f['path']}: holds tiles that are not in the {f['split']} split")
         if f["split"] in previous and keys[0] <= previous[f["split"]]:
             problems.append(f"{f['path']}: overlaps the previous {f['split']} file")
         previous[f["split"]] = keys[-1]
@@ -286,21 +280,17 @@ class Dataset:
 
     @property
     def keys(self) -> pa.Table:
-        """project_id, tile_x, tile_y and split of every tile, in file order (which is key order)."""
+        """project_id, tile_x, tile_y of every tile, in file order (key order within each split)."""
         if self._keys is None:
-            # the split is the file's, from the manifest: the files on the hub have no split column (the card maps files to splits)
-            tables = [pq.read_table(self.file(f["path"]), columns=list(KEY)) for f in self.files]
-            self._keys = pa.concat_tables(
-                [t.append_column("split", pa.array([f["split"]] * len(t), pa.string())) for t, f in zip(tables, self.files, strict=True)]
-            )
+            self._keys = pa.concat_tables([pq.read_table(self.file(f["path"]), columns=list(KEY)) for f in self.files])
         return self._keys
 
     def split_rows(self, split: str) -> np.ndarray:
         """Global row numbers of the tiles in `split`."""
-        return np.flatnonzero(np.asarray(self.keys.column("split").to_pylist()) == split)
+        return np.concatenate([np.arange(self._starts[i], self._starts[i + 1]) for i, f in enumerate(self.files) if f["split"] == split] or [np.empty(0, dtype=int)])
 
-    def _group(self, row: int) -> tuple[dict[str, list], int]:
-        """The row group holding global row `row` (all columns, as Python lists) and the row's offset within it."""
+    def _group(self, row: int) -> tuple[dict[str, list], int, int]:
+        """The row group holding global row `row` (all columns, as Python lists), the row's offset within it, and the file."""
         file = int(np.searchsorted(self._starts, row, side="right")) - 1
         local = row - int(self._starts[file])
         pf = pq.ParquetFile(self.file(self.files[file]["path"]))
@@ -312,7 +302,7 @@ class Dataset:
             local, group = local - n, group + 1
         if self._open is None or self._open[:2] != (file, group):
             self._open = (file, group, pf.read_row_group(group).to_pydict())
-        return self._open[2], local
+        return self._open[2], local, file
 
     def rows_by_file(self, rows: Iterable[int]) -> list[tuple[int, list[int]]]:
         """`rows` (global row numbers, ascending) grouped by the tile file that holds them: (file index, its rows)."""
@@ -324,10 +314,10 @@ class Dataset:
     def rows(self, rows: Iterable[int]) -> Iterator[dict[str, Any]]:
         """The stored rows at global row numbers `rows`, in that order, with the image as its encoded bytes."""
         for row in rows:
-            group, i = self._group(row)
+            group, i, file = self._group(row)
             out = {name: values[i] for name, values in group.items()}
-            out.setdefault("split", self.files[int(np.searchsorted(self._starts, row, side="right")) - 1]["split"])
             out["image"] = out["image"]["bytes"]
+            out["split"] = self.files[file]["split"]  # from the manifest: rows carry no split
             yield out
 
     def tiles(self, rows: Iterable[int]) -> Iterator[Tile]:

@@ -82,7 +82,7 @@ def my_step(image: np.ndarray, buildings: list[Building], meta: TileMeta) -> Ste
 
 `image` is HWC uint8 RGB, `buildings` are the tile's labels as returned by the previous step (a `Building` is an
 `osm_id` and a shapely outline in lon/lat), and `meta` has the tile key (`meta.key`), its bounds and
-`meta.transform`, which maps pixels to lon/lat. Steps run in the order of `STEPS` in `src/pipeline/run.py`; a tile is
+`meta.transform`, which maps pixels to lon/lat. Steps run in the order of `default_steps` in `src/pipeline/run.py`; a tile is
 dropped at the first step that returns `drop=True`.
 
 ## Dataset layout (`src/pipeline/layout.py`)
@@ -122,17 +122,30 @@ This replaces the files of `main` of `LundAISociety/hot-building-segmentation` (
 commit `v<version>`; earlier commits stay in the repo's history, and an existing tag is only moved with `--replace-tag`.
 Set `DATASET_REVISION` in `src/inference/model.py` to the tag, or to the commit it printed, to make the pipeline read it.
 
-Tiles are processed in chunks of `--batch` (default 64). A step can set a `prefetch(images, buildings, metas)` attribute,
-which is called once per chunk before the step runs on its tiles, to batch expensive work like model inference.
+Tiles are processed in chunks of `--batch` (default 64), the next chunk being read while the steps run on the current one.
+
+No model runs in the pipeline. Steps that need to know what a model sees read it from a prediction set of
+[LundAISociety/hot-building-predictions](https://huggingface.co/datasets/LundAISociety/hot-building-predictions) through
+`pipeline.predictions.PredictionSet`: only the set's `polygons.parquet` is downloaded (62 MB for the default), the buildings of a tile
+are looked up by its key and rasterised on the tile's grid. `--predictions <id>` picks the set (default `asymmetric-loss`, the output
+of the model pinned in `inference.model`; `REVISION` in `pipeline/predictions.py` pins the repo). A tile that the set does not cover is an
+error: make predictions for the dataset version first (`make-predictions`). A step that needs predictions is a class that takes the
+`PredictionSet` (see `AlignShift`) and is added in `default_steps` in `src/pipeline/run.py`.
 
 ### Steps
 
 - `image_quality`: drops tiles that are mostly no-data padding (pure black/white, > 10%) or covered by bright,
   colourless haze/cloud (> 25%). Also records sharpness and contrast, which don't drop anything: their lowest
   values are mostly empty fields, not bad imagery. On 1000 train tiles it drops 6 (4 no-data, 2 haze).
-- `align_shift`: shifts all label polygons of a tile by the whole-pixel translation (within ±6 m) that maximises
-  tile IoU against the model's predicted buildings, if it gains at least 0.02 IoU. Confidence is the IoU after
-  the shift. Ported from `best_shift` in dinov3-hot `notebooks/Categories.ipynb`. About 0.04 s/tile on an Apple GPU (CoreML) and 0.19 s on the CPU; `HOT_ONNX_DEVICE=cpu` forces the CPU (CUDA is used if onnxruntime has it).
+- `align_shift`: measures the whole-pixel translation (within ±6 m) of a tile's labels that maximises tile IoU against
+  the model's predicted buildings (from the prediction set), if it gains at least 0.02 IoU. Confidence is the IoU after that shift.
+  Ported from `best_shift` in dinov3-hot `notebooks/Categories.ipynb`. About 5 ms/tile (1000 tiles of build/v0 in 5 s with the
+  polygons cached; the first run also downloads them).
+
+The step only measures. When every tile is done, `pipeline.realign` moves the labels: a tile's shift is the weighted median
+of the measurements within one tile of it (weighed by IoU), and each building moves by the shift of the tile holding most
+of it, as one piece, so buildings that cross a tile border are not torn apart and a part pushed over a border enters the
+next tile. A building whose shift is zero keeps its stored pieces exactly. `realign.csv` lists the shifts applied.
 
 ## Viewer (`src/viewer`)
 

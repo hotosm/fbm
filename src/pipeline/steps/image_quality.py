@@ -32,20 +32,22 @@ NODATA_LOW, NODATA_HIGH = 2, 253
 
 def measure(image: np.ndarray) -> dict[str, float]:
     """Return `nodata`, `haze`, `sharpness` and `contrast` for an HxWx(3|4) uint8 tile (see module docstring)."""
-    rgb = image[..., :3].astype(np.int16)  # int16 so channel differences and the Laplacian can't overflow
+    r, g, b = (image[..., c].astype(np.int16) for c in range(3))  # int16 so channel differences and the Laplacian can't overflow
+    # elementwise over the channel planes: a reduction over the last axis of 3 is several times slower
+    hi, lo = np.maximum(np.maximum(r, g), b), np.minimum(np.minimum(r, g), b)
     # No-data padding: every channel <= 2 (black) or every channel >= 253 (white)
-    nodata = (rgb.max(-1) <= NODATA_LOW) | (rgb.min(-1) >= NODATA_HIGH)
+    nodata = (hi <= NODATA_LOW) | (lo >= NODATA_HIGH)
     valid = ~nodata
     out = {"nodata": float(nodata.mean())}  # fraction of the whole tile
     if valid.sum() < 64:  # (almost) all padding: nothing left to measure, and nodata alone will drop it
         return out | {"haze": 0.0, "sharpness": 0.0, "contrast": 0.0}
-    grey = rgb.mean(-1)
+    grey = (r + g + b) / 3
     # 4-neighbour Laplacian (left + right + up + down - 4*centre); `inner` keeps pixels whose whole stencil is valid,
     # so the edge of the padding doesn't register as a sharp edge
     lap = grey[1:-1, :-2] + grey[1:-1, 2:] + grey[:-2, 1:-1] + grey[2:, 1:-1] - 4 * grey[1:-1, 1:-1]
     inner = valid[1:-1, 1:-1] & valid[1:-1, :-2] & valid[1:-1, 2:] & valid[:-2, 1:-1] & valid[2:, 1:-1]
     # Haze/cloud: bright (grey > 200) and colourless (channel spread < 20); measured as a fraction of valid pixels
-    hazy = (grey > HAZE_GREY) & (rgb.max(-1) - rgb.min(-1) < HAZE_SPREAD) & valid
+    hazy = (grey > HAZE_GREY) & (hi - lo < HAZE_SPREAD) & valid
     return out | {
         "haze": float(hazy.sum() / valid.sum()),
         "sharpness": float(lap[inner].var()) if inner.any() else 0.0,  # recorded only, never drops

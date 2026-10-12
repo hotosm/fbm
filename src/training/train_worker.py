@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12,<3.13"
-# dependencies = ["torch", "torchvision", "transformers>=4.56", "kornia", "datasets", "huggingface_hub", "numpy", "opencv-python-headless", "shapely", "pillow", "rasterio"]
+# dependencies = ["torch", "torchvision", "transformers>=4.56", "datasets", "huggingface_hub", "numpy", "opencv-python-headless", "shapely", "pillow", "rasterio"]
 #
 # [[tool.uv.index]]
 # name = "pytorch-cu128"
@@ -15,7 +15,7 @@
 # model + loss are LundAISociety's (branch lundai/feat/asymmetric-loss, run.py): frozen DINOv3-ViT-S taps blocks 2/5/8/11 -> trainable decoder -> 3 logits
 # (interior seeds, building perimeter, contact dams) trained with the asymmetric 3-channel BCE+Dice loss on soft border/contact targets, constant-lr AdamW, defaults of train_asymmetric_contact.sh
 # speed: every CPU job happens once, up front. images and the 3 target channels are computed from the `labels` geometry into uint8 memmaps on local disk (JPEGs are decoded
-# on the GPU with nvJPEG), then training is GPU only: augmentation on the GPU (kornia + D4), bf16, torch.compile, SDPA (flash) attention
+# on the GPU with nvJPEG), then training is GPU only: augmentation on the GPU, bf16, torch.compile, SDPA (flash) attention
 # the encoder is frozen but sees different pixels every step (augmentation), so it runs in the loop
 # deviation from run.py, on purpose: it builds targets AFTER augmenting (per-instance erosion on the augmented mask, on the CPU). here they are built once, then crop/flip
 # is applied to the 3 target channels, so a crop with scale s makes the perimeter 1/sqrt(s) (<=1.2x) px wide instead of 1 px. also: no gold-benchmark eval (needs polymetrics + the
@@ -30,6 +30,7 @@ import subprocess
 import sys
 import time
 import traceback
+import multiprocessing
 from multiprocessing import Pool
 from pathlib import Path
 
@@ -60,12 +61,19 @@ p.add_argument("--lambda-interior", type=float, default=1.0); p.add_argument("--
 p.add_argument("--max-minutes", type=float, default=0, help="stop (and still save/push) after the epoch that would cross this; 0 = no limit")
 p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
 p.add_argument("--procs", type=int, default=os.cpu_count())
+p.add_argument("--no-image-skips", action="store_true", help="ablation: no raw-image branches in the decoder (the stems and the two merge blocks), so it sees the image only through the ViT; the checkpoint does not fit the inference model")
+p.add_argument("--resume", action="store_true", help="continue from out/resume.pt (weights, optimizer and history after the last finished epoch; train.py puts it there on a replacement machine)")
+p.add_argument("--min-sps", type=float, default=0, help="exit with code 3 if the training runs slower than this many samples/s after the warm-up: a slow machine that train.py should replace; 0 = no check")
+p.add_argument("--profile", action="store_true", help="instead of training: time the training step on this machine (one reused batch vs the real loader, per section, torch.profiler) into out/profile.json, then exit; use with --limit 6000")
 A = p.parse_args()
 S, G, dev = A.img_size, A.img_size // 16, torch.device(A.device)
 assert S % 16 == 0, "img-size must be divisible by the patch size 16"
 WORK, OUT = Path(A.work), Path(A.out); WORK.mkdir(parents=True, exist_ok=True); OUT.mkdir(parents=True, exist_ok=True)
 t_start = time.time()
 def log(*a): print(f"[{time.time() - t_start:7.0f}s]", *a, flush=True)
+
+EXIT_SLOW_HOST = 3  # also in train.py
+class SlowHost(Exception): pass
 
 # ---- performance records for later analysis: out/perf.jsonl (one json per line: a window of training steps, an epoch, the sweep) and out/system.json ----
 def perf(**kw):
@@ -103,24 +111,25 @@ class Up(nn.Module):  # bilinear to an explicit size, then ConvBlock
     def forward(s, x, size): return s.conv(F.interpolate(x, size=size, mode="bilinear", align_corners=False))
 
 class Decoder(nn.Module):
-    def __init__(s, dim=DIM, h=128, n=4, out=3):
-        super().__init__()
+    def __init__(s, dim=DIM, h=128, n=4, out=3, image_skips=True):
+        super().__init__(); s.image_skips = image_skips
         s.projections = nn.ModuleList(nn.Conv2d(dim, h, 1, bias=False) for _ in range(n))
         s.fusion_blocks = nn.ModuleList(ConvBlock(h, h) for _ in range(n))
         s.trunk = nn.Sequential(ConvBlock(h, h), ConvBlock(h, h))
         s.up1, s.up2, s.final_up, s.head = Up(h, 64), Up(64, 32), Up(32, 16), nn.Conv2d(16, out, 1)
         # the ViT only sees 16 px patches; the raw image joins at 1/4 and 1/2 of the output size (1/2 is the native tile resolution, so a skip at full size would add nothing)
-        s.stem1 = nn.Sequential(nn.Conv2d(3, 16, 3, 2, 1, bias=False), nn.GroupNorm(8, 16), nn.GELU())
-        s.stem2 = nn.Sequential(nn.Conv2d(16, 32, 3, 2, 1, bias=False), nn.GroupNorm(8, 32), nn.GELU())
-        s.merge1, s.merge2 = ConvBlock(64 + 32, 64), ConvBlock(32 + 16, 32)
+        if image_skips:  # --no-image-skips leaves these out: the decoder then sees the image only through the ViT
+            s.stem1 = nn.Sequential(nn.Conv2d(3, 16, 3, 2, 1, bias=False), nn.GroupNorm(8, 16), nn.GELU())
+            s.stem2 = nn.Sequential(nn.Conv2d(16, 32, 3, 2, 1, bias=False), nn.GroupNorm(8, 32), nn.GELU())
+            s.merge1, s.merge2 = ConvBlock(64 + 32, 64), ConvBlock(32 + 16, 32)
     def forward(s, feats, hw, img):  # feats: (B, 4, 384, g, g); img: (B, 3, H, W) normalised
         f = feats.unbind(1); y = s.fusion_blocks[0](s.projections[0](f[0]))
         for pr, bl, x in zip(s.projections[1:], s.fusion_blocks[1:], f[1:]): y = bl(y + pr(x))
         y = s.trunk(y); H, W = hw
         y = s.up1(y, (H // 4, W // 4))
-        e1 = s.stem1(img); y = s.merge1(torch.cat([y, s.stem2(e1)], 1))
+        if s.image_skips: e1 = s.stem1(img); y = s.merge1(torch.cat([y, s.stem2(e1)], 1))
         y = s.up2(y, (H // 2, W // 2))
-        y = s.merge2(torch.cat([y, e1], 1))
+        if s.image_skips: y = s.merge2(torch.cat([y, e1], 1))
         return s.head(s.final_up(y, (H, W)))
 
 class Soft3ChLoss(nn.Module):
@@ -247,9 +256,9 @@ def load(split):
     if miss: sys.exit(f"columns {miss} not in dataset (it has {ds.column_names}): not the pipeline.layout format")
     return Tiles(ds.cast_column("image", Image(decode=False)), np.arange(min(len(ds), A.limit) if A.limit else len(ds)))
 
-def loader(c, bs, shuffle):  # the train loader drops the ragged tail so the compiled graph keeps one shape
+def loader(c, bs, shuffle, seed=None):  # the train loader drops the ragged tail so the compiled graph keeps one shape
     def init(_): import faulthandler; faulthandler.enable(); torch.set_num_threads(1); cv2.setNumThreads(1)  # faulthandler: a segfault in a worker leaves a stack in the log
-    g = torch.Generator().manual_seed(A.seed)  # the shuffling order (and the workers' base seeds) come from this
+    g = torch.Generator().manual_seed(A.seed if seed is None else seed)  # the shuffling order (and the workers' base seeds) come from this
     return torch.utils.data.DataLoader(c, batch_size=bs, shuffle=shuffle, generator=g, drop_last=shuffle, num_workers=A.procs, worker_init_fn=init, multiprocessing_context="fork",
                                        pin_memory=dev.type == "cuda", persistent_workers=shuffle, prefetch_factor=4)
 
@@ -260,40 +269,98 @@ def upsample(img):  # (B,STORE,STORE,3) uint8 on device -> (B,3,S,S) float in [0
 def normalise(x):  # [0,1] -> imagenet-normalised
     return (x - torch.tensor(MEAN, device=dev).view(1, 3, 1, 1)) / torch.tensor(STD, device=dev).view(1, 3, 1, 1)
 
-# ---- GPU augmentation: crop (kornia, image + targets together), D4, colour + noise (image only) ----
+# ---- GPU augmentation: crop + D4 (image and targets together), colour + noise (image only). kornia's distributions, in plain torch: one sampling grid for crop and symmetry (so no
+# host sync and no second pass), the four colour ops as separate compiled functions applied in a random order like kornia's ColorJitter ----
+D4 = [[[c * (-1 if f else 1), -sn], [sn * (-1 if f else 1), c]] for f in (0, 1) for c, sn in ((1, 0), (0, 1), (-1, 0), (0, -1))]  # rotation by k * 90 degrees after an optional flip of x
+
+def gray(x): return .299 * x[:, 0:1] + .587 * x[:, 1:2] + .114 * x[:, 2:3]
+def col_brightness(x, f): return (x * f.view(-1, 1, 1, 1)).clamp(0, 1)
+def col_contrast(x, f): f = f.view(-1, 1, 1, 1); return (x * f + gray(x).mean((1, 2, 3), True) * (1 - f)).clamp(0, 1)
+def col_saturation(x, f): f = f.view(-1, 1, 1, 1); return ((1 - f) * gray(x) + f * x).clamp(0, 1)
+def col_hue(x, h):  # a rotation of the hue by h turns, through HSV like kornia's adjust_hue
+    r, g, b = x[:, 0], x[:, 1], x[:, 2]; v = x.amax(1); c = v - x.amin(1); d = c.clamp(min=1e-8)
+    hh = torch.where(c == 0, torch.zeros_like(v), torch.where(v == r, ((g - b) / d) % 6, torch.where(v == g, (b - r) / d + 2, (r - g) / d + 4))) / 6
+    sat = c / (v + 1e-8); hh = (hh + h.view(-1, 1, 1)) % 1.
+    k = lambda n: (n + hh * 6) % 6
+    ch = lambda n: v - v * sat * torch.clamp(torch.minimum(torch.minimum(k(n), 4 - k(n)), torch.ones_like(hh)), min=0)
+    return torch.stack([ch(5), ch(3), ch(1)], 1)
+
 def make_aug():
-    import kornia.augmentation as K
-    geo = K.AugmentationSequential(K.RandomResizedCrop((S, S), scale=(.7, 1.), ratio=(1., 1.), p=1.), data_keys=["input", "mask"])
-    photo = K.AugmentationSequential(K.ColorJitter(.15, .15, 0., 0., p=.3), K.ColorJitter(.1, .1, .1, .03, p=.3), K.RandomGaussianNoise(std=.03, p=.2), data_keys=["input"])
-    def d4(x, y):  # one of the 8 symmetries per sample
-        k = torch.randint(0, 8, (len(x),), device=x.device); x, y = x.clone(), y.clone()
-        for v in range(8):
-            m = k == v
-            if not m.any(): continue
-            a, b = x[m], y[m]
-            if v & 4: a, b = a.flip(-1), b.flip(-1)
-            x[m], y[m] = torch.rot90(a, v & 3, (-2, -1)), torch.rot90(b, v & 3, (-2, -1))
-        return x, y
+    d4 = torch.tensor(D4, dtype=torch.float32, device=dev)
+    def crop_d4(x, y):  # RandomResizedCrop(scale .7-1, ratio 1) at a random position + one of the 8 symmetries; the image bilinear, the soft targets nearest (as kornia does for masks)
+        B = len(x); f = torch.empty(B, device=dev).uniform_(.7, 1.).sqrt(); c = (torch.rand(B, 2, device=dev) * 2 - 1) * (1 - f).unsqueeze(1)
+        m = d4[torch.randint(0, 8, (B,), device=dev)] * f.view(B, 1, 1)
+        grid = F.affine_grid(torch.cat([m, c.unsqueeze(2)], 2), (B, 1, S, S), align_corners=False)
+        return F.grid_sample(x, grid, mode="bilinear", padding_mode="border", align_corners=False), F.grid_sample(y, grid, mode="nearest", padding_mode="border", align_corners=False)
+    ops = {"b": (torch.compile(col_brightness), 1.), "c": (torch.compile(col_contrast), 1.), "s": (torch.compile(col_saturation), 1.), "h": (torch.compile(col_hue), 0.)}
+    crop_d4 = torch.compile(crop_d4)
+    def jitter(x, p, **rng):  # ColorJitter(brightness, contrast, saturation, hue), applied to a random p of the samples; a factor of 1 (hue 0) leaves a sample as it is
+        B = len(x); on = torch.rand(B, device=dev) < p; order = torch.randperm(4).tolist()
+        for i in order:
+            k = "bcsh"[i]
+            if not rng.get(k): continue
+            fn, ident = ops[k]; w = rng[k]
+            f = torch.empty(B, device=dev).uniform_(-w, w) + (ident if k != "h" else 0.); x = fn(x, torch.where(on, f, torch.full_like(f, ident)))
+        return x
+    def photo(x):
+        x = jitter(x, .3, b=.15, c=.15); x = jitter(x, .3, b=.1, c=.1, s=.1, h=.03)
+        return x + torch.randn_like(x) * .03 * (torch.rand(len(x), device=dev) < .2).float().view(-1, 1, 1, 1)
     def aug(x, y):  # x in [0,1]
-        x, y = geo(x, y); x, y = d4(x, y.float()); return photo(x), y
+        x, y = crop_d4(x, y); return photo(x), y
+    aug.geo, aug.photo = crop_d4, photo  # the parts, for profile()
     return aug
+
+SHARED = None  # the probabilities the panoptic-quality workers read, in memory shared with them (the pool is forked after it exists): no pickling of 3 MB per tile
+def shared_array(ctype, dtype, shape): return np.frombuffer(multiprocessing.RawArray(ctype, int(np.prod(shape))), dtype).reshape(shape)
+
+def pq_job_shared(a):  # (index into SHARED, labels, tile_xy, thresholds)
+    i, labels, tile_xy, th = a; prob = SHARED[i]
+    return pq_job((prob if prob.dtype == np.float32 else prob.astype(np.float32) / 255, labels, tile_xy, th))
+
+CACHE, CACHE_BYTES = {}, 0
+def batches(c):  # (img, tgt) batches of --batch-size in order. the validation split is the same every epoch, so the batches (decoded tiles + rasterised targets, ~1 MB each) are kept in RAM after the first pass
+    global CACHE_BYTES
+    if id(c) in CACHE: yield from CACHE[id(c)]; return
+    out, size = [], 0
+    for img, tgt in loader(c, A.batch_size, False):
+        out.append((img, tgt)); size += img.numel() + tgt.numel(); yield img, tgt
+    if CACHE_BYTES + size < mem_limit() * .25: CACHE[id(c)] = out; CACHE_BYTES += size  # only when it fits comfortably in the container
+
+def mem_limit():  # bytes the container may use: the cgroup limit, else the machine's RAM
+    for f in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            v = Path(f).read_text().strip()
+            if v.isdigit() and int(v) < 1 << 50: return int(v)
+        except OSError: pass
+    try: return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (ValueError, OSError, AttributeError): return 8 << 30
+
+CDEC = ENC = None  # the compiled decoder and encoder, set by main()
+def eval_forward(img):  # logits (float32) and the normalised input of a batch, through the compiled graphs: a short last batch is padded with copies of its first tile and cut again, so there is one shape and no recompiles
+    n = len(img)
+    if n < A.batch_size: img = torch.cat([img, img[:1].expand(A.batch_size - n, *img.shape[1:])])
+    xn = normalise(upsample(img.to(dev)))
+    with torch.autocast(dev.type, torch.bfloat16): lg = CDEC(encode(ENC, xn).to(torch.bfloat16), (S, S), xn)
+    return lg[:n].float(), xn[:n]
 
 @torch.no_grad()
 def validate(dec, vit, c):  # batches of --batch-size, not larger: a 64-tile eager batch at 512 px thrashed the memory of a Mac and gains nothing elsewhere
+    global SHARED
     dec.eval(); crit_sum, n, inter, union, sp, st = 0., 0, torch.zeros(3), torch.zeros(3), torch.zeros(3), torch.zeros(3)
     parts_sum = torch.zeros(3)
-    pq_n = min(len(c.idx), A.pq_tiles or len(c.idx)); pq_acc, pool, t_val, t_pq = np.zeros(4), Pool(A.procs), time.time(), 0.
-    for img, tgt in loader(c, A.batch_size, False):
-        t, xn = tgt.to(dev).float() / 255, normalise(upsample(img.to(dev)))
-        with torch.autocast(dev.type, torch.bfloat16): lg = dec(encode(vit, xn).to(torch.bfloat16), (S, S), xn)
-        lg = lg.float(); k = min(len(t), pq_n - n)
+    pq_n = min(len(c.idx), A.pq_tiles or len(c.idx)); t_val = time.time()
+    if getattr(validate, "probs", None) is None or len(validate.probs) != pq_n: validate.probs = shared_array("f", np.float32, (pq_n, 3, S, S))
+    SHARED = validate.probs; pool = Pool(A.procs); jobs = []  # the panoptic quality of a batch runs on the CPU workers while the GPU does the next one
+    for img, tgt in batches(c):
+        t = tgt.to(dev).float() / 255; lg, _ = eval_forward(img); k = min(len(t), pq_n - n)
         if k > 0:  # batches follow c.idx in order, so this batch is c.idx[n:n+len(t)]
-            rows = c.rows[[int(i) for i in c.idx[n:n + k]]]; probs = torch.sigmoid(lg[:k]).cpu().numpy()
-            t1 = time.time(); pq_acc += np.sum(pool.map(pq_job, [(*a, TH) for a in zip(probs, rows["labels"], zip(rows["tile_x"], rows["tile_y"]))], chunksize=4), 0); t_pq += time.time() - t1
+            rows = c.rows[[int(i) for i in c.idx[n:n + k]]]; SHARED[n:n + k] = torch.sigmoid(lg[:k]).cpu().numpy()
+            jobs.append(pool.map_async(pq_job_shared, [(n + j, lab, (tx, ty), TH) for j, (lab, tx, ty) in enumerate(zip(rows["labels"], rows["tile_x"], rows["tile_y"]))], chunksize=4))
         crit_sum += crit(lg, t).item() * len(t); parts_sum += crit.parts(lg, t).cpu() * len(t); n += len(t)
         pr, tb = (lg > 0).float(), (t > .5).float()  # sigmoid > .5; soft targets count where they are > .5
         inter += (pr * tb).sum((0, 2, 3)).cpu(); union += ((pr + tb) > 0).float().sum((0, 2, 3)).cpu(); sp += pr.sum((0, 2, 3)).cpu(); st += tb.sum((0, 2, 3)).cpu()
-    pool.close(); log(f"validation: {n} tiles in {time.time() - t_val:.0f}s, of which {t_pq:.0f}s the panoptic quality"); iou, f1 = inter / union.clamp(min=1), 2 * inter / (sp + st).clamp(min=1)
+    t1 = time.time(); pq_acc = np.sum([np.sum(j.get(), 0) for j in jobs], 0) if jobs else np.zeros(4); t_pq = time.time() - t1  # the wait for the workers after the last batch
+    pool.close(); log(f"validation: {n} tiles in {time.time() - t_val:.0f}s, of which {t_pq:.0f}s waiting for the panoptic quality"); iou, f1 = inter / union.clamp(min=1), 2 * inter / (sp + st).clamp(min=1)
     m = {c_: {"iou": iou[i].item(), "f1": f1[i].item()} for i, c_ in enumerate(("interior", "border", "contact"))}
     m["loss_parts"] = dict(zip(("interior", "border", "contact"), (parts_sum / n).tolist()))  # before the lambdas
     m["timing"] = {"val_s": round(time.time() - t_val, 1), "pq_s": round(t_pq, 1)}
@@ -304,16 +371,16 @@ def validate(dec, vit, c):  # batches of --batch-size, not larger: a 64-tile eag
 def sweep(dec, vit, c):
     """after training: coordinate descent over the postprocess thresholds on the validation tiles (the best checkpoint's probabilities, kept as uint8), to see how much of the PQ the
     thresholds, which were tuned for v1's maps, are costing. the winner is optimistic: it is picked on the same tiles it is scored on"""
-    dec.eval(); n = min(len(c.idx), A.pq_tiles or len(c.idx)); probs, got = np.zeros((n, 3, S, S), np.uint8), 0
-    for img, tgt in loader(c, A.batch_size, False):
+    global SHARED
+    dec.eval(); n = min(len(c.idx), A.pq_tiles or len(c.idx)); probs = SHARED = shared_array("B", np.uint8, (n, 3, S, S)); got = 0
+    for img, tgt in batches(c):
         k = min(len(tgt), n - got)
         if k <= 0: break
-        xn = normalise(upsample(img.to(dev)))
-        with torch.autocast(dev.type, torch.bfloat16): lg = dec(encode(vit, xn).to(torch.bfloat16), (S, S), xn)
-        probs[got:got + k] = np.rint(torch.sigmoid(lg[:k].float()).cpu().numpy() * 255); got += k
+        lg, _ = eval_forward(img)
+        probs[got:got + k] = np.rint(torch.sigmoid(lg[:k]).cpu().numpy() * 255); got += k
     rows = c.rows[[int(i) for i in c.idx[:n]]]; meta = list(zip(rows["labels"], zip(rows["tile_x"], rows["tile_y"])))
     with Pool(A.procs) as pool:
-        def score(th): return pq_summary(np.sum(pool.map(pq_job, [(p.astype(np.float32) / 255, *m, th) for p, m in zip(probs, meta)], chunksize=4), 0), n)
+        def score(th): return pq_summary(np.sum(pool.map(pq_job_shared, [(i, *m, th) for i, m in enumerate(meta)], chunksize=4), 0), n)
         cur = {**SWEEP, **TH}; best = score(cur); log(f"sweep: start PQ {best['pq']:.4f} at {cur}"); trail = [{"th": dict(cur), **best}]
         for rnd in range(2):
             moved = False
@@ -333,8 +400,69 @@ def push():
     api.upload_folder(repo_id=A.out_repo, folder_path=str(OUT), path_in_repo=f"runs/{A.run_id}", ignore_patterns=["*.log"], commit_message=f"run {A.run_id}")
     log(f"pushed to https://huggingface.co/{A.out_repo}/tree/main/runs/{A.run_id}")
 
+def profile(tr, vit, dec, cdec, enc, crit, opt, aug):
+    """what a training step costs on this machine and where: the exact step of main() on one reused batch (GPU + host launch, no loader) and on the real loader, each section timed
+    with a sync after it, torch.profiler for the GPU busy fraction and the top kernels, and the eager validation forward. out/profile.json + out/profile_table.txt"""
+    import collections
+    res = {"gpu": torch.cuda.get_device_name(0), "nproc": os.cpu_count(), "procs": A.procs, "torch": torch.__version__, **host_stats()}
+    try: res["cgroup_cpu_max"] = Path("/sys/fs/cgroup/cpu.max").read_text().strip()
+    except OSError: pass
+    a = torch.zeros(1024, device=dev); torch.cuda.synchronize(); t0 = time.time()
+    for _ in range(5000): a.add_(1)  # asynchronous launches of tiny kernels: what the host can issue per second
+    res["host_us_per_launch"] = round((time.time() - t0) / 5000 * 1e6, 2); torch.cuda.synchronize()
+    t0 = time.time(); n_raster = 60
+    for i in range(n_raster): tr[i]
+    res["tile_ms_one_core"] = round((time.time() - t0) / n_raster * 1e3, 1)  # read + jpeg decode + target rasterisation of one tile, in this process
+    sec = collections.defaultdict(float)
+    def step(img, tgt, timed=False):
+        T = time.time()
+        def lap(n):
+            nonlocal T
+            if timed: torch.cuda.synchronize(); sec[n] += time.time() - T; T = time.time()
+        t = tgt.to(dev, non_blocking=True).float() / 255; x = upsample(img.to(dev, non_blocking=True)); lap("h2d_upsample")
+        if timed: x, t = aug.geo(x, t); lap("aug_crop_d4"); x = aug.photo(x); lap("aug_photo")
+        else: x, t = aug(x, t)
+        xn = normalise(x)
+        with torch.autocast(dev.type, torch.bfloat16):
+            f = encode(enc, xn).to(torch.bfloat16); lap("encoder"); lg = cdec(f, (S, S), xn); lap("decoder_fwd")
+        loss = crit(lg.float(), t); lap("loss"); loss.backward(); lap("backward"); opt.step(); opt.zero_grad(set_to_none=True); lap("optimizer")
+    ld = loader(tr, A.batch_size, True); it = iter(ld); img, tgt = next(it); dec.train()
+    t0 = time.time()
+    for _ in range(25): step(img, tgt)
+    torch.cuda.synchronize(); res["warmup_25_steps_s"] = round(time.time() - t0, 1); log("profile: warm")
+    n = 60; t0 = time.time()
+    for _ in range(n): step(img, tgt)
+    torch.cuda.synchronize(); w = time.time() - t0; res["reused_batch"] = {"samples_per_s": round(n * len(img) / w, 1), "ms_per_step": round(w / n * 1e3, 1)}; log(f"profile: reused batch {res['reused_batch']}")
+    n = 30
+    for _ in range(n): step(img, tgt, True)
+    tot = sum(sec.values()); res["sections_ms_per_step"] = {k: round(v / n * 1e3, 1) for k, v in sec.items()}; res["sections_ms_per_step"]["sum_synced"] = round(tot / n * 1e3, 1); log(f"profile: sections {res['sections_ms_per_step']}")
+    import torch.profiler as tp
+    torch.cuda.synchronize(); n = 8; t0 = time.time()
+    with tp.profile(activities=[tp.ProfilerActivity.CPU, tp.ProfilerActivity.CUDA]) as prof:
+        for _ in range(n): step(img, tgt)
+        torch.cuda.synchronize()
+    wall = time.time() - t0; ka = prof.key_averages(); key = "self_device_time_total" if hasattr(ka[0], "self_device_time_total") else "self_cuda_time_total"
+    busy = sum(getattr(e, key) for e in ka) / 1e6
+    res["profiler"] = {"gpu_busy_s": round(busy, 3), "wall_s": round(wall, 3), "gpu_busy_frac": round(busy / wall, 3), "kernel_ms_per_step": round(busy / n * 1e3, 1)}
+    (OUT / "profile_table.txt").write_text(ka.table(sort_by=key, row_limit=30, max_name_column_width=70)); log(f"profile: profiler {res['profiler']}")
+    n = min(100, len(ld) - 30); t0, wait = None, 0.
+    for i in range(n + 25):
+        if i == 25: torch.cuda.synchronize(); t0, wait = time.time(), 0.
+        tw = time.time(); img, tgt = next(it); wait += time.time() - tw if i >= 25 else 0.
+        step(img, tgt)
+    torch.cuda.synchronize(); w = time.time() - t0
+    res["real_loader"] = {"samples_per_s": round(n * A.batch_size / w, 1), "ms_per_step": round(w / n * 1e3, 1), "data_wait_frac": round(wait / w, 3), "load1": round(os.getloadavg()[0], 1), **gpu_stats()}; log(f"profile: real loader {res['real_loader']}")
+    dec.eval(); nv = 12
+    with torch.no_grad():
+        xn = normalise(upsample(img.to(dev))); torch.cuda.synchronize(); t0 = time.time()
+        for _ in range(nv):
+            with torch.autocast(dev.type, torch.bfloat16): dec(encode(vit, xn).to(torch.bfloat16), (S, S), xn)
+        torch.cuda.synchronize()
+    res["eager_validation_tiles_per_s"] = round(nv * len(xn) / (time.time() - t0), 1)
+    (OUT / "profile.json").write_text(json.dumps(res, indent=1)); log("profile: done\n" + json.dumps(res, indent=1))
+
 def main():
-    global crit
+    global crit, CDEC, ENC
     if dev.type == "cuda": torch.zeros(1, device=dev)  # fail now if cuda does not work on this machine, instead of finding out from a CPU-speed epoch
     torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = True; torch.backends.cudnn.benchmark = True
     random.seed(A.seed); np.random.seed(A.seed); torch.manual_seed(A.seed); torch.cuda.manual_seed_all(A.seed)  # before the decoder is created: its initial weights, and the augmentation draws on the gpu
@@ -345,16 +473,21 @@ def main():
         log(f"no '{A.val_split}' split ({str(e)[:80]}); holding out {A.val_frac:.0%} of train")
         perm = np.random.RandomState(0).permutation(len(tr)); k = max(1, int(len(tr) * A.val_frac)); va, tr.idx = Tiles(tr.ds, np.sort(perm[:k])), perm[k:]
     vit = load_vit()
-    dec = Decoder().to(dev)
-    if dev.type == "cuda": dec = dec.to(memory_format=torch.channels_last)  # 2x slower on mps
+    dec = Decoder(image_skips=not A.no_image_skips).to(dev)  # NCHW: channels_last was 20% slower for this decoder (its 16-64 channel convs)
     crit = Soft3ChLoss(A.lambda_interior, A.lambda_border, A.lambda_contact).to(dev)
     opt = torch.optim.AdamW(dec.parameters(), lr=A.lr, weight_decay=1e-4, fused=dev.type == "cuda")
-    enc, cdec = torch.compile(vit), torch.compile(dec)  # eval uses the eager dec: ragged last batch, no recompiles
+    enc, cdec = torch.compile(vit), torch.compile(dec); ENC, CDEC = enc, cdec  # eval_forward uses them too, on padded batches
     aug = make_aug()
+    if A.profile: return profile(tr, vit, dec, cdec, enc, crit, opt, aug)
     log(f"training: {len(tr)} train / {len(va)} val, params {sum(p.numel() for p in dec.parameters()) / 1e6:.2f}M")
-    train_loader = loader(tr, A.batch_size, True)
-    hist, best, ep_times = {"train_loss": [], "val_loss": [], "val_pq": [], "samples_per_s": []}, float("inf"), []
-    for ep in range(A.epochs):
+    start, hist, best, ep_times = 0, {"train_loss": [], "val_loss": [], "val_pq": [], "samples_per_s": []}, float("inf"), []
+    if A.resume:
+        ck = torch.load(OUT / "resume.pt", map_location=dev); dec.load_state_dict(ck["dec"]); opt.load_state_dict(ck["opt"]); start = ck["epoch"]
+        hist = json.loads((OUT / "loss_history.json").read_text()); best = min(hist["val_loss"])
+        torch.manual_seed(A.seed + start); torch.cuda.manual_seed_all(A.seed + start)  # not the draws of an uninterrupted run, but fresh ones for the epochs still to run
+        log(f"resumed after epoch {start}")
+    seed = A.seed + start; train_loader = loader(tr, A.batch_size, True, seed)
+    for ep in range(start, A.epochs):
         dec.train(); opt.zero_grad(set_to_none=True); t0, tot, nb, seen = time.time(), 0., 0, 0
         ep_wait, win_t, win_wait = 0., time.time(), 0.
         try:
@@ -372,12 +505,13 @@ def main():
                 if nb % A.grad_accum == 0: opt.step(); opt.zero_grad(set_to_none=True)
                 if nb % 50 == 0:
                     lv, now = loss.item(), time.time(); w = now - win_t  # .item() waits for the GPU, so the window includes all of its work
-                    log(f"  ep{ep + 1} step {nb}  loss {lv:.4f}  {seen / (now - t0):.0f} samples/s")
-                    perf(kind="train", epoch=ep + 1, step=nb, loss=round(lv, 4), samples_per_s=round(50 * len(t) / w, 1), window_s=round(w, 2), data_wait_frac=round(win_wait / w, 3), **gpu_stats(), **host_stats())
+                    window_sps = 50 * len(t) / w; log(f"  ep{ep + 1} step {nb}  loss {lv:.4f}  {seen / (now - t0):.0f} samples/s")
+                    if ep == start and nb == 150 and window_sps < A.min_sps: raise SlowHost(f"only {window_sps:.0f} samples/s at step 150 (expected at least {A.min_sps:.0f}): this machine is too slow")
+                    perf(kind="train", epoch=ep + 1, step=nb, loss=round(lv, 4), samples_per_s=round(window_sps, 1), window_s=round(w, 2), data_wait_frac=round(win_wait / w, 3), **gpu_stats(), **host_stats())
                     win_t, win_wait = now, 0.
         except RuntimeError as e:  # a loader worker died (it happened once, in a segfault, at the end of an epoch on a rented machine): end this epoch early with fresh workers, don't lose the run
             if "DataLoader worker" not in str(e) or nb == 0: raise
-            log(f"loader worker crashed after {nb} steps ({str(e)[:120]}); ending epoch {ep + 1} early with new workers"); train_loader = loader(tr, A.batch_size, True); opt.zero_grad(set_to_none=True)
+            log(f"loader worker crashed after {nb} steps ({str(e)[:120]}); ending epoch {ep + 1} early with new workers"); train_loader = loader(tr, A.batch_size, True, seed); opt.zero_grad(set_to_none=True)
         if dev.type == "cuda": torch.cuda.synchronize()
         sps = seen / (time.time() - t0); train_s = time.time() - t0
         try: vl, m = validate(dec, vit, va)
@@ -394,6 +528,8 @@ def main():
             best = vl; torch.save(dec.state_dict(), OUT / "dinov3_decoder_best.pt")
             (OUT / "metrics.json").write_text(json.dumps({"epoch": ep + 1, "val_loss": vl, **m}, indent=1))
         (OUT / "loss_history.json").write_text(json.dumps(hist, indent=1))
+        torch.save({"dec": dec.state_dict(), "opt": opt.state_dict(), "epoch": ep + 1}, OUT / "resume.pt")  # the history is in loss_history.json
+        log(f"saved epoch {ep + 1}")  # train.py copies the results off the machine when it sees this
         if A.max_minutes and (time.time() - t_start) / 60 + max(ep_times) / 60 > A.max_minutes: log("time budget reached, stopping"); break
     try:
         ts = time.time(); dec.load_state_dict(torch.load(OUT / "dinov3_decoder_best.pt", map_location=dev)); th, r, trail = sweep(dec, vit, va); perf(kind="sweep", s=round(time.time() - ts, 1), evals=len(trail), pq=round(r["pq"], 4))
@@ -404,6 +540,7 @@ def main():
 
 if __name__ == "__main__":
     try: main()
+    except SlowHost as e: log(e); sys.exit(EXIT_SLOW_HOST)
     except BaseException:
         traceback.print_exc()
         try: push()  # keep whatever was trained before the failure

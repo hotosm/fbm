@@ -4,7 +4,9 @@ from collections.abc import Iterable, Iterator
 from functools import cache
 
 import numpy as np
+import rasterio
 from rasterio.features import rasterize
+from shapely.geometry.base import BaseGeometry
 
 from pipeline.base import Building, TileMeta
 from pipeline.layout import Dataset, Tile, open_dataset
@@ -29,9 +31,14 @@ def iter_tiles(split: str, limit: int | None = None, indices: list[int] | None =
     yield from ds.tiles([int(rows[i]) for i in indices])
 
 
+def rasterise(geoms: Iterable[BaseGeometry], shape: tuple[int, int], transform: "rasterio.Affine") -> np.ndarray:
+    """The geometries (in the CRS of `transform`) burnt into a grid of `shape`, True inside one."""
+    geoms = [g for g in geoms if g is not None and not g.is_empty]
+    if not geoms:
+        return np.zeros(shape, dtype=bool)
+    return np.asarray(rasterize(geoms, out_shape=shape, transform=transform), dtype=bool)
+
+
 def label_mask(buildings: Iterable[Building], meta: TileMeta) -> np.ndarray:
     """The buildings rasterised on the tile grid, True inside a building. The dataset stores no masks: this is the mask."""
-    geoms = [b.geometry for b in buildings]
-    if not geoms:
-        return np.zeros((meta.height, meta.width), dtype=bool)
-    return np.asarray(rasterize(geoms, out_shape=(meta.height, meta.width), transform=meta.transform), dtype=bool)
+    return rasterise((b.geometry for b in buildings), (meta.height, meta.width), meta.transform)

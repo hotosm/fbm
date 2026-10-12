@@ -1,5 +1,6 @@
 import csv
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -16,8 +17,11 @@ from pipeline.layout import (
     to_pieces,
     write_version,
 )
+from pipeline.predictions import PredictionSet
 from pipeline.run import run
 from pipeline.steps import best_copy as step
+
+best_copy = step.BestCopy(PredictionSet())
 
 X, Y = 361313, 199746
 
@@ -31,33 +35,29 @@ def tile(project: int, labels: int) -> Tile:
 def scores(monkeypatch):
     """The model's IoU per project, set by the test; the model itself is never run."""
     found: dict[int, float] = {}
-    monkeypatch.setattr(step, "model_iou", lambda t: found[t.meta.project_id])
+    monkeypatch.setattr(step.BestCopy, "model_iou", lambda self, t: found[t.meta.project_id])
     return found
 
 
 def test_the_copy_that_agrees_best_with_the_model_is_kept(scores):
     scores.update({1: 0.4, 2: 0.7})
-    result = step.best_copy([tile(1, 8), tile(2, 3)])
+    result = best_copy([tile(1, 8), tile(2, 3)])
     assert result.keep == [(2, X, Y)]
     assert result.info[(1, X, Y)] == {"iou": 0.4, "labels": 8}
 
 
 def test_on_a_tie_the_copy_with_more_labels_then_the_lower_project_is_kept(scores):
     scores.update({1: 0.5, 2: 0.5, 3: 0.5})
-    assert step.best_copy([tile(1, 3), tile(2, 4)]).keep == [(2, X, Y)]
-    assert step.best_copy([tile(3, 0), tile(1, 0)]).keep == [(1, X, Y)]
+    assert best_copy([tile(1, 3), tile(2, 4)]).keep == [(2, X, Y)]
+    assert best_copy([tile(3, 0), tile(1, 0)]).keep == [(1, X, Y)]
 
 
 @pytest.mark.parametrize(("predicted", "expected"), [(False, 1.0), (True, 0.0)])
-def test_a_tile_without_labels_scores_well_only_when_the_model_sees_no_building(monkeypatch, predicted, expected):
-    def maps(session, image):
-        interior = np.zeros((256, 256), np.float32)
-        interior[100:140, 100:140] = predicted
-        return interior, np.zeros_like(interior), np.zeros_like(interior)
-
-    monkeypatch.setattr(step, "predict_image_maps", maps)
-    monkeypatch.setattr(step, "_session", lambda: None)
-    assert step.model_iou(tile(1, 0)) == expected
+def test_a_tile_without_labels_scores_well_only_when_the_model_sees_no_building(predicted, expected):
+    seen = np.zeros((256, 256), bool)
+    seen[100:140, 100:140] = predicted
+    predictions = SimpleNamespace(mask=lambda meta: seen)
+    assert step.BestCopy(predictions).model_iou(tile(1, 0)) == expected
 
 
 def shared_version(tmp_path):
@@ -69,7 +69,8 @@ def shared_version(tmp_path):
         rows.append({"project_id": project, "tile_x": x, "tile_y": y, "split": split, "image": jpeg(i, 32),
                      "labels": to_pieces([square(x, y, (0.2, 0.6), (0.2, 0.6))], x, y)})
     out = tmp_path / "v0"
-    write_version(build_table(rows), projects, out, version=0, label="v0", repo="x/y")
+    by_split = {split: build_table([r for r in rows if r["split"] == split]) for split in {r["split"] for r in rows}}
+    write_version(by_split, projects, out, version=0, label="v0", repo="x/y")
     return out
 
 

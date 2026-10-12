@@ -1,0 +1,56 @@
+"""The buildings a model found on the tiles of a dataset version, read from a prediction set in LundAISociety/hot-building-predictions.
+
+The pipeline runs no model: steps that compare the labels with what a model sees read it from a prediction set that was made once
+(`make-predictions`). A set is looked up by tile key, so it works for any version whose tiles the set covers, and a tile it does not
+cover is an error rather than a silent gap. Only `polygons.parquet` is read (tens of MB, the 32-level channels are GBs): the
+buildings as polygons in lon/lat, rasterised on the tile's own grid.
+
+`PREDICTION_SET` is the set the pipeline uses, the output of the model in `inference.model`; `REVISION` pins the repo to a commit.
+"""
+
+from functools import cached_property
+
+import numpy as np
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
+import shapely
+from huggingface_hub import hf_hub_download
+from shapely.geometry.base import BaseGeometry
+
+from pipeline.base import TileMeta
+from pipeline.dataset import rasterise
+
+REPO = "LundAISociety/hot-building-predictions"
+REVISION = "baa57c99eaacba6e767b73ec1aa69735022751ce"
+PREDICTION_SET = "asymmetric-loss"
+
+
+class PredictionSet:
+    """One prediction set. Opening is free; the polygons are downloaded (once, to the hub cache) and indexed on first use."""
+
+    def __init__(self, prediction_id: str = PREDICTION_SET, repo: str = REPO, revision: str = REVISION):
+        self.id, self.repo, self.revision = prediction_id, repo, revision
+
+    @cached_property
+    def _tiles(self) -> tuple[dict[tuple[int, int, int], int], np.ndarray, np.ndarray]:
+        """Row of each tile key, and the buildings of all tiles as one flat WKB array with the offsets that cut it per tile."""
+        path = hf_hub_download(self.repo, f"predictions/{self.id}/polygons.parquet", repo_type="dataset", revision=self.revision)
+        table = pq.read_table(path, columns=["project_id", "tile_x", "tile_y", "instances"])
+        keys = zip(*(table[c].to_pylist() for c in ("project_id", "tile_x", "tile_y")), strict=True)
+        instances = table["instances"].combine_chunks()
+        wkb = pc.struct_field(instances.values, "geometry").to_numpy(zero_copy_only=False)
+        return {key: row for row, key in enumerate(keys)}, instances.offsets.to_numpy(), wkb
+
+    def __contains__(self, key: tuple[int, int, int]) -> bool:
+        return key in self._tiles[0]
+
+    def buildings(self, key: tuple[int, int, int]) -> list[BaseGeometry]:
+        """The buildings the model found on tile `key` (project_id, tile_x, tile_y), in lon/lat."""
+        rows, offsets, wkb = self._tiles
+        if key not in rows:
+            raise KeyError(f"prediction set {self.id!r} has no tile {key}: make predictions for this dataset version first")
+        return list(shapely.from_wkb(wkb[offsets[rows[key]] : offsets[rows[key] + 1]]))
+
+    def mask(self, meta: TileMeta) -> np.ndarray:
+        """True where the model sees a building, on the pixel grid of the tile."""
+        return rasterise(self.buildings(meta.key), (meta.height, meta.width), meta.transform)
