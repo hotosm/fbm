@@ -188,7 +188,10 @@ def run(
     print(realign(out_dir / "stage", out_dir, out_dir / "results.csv", predictions), flush=True)
     print(f"{run_cells(out_dir, cell_steps)} tiles dropped by the cell steps", flush=True)
     _write_results(out_dir)  # the cell steps mark the tiles they dropped in the results of their files
-    manifest = finish_version(out_dir, ds, [_name(s) for s in [*steps, *cell_steps]])
+    names = [_name(s) for s in steps]
+    if predictions is not None:  # realign's per-building shift, right after the tile shift it refines
+        names.insert(names.index("align_shift") + 1, "label_shift")
+    manifest = finish_version(out_dir, ds, [*names, *(_name(s) for s in cell_steps)])
     print(f"wrote version {manifest['dataset']['version']} ({manifest['dataset']['tiles']} tiles kept) to {out_dir}")
     return manifest
 
