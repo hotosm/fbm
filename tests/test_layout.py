@@ -134,20 +134,25 @@ def test_a_dataset_needs_exactly_one_source(tmp_path):
         Dataset()
 
 
-def test_a_run_writes_the_next_version_with_the_steps_labels_and_can_resume(tmp_path):
+def shift_east(image, buildings, meta):  # moves every building 0.4 tile widths east; at module level so worker processes can run it
     from dataclasses import replace
 
+    from pipeline.base import StepResult
+
+    return StepResult([replace(b, geometry=shapely.affinity.translate(b.geometry, 0.4 * (meta.east - meta.west), 0)) for b in buildings], 1.0)
+
+
+def drop_odd_rows(image, buildings, meta):
+    from pipeline.base import StepResult
+
+    return StepResult(buildings, 0.0, drop=meta.tile_y % 2 == 1)
+
+
+def test_a_run_writes_the_next_version_with_the_steps_labels_and_can_resume(tmp_path):
     from pipeline.base import StepResult
     from pipeline.run import run
 
     src, _ = make_version(tmp_path, n=100)
-
-    def shift_east(image, buildings, meta):  # moves every building 0.4 tile widths east
-        return StepResult([replace(b, geometry=shapely.affinity.translate(b.geometry, 0.4 * (meta.east - meta.west), 0)) for b in buildings], 1.0)
-
-    def drop_odd_rows(image, buildings, meta):
-        return StepResult(buildings, 0.0, drop=meta.tile_y % 2 == 1)
-
     out = tmp_path / "out"
     manifest = run(out, steps=[shift_east, drop_odd_rows], source=str(src))
     new, old = Dataset(root=out), Dataset(root=src)

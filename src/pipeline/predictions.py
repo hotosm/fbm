@@ -41,6 +41,10 @@ class PredictionSet:
         wkb = pc.struct_field(instances.values, "geometry").to_numpy(zero_copy_only=False)
         return {key: row for row, key in enumerate(keys)}, instances.offsets.to_numpy(), wkb
 
+    def __getstate__(self) -> dict:
+        """Without the loaded polygons, so a set sent to a worker process is small; the worker loads them itself."""
+        return {k: v for k, v in self.__dict__.items() if k != "_tiles"}
+
     def __contains__(self, key: tuple[int, int, int]) -> bool:
         return key in self._tiles[0]
 

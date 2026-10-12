@@ -4,7 +4,7 @@ Steps run in the order of `default_steps`; each one gets the buildings returned 
 as soon as a step says so, and the remaining steps are skipped for it. Once the labels are moved, the cell steps of
 `default_cell_steps` run over the z19 cells that several kept tiles share (`pipeline.cells`).
 
-Tiles are processed in chunks of `--batch`, the next chunk being read and decoded while the steps run on the current one.
+Tiles are processed in chunks of `--batch`, the next chunk being read and decoded while the steps run on the current one. The tile files of the version run in parallel, one per process, on up to `--workers` processes (default: one per CPU).
 No model runs: steps that need to know what a model sees read it from a prediction set (`pipeline.predictions`, picked with
 `--predictions`), made beforehand with `make-predictions`.
 
@@ -42,7 +42,7 @@ import json
 import os
 import random
 from collections.abc import Iterable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -128,6 +128,11 @@ def run_file(ds: Dataset, rows: list[int], out_dir: Path, name: str, steps: list
     return len(kept), len(results)
 
 
+def _run_file_in_worker(source: str | None, rows: list[int], out_dir: Path, name: str, steps: list[Step], batch: int) -> tuple[int, int]:
+    """`run_file` in a worker process, which opens the dataset itself rather than receiving it."""
+    return run_file(dataset(source), rows, out_dir, name, steps, batch)
+
+
 def _write_results(out_dir: Path) -> None:
     """Write `results.csv` from the results of the finished files."""
     finished = sorted((out_dir / "results").glob("*.csv"))
@@ -146,22 +151,36 @@ def run(
     rows: Iterable[int] | None = None,
     batch: int = 64,
     cell_steps: list[CellStep] | None = None,
+    workers: int | None = None,
 ) -> dict[str, Any]:
     """Run the steps over `rows` (global row numbers of the dataset at `source`; default all) and write the next version
-    to `out_dir`, skipping the tile files already finished there. Then run `cell_steps` over the shared cells. Returns
-    the manifest."""
+    to `out_dir`, skipping the tile files already finished there, on up to `workers` processes (default: one per CPU, 1
+    runs in this process). Then run `cell_steps` over the shared cells. Returns the manifest."""
     steps = default_steps(PredictionSet()) if steps is None else steps
     cell_steps = default_cell_steps(PredictionSet()) if cell_steps is None else cell_steps
     ds = dataset(source)
     (out_dir / "stage" / "tiles").mkdir(parents=True, exist_ok=True)
     todo = ds.rows_by_file(range(len(ds)) if rows is None else sorted(rows))
-    for number, (file, file_rows) in enumerate(todo, 1):
-        name = Path(ds.files[file]["path"]).stem
-        if (out_dir / "results" / f"{name}.csv").exists():
-            print(f"[{number}/{len(todo)}] {name}: already done", flush=True)
-            continue
-        kept, total = run_file(ds, file_rows, out_dir, name, steps, batch)
-        print(f"[{number}/{len(todo)}] {name}: {kept}/{total} kept", flush=True)
+    names = [Path(ds.files[file]["path"]).stem for file, _ in todo]
+    pending = [(name, file_rows) for name, (_, file_rows) in zip(names, todo, strict=True) if not (out_dir / "results" / f"{name}.csv").exists()]
+    pending_names, done = {name for name, _ in pending}, 0
+    for name in names:
+        if name not in pending_names:
+            done += 1
+            print(f"[{done}/{len(names)}] {name}: already done", flush=True)
+    workers = min(workers or os.cpu_count() or 1, len(pending))
+    if workers <= 1:
+        for name, file_rows in pending:
+            kept, total = run_file(ds, file_rows, out_dir, name, steps, batch)
+            done += 1
+            print(f"[{done}/{len(names)}] {name}: {kept}/{total} kept", flush=True)
+    else:
+        with ProcessPoolExecutor(workers) as pool:
+            futures = {name: pool.submit(_run_file_in_worker, source, file_rows, out_dir, name, steps, batch) for name, file_rows in pending}
+            for name, future in futures.items():  # in file order; a worker's exception is raised here
+                kept, total = future.result()
+                done += 1
+                print(f"[{done}/{len(names)}] {name}: {kept}/{total} kept", flush=True)
     _write_results(out_dir)
     print("moving the labels by the measured shifts", flush=True)
     # with align_shift's predictions, realign also moves single labels further onto the model's buildings
@@ -183,6 +202,7 @@ def main() -> None:
     parser.add_argument("--sample", type=int, default=None, help="Run N random tiles")
     parser.add_argument("--seed", type=int, default=0, help="Seed for --sample")
     parser.add_argument("--batch", type=int, default=64, help="Tiles per chunk")
+    parser.add_argument("--workers", type=int, default=None, help="Processes running tile files in parallel (default: one per CPU)")
     parser.add_argument("--steps", default=None, help="Comma-separated step names to run (default: all of default_steps and default_cell_steps)")
     parser.add_argument("--predictions", default=PREDICTION_SET, help="Prediction set the steps compare the labels with (see pipeline.predictions)")
     args = parser.parse_args()
@@ -201,7 +221,7 @@ def main() -> None:
         rows = rows[: args.limit]
     if args.sample is not None:
         rows = random.Random(args.seed).sample(rows, args.sample)
-    run(args.out, steps=steps, source=args.dataset, rows=rows, batch=args.batch, cell_steps=cell_steps)
+    run(args.out, steps=steps, source=args.dataset, rows=rows, batch=args.batch, cell_steps=cell_steps, workers=args.workers)
 
 
 if __name__ == "__main__":

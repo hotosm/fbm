@@ -261,6 +261,7 @@ class Dataset:
         if (root is None) == (repo is None):
             raise ValueError("give a local folder or a hub repo, not both")
         self.root, self.repo, self.revision = root, repo, revision
+        self._paths: dict[str, Path] = {}  # hub files already resolved: each download call asks the hub where a tag points
         self.manifest = json.loads(self.file("manifest.json").read_text())
         self.version: int = self.manifest["dataset"]["version"]
         self.projects: dict[int, dict[str, Any]] = {int(k): v for k, v in self.manifest["projects"].items()}
@@ -273,7 +274,9 @@ class Dataset:
         if self.root is not None:
             return self.root / relative
         assert self.repo is not None
-        return Path(hf_hub_download(self.repo, relative, repo_type="dataset", revision=self.revision))
+        if relative not in self._paths:
+            self._paths[relative] = Path(hf_hub_download(self.repo, relative, repo_type="dataset", revision=self.revision))
+        return self._paths[relative]
 
     def __len__(self) -> int:
         return int(self._starts[-1])
