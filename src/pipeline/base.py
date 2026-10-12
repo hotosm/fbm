@@ -6,10 +6,11 @@ from typing import Any
 
 import numpy as np
 import rasterio
-from shapely.geometry.base import BaseGeometry
 from rasterio.transform import from_bounds
+from shapely.geometry.base import BaseGeometry
 
 from pipeline.tile import lat, lon
+
 
 @dataclass(frozen=True)
 class Building:
@@ -71,3 +72,12 @@ class StepResult:
 
 # A step gets the RGB image (HWC uint8), the current labels and the tile metadata.
 Step = Callable[[np.ndarray, list[Building], TileMeta], StepResult]
+
+
+type Key = tuple[int, int, int]  # project_id, tile_x, tile_y
+
+
+@dataclass(frozen=True)
+class CellResult:
+    keep: list[Key]  # the copies of the cell to keep
+    info: dict[Key, dict[str, Any]] = field(default_factory=dict)  # per copy, written to cells.csv as JSON

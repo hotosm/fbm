@@ -12,6 +12,8 @@ buildings, so steps can batch expensive work such as model inference.
 tiles of the split, `--sample N` runs N random tiles (seeded by `--seed`) of it, or of the whole dataset. `--steps a,b`
 runs only those steps (by module name), e.g. `--steps image_quality` to test one cheaply.
 
+Once every tile file is written, `CELL_STEPS` run over the z19 cells that several kept tiles share (`pipeline.cells`).
+
 Outputs in `--out` (default: outputs/pipeline), a dataset version in the layout of `pipeline.layout` made of the tiles
 that were kept, ready for `scripts/upload_hf.py`:
   manifest.json, README.md   the version, numbered one above the one that was read, and its dataset card
@@ -19,6 +21,7 @@ that were kept, ready for `scripts/upload_hf.py`:
   results.csv                one row per tile that was run: project_id, tile_x, tile_y, dropped, dropped_by,
                              <step>_confidence..., <step>_info... (`<step>_info` is the step's `info` dict as JSON);
                              the dropped tiles are the ones missing from the version
+  cells.csv                  every copy of every shared cell: key, split, dropped_by, and the cell steps' info as JSON
 A tile is identified by its key (project_id, tile_x, tile_y): the tile name repeats across projects.
 
 A run takes a while on the whole dataset, so it can be resumed: a file of the version that was read is finished when its
@@ -38,10 +41,12 @@ from pathlib import Path
 from typing import Any
 
 from pipeline.base import Step
+from pipeline.cells import CellStep, run_cells
 from pipeline.dataset import dataset
 from pipeline.export import finish_version
 from pipeline.layout import Dataset, build_table, to_pieces, write_part
 from pipeline.steps.align_shift import align_shift
+from pipeline.steps.best_copy import best_copy
 from pipeline.steps.dedup import dedup
 from pipeline.steps.image_quality import image_quality
 from pipeline.steps.nested import nested
@@ -52,9 +57,12 @@ STEPS: list[Step] = [
     dedup,  # before align_shift: it reads the maps that align_shift's prefetch made, which align_shift then takes
     align_shift,
 ]
+CELL_STEPS: list[CellStep] = [
+    best_copy,
+]
 
 
-def _name(step: Step) -> str:
+def _name(step: Step | CellStep) -> str:
     return step.__module__.rsplit(".", 1)[-1]
 
 
@@ -117,9 +125,11 @@ def run(
     source: str | None = None,
     rows: Iterable[int] | None = None,
     batch: int = 64,
+    cell_steps: list[CellStep] = CELL_STEPS,
 ) -> dict[str, Any]:
     """Run the steps over `rows` (global row numbers of the dataset at `source`; default all) and write the next version
-    to `out_dir`, skipping the tile files already finished there. Returns the manifest."""
+    to `out_dir`, skipping the tile files already finished there. Then run `cell_steps` over the shared cells. Returns
+    the manifest."""
     ds = dataset(source)
     (out_dir / "tiles").mkdir(parents=True, exist_ok=True)
     todo = ds.rows_by_file(range(len(ds)) if rows is None else sorted(rows))
@@ -130,6 +140,7 @@ def run(
             continue
         kept, total = run_file(ds, file_rows, out_dir, name, steps, batch)
         print(f"[{number}/{len(todo)}] {name}: {kept}/{total} kept", flush=True)
+    print(f"{run_cells(out_dir, cell_steps)} tiles dropped by the cell steps", flush=True)
     finished = sorted((out_dir / "results").glob("*.csv"))
     with (out_dir / "results.csv").open("w", newline="") as f:
         writer = csv.writer(f)
@@ -137,7 +148,7 @@ def run(
             with path.open(newline="") as part:
                 lines = list(csv.reader(part))
             writer.writerows(lines if i == 0 else lines[1:])
-    manifest = finish_version(out_dir, ds, [_name(s) for s in steps])
+    manifest = finish_version(out_dir, ds, [_name(s) for s in [*steps, *cell_steps]])
     print(f"wrote version {manifest['dataset']['version']} ({manifest['dataset']['tiles']} tiles kept) to {out_dir}")
     return manifest
 
@@ -153,20 +164,21 @@ def main() -> None:
     parser.add_argument("--batch", type=int, default=64, help="Tiles per chunk (for prefetch)")
     parser.add_argument("--steps", default=None, help="Comma-separated step names to run (default: all of STEPS)")
     args = parser.parse_args()
-    steps = STEPS
+    steps, cell_steps = STEPS, CELL_STEPS
     if args.steps is not None:
-        by_name = {_name(s): s for s in STEPS}
+        by_name = {_name(s): s for s in [*STEPS, *CELL_STEPS]}
         unknown = set(args.steps.split(",")) - by_name.keys()
         if unknown:
             parser.error(f"unknown steps {sorted(unknown)}; available: {sorted(by_name)}")
-        steps = [by_name[n] for n in args.steps.split(",")]
+        steps = [by_name[n] for n in args.steps.split(",") if by_name[n] in STEPS]
+        cell_steps = [by_name[n] for n in args.steps.split(",") if by_name[n] in CELL_STEPS]
     ds = dataset(args.dataset)
     rows = list(range(len(ds))) if args.split is None else [int(r) for r in ds.split_rows(args.split)]
     if args.limit is not None:
         rows = rows[: args.limit]
     if args.sample is not None:
         rows = random.Random(args.seed).sample(rows, args.sample)
-    run(args.out, steps=steps, source=args.dataset, rows=rows, batch=args.batch)
+    run(args.out, steps=steps, source=args.dataset, rows=rows, batch=args.batch, cell_steps=cell_steps)
 
 
 if __name__ == "__main__":
