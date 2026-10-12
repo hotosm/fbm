@@ -149,18 +149,24 @@ next tile. A building whose shift is zero keeps its stored pieces exactly. `real
 
 ## Viewer (`src/viewer`)
 
-First draft of a small web app for comparing the labels of two sources tile by tile and recording which one is better.
+A way to get a human's verdict on a change to the labels, e.g. from Claude after it changed a cleaning step. Give it the
+version before and after the change; it opens a page with the tiles where they differ most, or the ones you list, and
+waits until the reviewer presses Finish.
 
 ```bash
-uv run viewer          # http://127.0.0.1:8787
+uv run viewer v0 outputs/align_shift_local                    # the 30 most different tiles (--top N)
+uv run viewer outputs/nested_before outputs/nested_try --tiles keys.txt --question "Are the removed labels really inside another?"
 ```
 
-A source is either a version of the HF dataset (a tag such as `v0`, or any branch or commit) or a version folder written by `run-pipeline`
-under `outputs/` (its `results.csv` gives the metrics). Tiles are matched by their key (`project_id`, `tile_x`, `tile_y`); a tile on only one side (e.g. dropped by
-a cleaning step) is shown with the other side black. Images come from the HF side that has the tile, or from the
-pinned revision. Each tile shows A, B and both overlaid; show tiles whose labels differ or that are only in one source, sorted by the label IoU between A and B or by how much the polygon or vertex counts differ. Hover the `i` for tile metadata
-and each side's `results.csv` columns.
+A version is a folder written by `run-pipeline`, a dataset tag (`v0`) or `hub:<repo>@<revision>`. `--tiles` is a file
+(or `-` for stdin) with one `<project_id>/<tile_x>/<tile_y>` per line, optionally followed by a note shown with the tile.
+Without it, tiles are ranked by label IoU between the versions (a tile in only one counts as 0), then by the change in
+building count.
 
-Keys: `j`/`k` move, `1` A, `2` B, `3` don't know, `0` clear. Ratings are appended to `outputs/preferences.jsonl`
-(`choice` is the preferred source spec or `unsure`; last entry per tile wins). Ratings are stored under the tile key, so ratings
-made before the key was (`tile_id`, `project_id`) are no longer matched to any tile.
+Each tile shows the two labellings side by side, in random order so the reviewer doesn't know which is the change,
+plus both overlaid. Keys: `1` / `a` / `←` left, `2` / `d` / `→` right, `3` / `w` / `↑` / `↓` tie / can't tell, `0` clear, `c` comment, `j`/`k` move, hold `h`
+to hide the labels, `f` toggles the fill.
+
+The answers are written after each one to `outputs/reviews/<time>.json` (or `--out`), translated back to `a` / `b` / `tie`,
+with each tile's IoU, building counts and comment. On Finish (or Ctrl-C) the process prints the file's path, the counts and
+every answered or commented tile, then exits. An agent should run it in the background and read that output when it ends.
