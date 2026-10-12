@@ -70,7 +70,9 @@ def _to_pixels(bounds: Bounds) -> list[float]:
 def _union_px(geoms: list[bytes], bounds: Bounds) -> BaseGeometry:
     m = _to_pixels(bounds)
     shapes = [affine_transform(shapely.make_valid(shapely.from_wkb(g)), m) for g in geoms]
-    return cast(BaseGeometry, shapely.union_all(shapes)).intersection(box(0, 0, SIZE, SIZE))
+    clipped = cast(BaseGeometry, shapely.union_all(shapes)).intersection(box(0, 0, SIZE, SIZE))
+    # only the areas: make_valid and the clip can leave lines and points, which GEOS cannot overlay with polygons
+    return shapely.union_all([p for p in shapely.get_parts(clipped) if p.geom_type in ("Polygon", "MultiPolygon")])
 
 
 def label_iou(ga: list[bytes], gb: list[bytes], bounds: Bounds) -> float:
