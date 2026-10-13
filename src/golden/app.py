@@ -1,10 +1,12 @@
 """Make a golden validation set: tiles picked in a fixed order, whose labels a human corrects one by one.
 
-    uv run golden-set sample                     # the queue: every train/validation tile of the version, in the order they are picked
+    uv run golden-set sample                     # the queue: the train/validation tiles with drone imagery, in the order they are picked
     uv run golden-set serve --n 200              # the editor: the next tile of the queue until 200 tiles are accepted
     uv run golden-set export --version 0.4       # a dataset version with the accepted tiles as validation, the rest as train
 
-`sample` writes `queue.jsonl` and `queue.json` to `--out` (default outputs/golden_set); see `golden.sample` for the order.
+`sample` writes `queue.jsonl` and `queue.json` to `--out` (default outputs/golden_set_drone); see `golden.sample` for the order.
+Only projects whose imagery is sharper than the dataset's z19 tiles (drone, 2-13 cm/px) are in it, as the labels are
+corrected on that imagery; the satellite projects (0.3-0.7 m/px) stay in train. `--all-imagery` takes every project.
 The first n tiles of the queue are the set of size n, so asking for 200 later keeps the first 100.
 
 `serve` opens the editor (create-golden-set, the React app; its build is served when it has one, else run `pnpm dev` there)
@@ -32,11 +34,11 @@ from flask import Flask, Response, abort, jsonify, request, send_from_directory
 from werkzeug.serving import make_server
 
 from golden import sample
-from golden.tiles import TileSource, labels_path, parse_key
+from golden.tiles import TileSource, drone_projects, labels_path, parse_key
 from pipeline.layout import open_dataset
 
 ROOT = Path(__file__).resolve().parents[2]
-OUT = ROOT / "outputs" / "golden_set"
+OUT = ROOT / "outputs" / "golden_set_drone"  # the first set, from every project, is in outputs/golden_set
 DIST = ROOT / "create-golden-set" / "dist"
 DATASET = "hub:LundAISociety/hot-building-segmentation@v0.3"
 STATUSES = ("accepted", "rejected")
@@ -187,7 +189,13 @@ def cmd_sample(args: argparse.Namespace) -> None:
     if (args.out / "queue.jsonl").exists() and not args.force:
         sys.exit(f"{args.out / 'queue.jsonl'} exists: the queue must not change under a set being reviewed (--force to rewrite it)")
     print(f"describing the tiles of {args.dataset} by the buildings of {args.predictions}…", file=sys.stderr)
-    tiles = sample.tile_features(open_dataset(args.dataset), args.predictions)
+    ds = open_dataset(args.dataset)
+    tiles = sample.tile_features(ds, args.predictions)
+    drone: dict[int, float | None] = {}
+    if not args.all_imagery:  # the set is corrected on drone imagery; the satellite projects stay in train
+        drone = drone_projects(ds)
+        tiles = [t for t in tiles if drone[t.project_id] is not None]
+        print(f"{sum(v is not None for v in drone.values())} of {len(drone)} projects have drone imagery: {len(tiles)} tiles", file=sys.stderr)
     order, strata, th = sample.queue(tiles, args.seed, args.project_power, args.stratum_power)
     meta = {
         "dataset": args.dataset,
@@ -195,6 +203,8 @@ def cmd_sample(args: argparse.Namespace) -> None:
         "seed": args.seed,
         "project_power": args.project_power,
         "stratum_power": args.stratum_power,
+        "drone_only": not args.all_imagery,
+        "drone_projects": {str(p): v for p, v in sorted(drone.items()) if v is not None},
         "thresholds": th.__dict__,
         "tiles": len(order),
         "made_at": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -234,7 +244,7 @@ def cmd_export(args: argparse.Namespace) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--out", type=Path, default=OUT, help="folder of the queue and the reviews (default outputs/golden_set)")
+    parser.add_argument("--out", type=Path, default=OUT, help="folder of the queue and the reviews (default outputs/golden_set_drone)")
     sub = parser.add_subparsers(required=True)
 
     p = sub.add_parser("sample", help="write the queue")
@@ -244,6 +254,7 @@ def main() -> None:
     p.add_argument("--project-power", type=float, default=sample.PROJECT_POWER, help="projects weigh tiles ** this (1: in proportion)")
     p.add_argument("--stratum-power", type=float, default=sample.STRATUM_POWER, help="strata weigh tiles ** this within a project")
     p.add_argument("--force", action="store_true", help="rewrite an existing queue")
+    p.add_argument("--all-imagery", action="store_true", help="also the projects with no imagery sharper than the dataset's (satellite)")
     p.set_defaults(func=cmd_sample)
 
     p = sub.add_parser("serve", help="open the editor")

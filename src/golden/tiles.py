@@ -23,6 +23,7 @@ import math
 import re
 import urllib.request
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from functools import cached_property, lru_cache
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,7 @@ from pipeline.dataset import rasterise
 from pipeline.layout import Dataset, _polygonal, clip_to_tile
 from pipeline.predictions import REPO, PredictionSet
 from pipeline.steps.align_shift import MAX_SHIFT_M, MIN_SHIFT_GAIN, _iou_surface
+from pipeline.tile import tile_x, tile_y
 from predictions.format import LEVELS, unpack
 
 log = logging.getLogger(__name__)
@@ -101,6 +103,22 @@ def metres_per_px(m: TileMeta) -> tuple[float, float]:
     return t.a * 111_320 * math.cos(math.radians(lat)), -t.e * 110_540
 
 
+def native_resolution(cog: str) -> float:
+    """The metres per pixel of a COG, as titiler reads it; raises OSError when titiler can't be reached."""
+    with urllib.request.urlopen(f"{TITILER}/info?url={cog}", timeout=30) as res:
+        info = json.load(res)
+    west, south, east, north = info["bounds"]
+    native = (east - west) / info["width"]
+    if "4326" in str(info.get("crs")):  # degrees
+        native *= 111_320 * math.cos(math.radians((south + north) / 2))
+    return native
+
+
+def drone_zoom(native: float, metres_per_px_z19: float) -> int:
+    """The zoom (19..22) whose tiles match imagery of `native` m/px: 19 when it is no sharper than the dataset's tiles."""
+    return 19 + max(0, min(MAX_DRONE_ZOOM - 19, round(math.log2(metres_per_px_z19 / native))))
+
+
 def drone_imagery(imagery_url: str, metres_per_px_z19: float) -> dict[str, Any] | None:
     """The project's imagery as titiler tiles: their URL template and the zoom (19..22) matching its native resolution."""
     m = OAM.match(imagery_url)
@@ -108,17 +126,31 @@ def drone_imagery(imagery_url: str, metres_per_px_z19: float) -> dict[str, Any] 
         return None
     cog = COG.format(m.group(1))
     try:
-        with urllib.request.urlopen(f"{TITILER}/info?url={cog}", timeout=30) as res:
-            info = json.load(res)
+        native = native_resolution(cog)
     except OSError as e:
         log.warning("no drone imagery info for %s: %s", cog, e)
         return None
-    west, south, east, north = info["bounds"]
-    native = (east - west) / info["width"]
-    if "4326" in str(info.get("crs")):  # degrees
-        native *= 111_320 * math.cos(math.radians((south + north) / 2))
-    zoom = 19 + max(0, min(MAX_DRONE_ZOOM - 19, round(math.log2(metres_per_px_z19 / native))))
+    zoom = drone_zoom(native, metres_per_px_z19)
     return {"url": f"{TITILER}/tiles/WebMercatorQuad/{{z}}/{{x}}/{{y}}@1x?url={cog}", "zoom": zoom, "metres_per_px": native}
+
+
+def drone_projects(ds: Dataset) -> dict[int, float | None]:
+    """Each project's native m/px when its imagery is sharper than the dataset's z19 tiles (drone), else None.
+
+    Raises OSError when titiler can't be asked about a project, so a project is never left out by a network error."""
+
+    def one(item: tuple[int, dict[str, Any]]) -> tuple[int, float | None]:
+        project, info = item
+        m = OAM.match(info["imagery_url"])
+        if m is None:
+            return project, None
+        native = native_resolution(COG.format(m.group(1)))
+        west, south, east, north = info["bbox"]
+        z19 = metres_per_px(TileMeta(project, tile_x((west + east) / 2), tile_y((south + north) / 2), SIZE, SIZE))[0]
+        return project, native if drone_zoom(native, z19) > 19 else None
+
+    with ThreadPoolExecutor(16) as pool:
+        return dict(pool.map(one, ds.projects.items()))
 
 
 class TileSource:
