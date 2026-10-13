@@ -2,9 +2,9 @@
 
     uv run viewer A B                        # the 30 tiles where A and B differ most
     uv run viewer A B --tiles keys.txt       # these tiles; one `<project_id>/<tile_x>/<tile_y>` per line, then an optional note
-    uv run viewer v0 outputs/align_shift_local --question "Do the shifted buildings sit better on the imagery?"
+    uv run viewer v0.0 outputs/align_shift_local --question "Do the shifted buildings sit better on the imagery?"
 
-A and B are version folders (`outputs/<run>`), dataset tags (`v0`) or `hub:<repo>@<revision>`. The page opens in the
+A and B are version folders (`outputs/<run>`), dataset tags (`v0.0`) or `hub:<repo>@<revision>`. The page opens in the
 browser and shows each tile with its two labellings side by side in random order, so the reviewer does not know which
 is A. When they press Finish the process exits and prints the result; it is also written as JSON after every answer
 (default `outputs/reviews/<time>.json`), so an interrupted review keeps what was answered.

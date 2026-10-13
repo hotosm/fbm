@@ -22,7 +22,7 @@ from pipeline.base import TileMeta
 from pipeline.dataset import rasterise
 
 REPO = "LundAISociety/hot-building-predictions"
-REVISION = "baa57c99eaacba6e767b73ec1aa69735022751ce"
+REVISION = "77262eed4c2ac41d71e104ffda3ffc92519b2fc6"
 PREDICTION_SET = "unet-efficientnet"
 
 

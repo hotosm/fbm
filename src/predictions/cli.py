@@ -3,7 +3,7 @@
     uv run --with torch --with transformers make-predictions by-dataset \\
         --weights hub:LundAISociety/dinov3-building-segmenter-by-dataset/v2/dinov3_decoder.pt --id dataset-v2 --label "Dataset v2" --trained-on v2
 
-The dataset defaults to LundAISociety/hot-building-segmentation at v0 (`hub:<repo>@<revision>`, or a local folder in the layout of pipeline.layout). The files go to
+The dataset defaults to LundAISociety/hot-building-segmentation at v0.0 (`hub:<repo>@<revision>`, or a local folder in the layout of pipeline.layout). The files go to
 `<out>/predictions/<id>/` and the entries to `<out>/manifest.json`, to be copied into a clone of LundAISociety/hot-building-predictions (run its check_manifest.py there).
 The models need torch and friends, which this project does not depend on: add them with `uv run --with`, or run inside the environment the model comes with.
 """
@@ -22,7 +22,7 @@ from predictions.score import Labels, describe, label_dataset, label_source, sco
 from predictions.tiles import TileStream
 from predictions.verify import verify
 
-DEFAULT_DATASET = "hub:LundAISociety/hot-building-segmentation@v0"
+DEFAULT_DATASET = "hub:LundAISociety/hot-building-segmentation@v0.0"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -37,7 +37,7 @@ def _parser() -> argparse.ArgumentParser:
     common.add_argument("--device", help="cuda, mps or cpu (default: the best there is)")
     common.add_argument("--model-id", help="key of the model in the manifest (default: the id)")
     common.add_argument("--trained-on", help="key of the dataset the model was trained on, in the manifest's `datasets` (default: the dataset it runs on)")
-    common.add_argument("--labels", help="where the scores' labels come from: a version like v1, hub:<repo>@<revision>, or a folder (default: the newest v<N> tag of the dataset)")
+    common.add_argument("--labels", help="where the scores' labels come from: a version like v0.1, hub:<repo>@<revision>, or a folder (default: the newest version tag of the dataset)")
     common.add_argument("--no-score", action="store_true", help="do not score the set against the labels (see predictions.score)")
     common.add_argument("--no-verify", action="store_true", help="skip reading the files back")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -71,7 +71,7 @@ def score_main(argv: list[str] | None = None) -> None:
     """`score-predictions`: score prediction sets that are already made against a dataset version: metrics/<id>/<version>.parquet next to predictions/, one file per pair."""
     parser = argparse.ArgumentParser(prog="score-predictions", description=score_main.__doc__)
     parser.add_argument("folders", nargs="+", type=Path, help="prediction folders, each with channels.parquet and polygons.parquet (outputs/predictions/<id>)")
-    parser.add_argument("--labels", help="a version like v1, hub:<repo>@<revision>, or a folder (default: the newest v<N> tag of the dataset)")
+    parser.add_argument("--labels", help="a version like v0.1, hub:<repo>@<revision>, or a folder (default: the newest version tag of the dataset)")
     parser.add_argument("--workers", type=int, default=8, help="processes scoring tiles")
     args = parser.parse_args(argv)
     for folder in args.folders:

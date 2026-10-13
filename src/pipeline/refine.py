@@ -50,9 +50,9 @@ from shapely.geometry.base import BaseGeometry
 from pipeline.predictions import PredictionSet
 from pipeline.tile import Z, tile_bounds
 
-# U-Net, HOT's DINO model, and the models trained on dataset versions 0 and 1: the ones whose predicted building area
+# U-Net, HOT's DINO model, and the models trained on dataset versions v0.0 and v0.1: the ones whose predicted building area
 # lines up with well-placed labels most often (the asymmetric-loss model's outlines rarely match single buildings)
-ENSEMBLE = ("unet-efficientnet", "hot-dino-buildings", "dataset-v0", "dataset-v1")
+ENSEMBLE = ("unet-efficientnet", "hot-dino-buildings", "dataset-v0.0", "dataset-v0.1")
 
 MIN_OWN_IOU = 0.5
 SWITCH_M = 0.5

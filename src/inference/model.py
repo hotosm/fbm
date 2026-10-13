@@ -23,11 +23,11 @@ MODEL_SHA256 = {
     "onnx/dinov3_building_segmenter.onnx.data": "aa218a60867312a156cba6192e97a66f296de317496acf0e8ca1f374c935ed89",
 }
 
-# The dataset the pipeline reads, in the layout of `pipeline.layout`. Versions are numbered 0, 1, 2, ... and each is the
-# tag v<version> of this repo (scripts/upload_hf.py), so switching versions only means changing DATASET_REVISION.
+# The dataset the pipeline reads, in the layout of `pipeline.layout`. Versions are named v0.0, v0.1, v0.2, ... and each
+# is that tag of this repo (scripts/upload_hf.py), so switching versions only means changing DATASET_REVISION.
 # Pin a commit once a version is pushed; a tag is enough while it is only built locally.
 DATASET_REPO = "LundAISociety/hot-building-segmentation"
-DATASET_REVISION = "v0"  # the original hotosm/vhr-building-segmentation data
+DATASET_REVISION = "v0.0"  # the original hotosm/vhr-building-segmentation data
 
 # ImageNet normalisation, which the ViT backbone was trained with (the model upsamples a 256 px tile to 512 px itself).
 MEAN = np.array([0.485, 0.456, 0.406], np.float32).reshape(3, 1, 1)

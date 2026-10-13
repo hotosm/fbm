@@ -1,7 +1,7 @@
 """Two dataset versions, the tiles where their labels differ, and what the review page draws for a tile.
 
 A source is what `open_dataset` takes (a local version folder such as `outputs/<run>`, or `hub:<repo>@<revision>`), or a
-version tag of `DATASET_REPO` such as `v0`.
+version tag of `DATASET_REPO` such as `v0.0`.
 
 Tiles are matched by key, `<project_id>/<tile_x>/<tile_y>`: the tile name repeats across projects, which then have
 different imagery and labels.

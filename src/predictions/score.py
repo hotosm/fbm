@@ -1,4 +1,4 @@
-"""Per-tile scores of a prediction set against the labels of a dataset version: `metrics/<prediction_id>/<dataset_key>.parquet`, e.g. `metrics/hot-dino-buildings/v1.parquet`.
+"""Per-tile scores of a prediction set against the labels of a dataset version: `metrics/<prediction_id>/<dataset_key>.parquet`, e.g. `metrics/hot-dino-buildings/v0.1.parquet`.
 
 One file per (prediction set, dataset version) pair, so models and dataset versions are many to many: scoring the sets we have on a new version adds files and changes
 none. The scores need nothing but the files: the `mask` channel and the polygons of the set, and the label polygons of the dataset version they are compared with.
@@ -139,13 +139,14 @@ def score_tile(task: tuple[bytes, list[tuple[bytes, float]], list[bytes] | None,
 
 
 def label_dataset(spec: str | None) -> tuple[Dataset, str]:
-    """The dataset the labels come from and its version name: `v1`, `hub:<repo>@<revision>`, a folder, or None for the newest `v<N>` tag of the dataset repo."""
+    """The dataset the labels come from and its version name: `v0.1`, `hub:<repo>@<revision>`, a folder, or None for the newest version tag
+    (v0.0, v0.1, ..., compared number by number) of the dataset repo."""
     if spec is None:
-        tags = [t.name for t in HfApi().list_repo_refs(DATASET_REPO, repo_type="dataset").tags if re.fullmatch(r"v\d+", t.name)]
+        tags = [t.name for t in HfApi().list_repo_refs(DATASET_REPO, repo_type="dataset").tags if re.fullmatch(r"v\d+(\.\d+)*", t.name)]
         if not tags:
-            raise SystemExit(f"{DATASET_REPO} has no v<N> tag")
-        spec = max(tags, key=lambda t: int(t[1:]))
-    dataset = open_dataset(f"hub:{DATASET_REPO}@{spec}" if re.fullmatch(r"v\d+", spec) else spec)
+            raise SystemExit(f"{DATASET_REPO} has no version tag")
+        spec = max(tags, key=lambda t: [int(n) for n in t[1:].split(".")])
+    dataset = open_dataset(f"hub:{DATASET_REPO}@{spec}" if re.fullmatch(r"v\d+(\.\d+)*", spec) else spec)
     return dataset, str(dataset.manifest["dataset"]["revision"])
 
 

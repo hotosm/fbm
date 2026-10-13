@@ -153,6 +153,30 @@ overlap with another label, or when the label would reach a tile outside the dat
 needs the predictions, so it runs whenever `align_shift` does. On a sample of 10,000 buildings of v1 it moves 89; on the
 same sample unet-efficientnet makes the same move on its own for 79% of them, and none lands on another unet building.
 
+## Viewer (`src/viewer`)
+
+A way to get a human's verdict on a change to the labels, e.g. from Claude after it changed a cleaning step. Give it the
+version before and after the change; it opens a page with the tiles where they differ most, or the ones you list, and
+waits until the reviewer presses Finish.
+
+```bash
+uv run viewer v0.0 outputs/align_shift_local                    # the 30 most different tiles (--top N)
+uv run viewer outputs/nested_before outputs/nested_try --tiles keys.txt --question "Are the removed labels really inside another?"
+```
+
+A version is a folder written by `run-pipeline`, a dataset tag (`v0.0`) or `hub:<repo>@<revision>`. `--tiles` is a file
+(or `-` for stdin) with one `<project_id>/<tile_x>/<tile_y>` per line, optionally followed by a note shown with the tile.
+Without it, tiles are ranked by label IoU between the versions (a tile in only one counts as 0), then by the change in
+building count.
+
+Each tile shows the two labellings side by side, in random order so the reviewer doesn't know which is the change,
+plus both overlaid. Keys: `1` / `a` / `←` left, `2` / `d` / `→` right, `3` / `w` / `↑` / `↓` tie / can't tell, `0` clear, `c` comment, `j`/`k` move, hold `h`
+to hide the labels, `f` toggles the fill.
+
+The answers are written after each one to `outputs/reviews/<time>.json` (or `--out`), translated back to `a` / `b` / `tie`,
+with each tile's IoU, building counts and comment. On Finish (or Ctrl-C) the process prints the file's path, the counts and
+every answered or commented tile, then exits. An agent should run it in the background and read that output when it ends.
+
 ## Golden validation set (`src/golden`, `create-golden-set`)
 
 The labels are too noisy to measure a model against, so the validation split is replaced by tiles whose labels a human
