@@ -1,0 +1,294 @@
+"""What the golden-set editor gets for a tile and does with what it sends back.
+
+The editor works in the pixel coordinates of the tile (x right, y down, 0..width), so it does no geography: labels and
+predicted buildings are sent as polygons in pixels, edited labels come back in pixels, and are stored as GeoJSON in lon/lat.
+
+A building that crosses the tile border is stored as one piece per tile. To be moved or rotated as a whole, the piece on
+the tile is joined with the pieces of the same building on the 8 neighbouring tiles of the project; what the editor sends
+back is cut to the tile again when it is saved.
+
+The model's view comes from a prediction set (default unet-efficientnet): its buildings as polygons, and its building
+probability per pixel (`channels.parquet`, downloaded once, 0.8 GB). A label's signal is the mean probability over its
+pixels on the tile, which the editor uses to colour it.
+"""
+
+import io
+import math
+from collections import defaultdict
+from functools import cached_property, lru_cache
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pyarrow.parquet as pq
+import rasterio
+import shapely
+from huggingface_hub import hf_hub_download
+from PIL import Image
+from shapely.affinity import affine_transform, translate
+from shapely.geometry import Polygon, mapping, shape
+from shapely.geometry.base import BaseGeometry
+
+from pipeline.base import Building, Key, TileMeta
+from pipeline.dataset import rasterise
+from pipeline.layout import Dataset, _polygonal, clip_to_tile
+from pipeline.predictions import REPO, PredictionSet
+from pipeline.steps.align_shift import MAX_SHIFT_M, MIN_SHIFT_GAIN, _iou_surface
+from predictions.format import LEVELS, unpack
+
+SIZE = 256
+NEIGHBOURS = [(dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if (dx, dy) != (0, 0)]
+FIT_MIN_GAIN = 0.05  # a single label is only moved onto a predicted building when that fits it this much better
+
+
+def key_str(key: Key) -> str:
+    return "/".join(map(str, key))
+
+
+def parse_key(key: str) -> Key:
+    project_id, x, y = (int(v) for v in key.split("/"))
+    return project_id, x, y
+
+
+def meta(key: Key) -> TileMeta:
+    return TileMeta(*key, SIZE, SIZE)
+
+
+def _to_px(t: rasterio.Affine) -> list[float]:
+    """The shapely affine that maps lon/lat to the pixels of the tile with pixel -> lon/lat transform `t`."""
+    i = ~t
+    return [i.a, i.b, i.d, i.e, i.c, i.f]
+
+
+def _to_lonlat(t: rasterio.Affine) -> list[float]:
+    return [t.a, t.b, t.d, t.e, t.c, t.f]
+
+
+def _rings(g: BaseGeometry) -> list[list[list[list[float]]]]:
+    """Each polygon of `g` as its rings (exterior first) of [x, y] points, without the closing point."""
+    return [
+        [[[round(x, 3), round(y, 3)] for x, y, *_ in ring.coords[:-1]] for ring in (p.exterior, *p.interiors)]
+        for p in shapely.get_parts(g)
+        if p.geom_type == "Polygon" and not p.is_empty
+    ]
+
+
+def _polygon(rings: list[list[list[float]]]) -> Polygon | None:
+    rings = [r for r in rings if len(r) >= 3]
+    if not rings:
+        return None
+    return Polygon(rings[0], rings[1:])
+
+
+def metres_per_px(m: TileMeta) -> tuple[float, float]:
+    t = m.transform
+    lat = (m.south + m.north) / 2
+    return t.a * 111_320 * math.cos(math.radians(lat)), -t.e * 110_540
+
+
+class TileSource:
+    """The tiles of a dataset version with the labels, predictions and probabilities the editor shows."""
+
+    def __init__(self, ds: Dataset, prediction_set: str):
+        self.ds = ds
+        self.predictions = PredictionSet(prediction_set)
+        keys = ds.keys.to_pydict()
+        self.row_of: dict[Key, int] = {k: i for i, k in enumerate(zip(keys["project_id"], keys["tile_x"], keys["tile_y"], strict=True))}
+
+    # ------------------------------------------------------------ reading
+
+    @lru_cache(maxsize=24)  # noqa: B019  # one source per process
+    def _group(self, file: int, group: int, columns: tuple[str, ...]) -> dict[str, list]:
+        return pq.ParquetFile(self.ds.file(self.ds.files[file]["path"])).read_row_group(group, columns=list(columns)).to_pydict()
+
+    def _row(self, key: Key, columns: tuple[str, ...]) -> dict[str, Any] | None:
+        row = self.row_of.get(key)
+        if row is None:
+            return None
+        file = int(np.searchsorted(self.ds._starts, row, side="right")) - 1
+        local, md = row - int(self.ds._starts[file]), pq.ParquetFile(self.ds.file(self.ds.files[file]["path"])).metadata
+        group = 0
+        while local >= md.row_group(group).num_rows:
+            local, group = local - md.row_group(group).num_rows, group + 1
+        values = self._group(file, group, columns)
+        return {c: values[c][local] for c in columns}
+
+    def image(self, key: Key) -> bytes | None:
+        row = self._row(key, ("image",))
+        return None if row is None else row["image"]["bytes"]
+
+    def labels(self, key: Key) -> list[Building]:
+        row = self._row(key, ("labels",))
+        return [] if row is None else [Building(p["osm_id"], shapely.from_wkb(p["geometry"])) for p in row["labels"]]
+
+    @cached_property
+    def _channels(self) -> pq.ParquetFile:
+        path = hf_hub_download(REPO, f"predictions/{self.predictions.id}/channels.parquet", repo_type="dataset", revision=self.predictions.revision)
+        return pq.ParquetFile(path)
+
+    @lru_cache(maxsize=4)  # noqa: B019
+    def _channel_group(self, group: int) -> list[bytes]:
+        return self._channels.read_row_group(group, columns=["mask"]).column(0).to_pylist()
+
+    def probability(self, key: Key) -> np.ndarray:
+        """The model's building probability on the tile's pixels, SIZE x SIZE in [0, 1]."""
+        row = self.predictions._tiles[0][key]  # channels.parquet has the tiles of polygons.parquet in the same order
+        group = row // self._channels.metadata.row_group(0).num_rows
+        local = row - group * self._channels.metadata.row_group(0).num_rows
+        return unpack(self._channel_group(group)[local]).reshape(SIZE, SIZE) / (LEVELS - 1)
+
+    def probability_png(self, key: Key) -> bytes:
+        """The probability as the alpha of a white image, for the editor to tint."""
+        p = (self.probability(key) * 255).astype(np.uint8)
+        rgba = np.dstack([np.full_like(p, 255)] * 3 + [p])
+        buf = io.BytesIO()
+        Image.fromarray(rgba, "RGBA").save(buf, format="PNG")
+        return buf.getvalue()
+
+    # ------------------------------------------------------------ what the editor gets
+
+    def _joined_labels(self, key: Key) -> list[Building]:
+        """The tile's labels, each joined with the pieces of the same building on the neighbouring tiles."""
+        project, x, y = key
+        own = self.labels(key)
+        ids = {b.osm_id for b in own}
+        pieces: dict[int, list[BaseGeometry]] = defaultdict(list)
+        for dx, dy in NEIGHBOURS:
+            for b in self.labels((project, x + dx, y + dy)):
+                if b.osm_id in ids:
+                    pieces[b.osm_id].append(b.geometry)
+        out = []
+        for b in own:
+            if pieces[b.osm_id]:
+                joined = shapely.union_all([b.geometry, *pieces[b.osm_id]])
+                g = shapely.make_valid(joined).buffer(0)  # a hairline seam left between the pieces closes
+                out.append(Building(b.osm_id, g))
+                pieces[b.osm_id] = []  # a building with several pieces on the tile is joined once
+            else:
+                out.append(b)
+        return out
+
+    def predicted(self, key: Key) -> list[tuple[BaseGeometry, bool]]:
+        """The model's buildings on the tile and its neighbours, with whether they are on the tile itself."""
+        project, x, y = key
+        out = []
+        for dx, dy in [(0, 0), *NEIGHBOURS]:
+            k = (project, x + dx, y + dy)
+            if k in self.predictions:
+                out += [(g, (dx, dy) == (0, 0)) for g in self.predictions.buildings(k)]
+        return out
+
+    def signal(self, polygon_px: BaseGeometry, prob: np.ndarray) -> float | None:
+        """The mean probability over the pixels of `polygon_px` on the tile, None when it has none there."""
+        inside = rasterise([polygon_px], prob.shape, rasterio.Affine.identity())
+        return float(prob[inside].mean()) if inside.any() else None
+
+    def payload(self, key: Key, saved: dict[str, Any] | None = None) -> dict[str, Any]:
+        """The tile for the editor: labels (the saved ones, if it was reviewed before) and predicted buildings in pixels."""
+        m = meta(key)
+        to_px = _to_px(m.transform)
+        prob = self.probability(key)
+        if saved is not None:  # with what the reviewer did to each label
+            found = [(Building(f["properties"].get("osm_id") or 0, shape(f["geometry"])), f["properties"].get("status")) for f in saved["features"]]
+        else:
+            found = [(b, None) for b in self._joined_labels(key)]
+        labels = []
+        for b, status in found:
+            for rings in _rings(affine_transform(b.geometry, to_px)):
+                p = _polygon(rings)
+                label = {"osm_id": b.osm_id or None, "rings": rings, "signal": None if p is None else self.signal(p, prob)}
+                labels.append({**label, "status": status} if status else label)
+        predicted = [
+            {"rings": rings, "on_tile": on_tile}
+            for g, on_tile in self.predicted(key)
+            for rings in _rings(affine_transform(g, to_px))
+        ]
+        project, x, y = key
+        return {
+            "key": key_str(key),
+            "size": SIZE,
+            "metres_per_px": metres_per_px(m),
+            "labels": labels,
+            "predicted": predicted,
+            "neighbours": [[dx, dy] for dx, dy in NEIGHBOURS if (project, x + dx, y + dy) in self.row_of],
+        }
+
+    # ------------------------------------------------------------ what the editor sends back
+
+    def _polygons_px(self, features: list[dict[str, Any]]) -> list[BaseGeometry]:
+        """The features as polygons, an empty one for a feature with too few points, so they stay in the order sent."""
+        return [_polygon(f["rings"]) or Polygon() for f in features]
+
+    def _prediction_mask(self, key: Key, pad: int) -> np.ndarray:
+        """The model's buildings on the tile grid padded by `pad` px, from the tile and its neighbours."""
+        t = meta(key).transform * rasterio.Affine.translation(-pad, -pad)
+        return rasterise([g for g, _ in self.predicted(key)], (SIZE + 2 * pad, SIZE + 2 * pad), t)
+
+    def tile_shift(self, key: Key, features: list[dict[str, Any]]) -> dict[str, Any]:
+        """The whole-pixel translation of all labels within +-MAX_SHIFT_M that best matches the model, as `align_shift`
+        measures it: tile IoU of labels vs predicted buildings, kept only if it gains MIN_SHIFT_GAIN."""
+        m = meta(key)
+        px_e, px_n = metres_per_px(m)
+        k = math.ceil(MAX_SHIFT_M / min(px_e, px_n))
+        polys = self._polygons_px(features)
+        pm = self._prediction_mask(key, 0)
+        om = rasterise(polys, (SIZE + 2 * k, SIZE + 2 * k), rasterio.Affine.translation(-k, -k))
+        surf = _iou_surface(om, pm, k)
+        before = surf[k, k]
+        if np.isnan(before):
+            return {"dx": 0, "dy": 0, "iou_before": None, "iou_after": None}
+        a, b = np.unravel_index(np.nanargmax(surf), surf.shape)
+        if surf[a, b] - before < MIN_SHIFT_GAIN:
+            a, b = k, k
+        dx, dy = int(b - k), int(a - k)
+        prob = self.probability(key)  # the labels' signals where they end up, so the editor can colour them again
+        signals = [self.signal(translate(p, dx, dy), prob) for p in polys]
+        return {"dx": dx, "dy": dy, "east_m": dx * px_e, "north_m": -dy * px_n, "iou_before": float(before), "iou_after": float(surf[a, b]), "signals": signals}
+
+    def fit(self, key: Key, feature: dict[str, Any]) -> dict[str, Any]:
+        """The whole-pixel translation within +-MAX_SHIFT_M that best lines one label up with the predicted building it
+        lies on most (as `label_shift` does), or none when it is not clearly better."""
+        label = _polygon(feature["rings"])
+        m = meta(key)
+        px_e, px_n = metres_per_px(m)
+        k = math.ceil(MAX_SHIFT_M / min(px_e, px_n))
+        none = {"dx": 0, "dy": 0, "iou_before": None, "iou_after": None}
+        if label is None:
+            return none
+        to_px = _to_px(m.transform)
+        found = [affine_transform(g, to_px) for g, _ in self.predicted(key)]
+        near = [g for g in found if g.distance(label) <= k]
+        if not near:
+            return none
+        target = max(near, key=lambda g: (label.intersection(g).area, -g.distance(label)))
+        x0, y0, x1, y1 = np.array([label.bounds, target.bounds]).T
+        col0, row0 = math.floor(min(x0)) - k, math.floor(min(y0)) - k
+        w, h = math.ceil(max(x1)) + k - col0, math.ceil(max(y1)) + k - row0
+        t = rasterio.Affine.translation(col0, row0)
+        pm = rasterise([target], (h, w), t)
+        om = rasterise([label], (h + 2 * k, w + 2 * k), t * rasterio.Affine.translation(-k, -k))
+        surf = np.nan_to_num(_iou_surface(om, pm, k))
+        a, b = np.unravel_index(np.argmax(surf), surf.shape)
+        before, after = float(surf[k, k]), float(surf[a, b])
+        if after - before < FIT_MIN_GAIN:
+            return {**none, "iou_before": before, "iou_after": before}
+        return {"dx": int(b - k), "dy": int(a - k), "iou_before": before, "iou_after": after}
+
+    def to_geojson(self, key: Key, features: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The edited labels as GeoJSON features in lon/lat, cut to the tile. A label the editor drew has no osm_id."""
+        m = meta(key)
+        out = []
+        for f in features:
+            p = _polygon(f["rings"])
+            if p is None:
+                continue
+            g = _polygonal(shapely.make_valid(affine_transform(p, _to_lonlat(m.transform))))  # a crossed outline becomes its areas
+            g = None if g is None else clip_to_tile(g, m.tile_x, m.tile_y)
+            if g is None or g.is_empty:
+                continue
+            out.append({"type": "Feature", "properties": {"osm_id": f.get("osm_id"), "status": f.get("status")}, "geometry": mapping(g)})
+        return out
+
+
+def labels_path(out: Path, key: Key) -> Path:
+    return out / "labels" / f"{'_'.join(map(str, key))}.geojson"

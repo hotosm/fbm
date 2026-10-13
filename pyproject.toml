@@ -18,6 +18,7 @@ dependencies = [
 
 [project.scripts]
 filter-hot = "inference.filter:main"
+golden-set = "golden.app:main"
 predict-hot = "inference.predict:main"
 make-predictions = "predictions.cli:main"
 run-pipeline = "pipeline.run:main"
@@ -30,7 +31,7 @@ requires = ["uv_build>=0.11.0,<0.12.0"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-module-name = ["inference", "pipeline", "predictions", "training", "viewer"]
+module-name = ["golden", "inference", "pipeline", "predictions", "training", "viewer"]
 
 [dependency-groups]
 dev = [

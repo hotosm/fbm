@@ -158,7 +158,7 @@ def write_manifest(
     out: Path,
     projects: dict[int, dict[str, Any]],
     *,
-    version: int,
+    version: float,
     label: str,
     repo: str,
     commit: str | None = None,
