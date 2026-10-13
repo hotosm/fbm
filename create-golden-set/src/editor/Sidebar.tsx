@@ -14,6 +14,7 @@ const KEYS: [string, string][] = [
   ["wheel / space-drag", "zoom / pan; 0 shows the whole tile"],
   ["hold H", "hide the labels"],
   ["O / P / B", "model's buildings / probability / buttons"],
+  ["D", "sharper drone imagery, where the project has it"],
   ["Ctrl+Z / Ctrl+Shift+Z", "undo / redo"],
   ["Ctrl+Enter", "submit and open the next tile"],
 ];

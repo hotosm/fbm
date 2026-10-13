@@ -109,6 +109,9 @@ function useShortcuts(): void {
         case "p":
           s.set({ showProbability: !s.showProbability });
           break;
+        case "d":
+          s.set({ showDrone: !s.showDrone });
+          break;
         case "b":
           s.set({ showBadges: !s.showBadges });
           break;

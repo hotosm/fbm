@@ -3,6 +3,7 @@ import {
   Check,
   CheckCheck,
   Crosshair,
+  Drone,
   Eye,
   Flame,
   Hexagon,
@@ -130,6 +131,19 @@ export function Toolbar(): React.JSX.Element {
         active={s.showProbability}
         onClick={() => {
           s.set({ showProbability: !s.showProbability });
+        }}
+      />
+      <IconButton
+        icon={Drone}
+        label={
+          s.tile?.drone && s.tile.drone.zoom > 19
+            ? `Drone imagery, ${(s.tile.drone.metres_per_px * 100).toFixed(0)} cm/px (D)`
+            : "This project has no imagery sharper than the dataset's"
+        }
+        active={s.showDrone && (s.tile?.drone?.zoom ?? 19) > 19}
+        disabled={(s.tile?.drone?.zoom ?? 19) <= 19}
+        onClick={() => {
+          s.set({ showDrone: !s.showDrone });
         }}
       />
       <IconButton

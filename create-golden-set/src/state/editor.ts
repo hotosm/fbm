@@ -31,6 +31,7 @@ interface EditorState {
   view: View;
   showPredicted: boolean;
   showProbability: boolean;
+  showDrone: boolean;
   showBadges: boolean;
   hideLabels: boolean;
   note: string;
@@ -54,7 +55,9 @@ interface EditorState {
   setDraft: (draft: readonly Pt[]) => void;
   setView: (view: View) => void;
   set: (
-    patch: Partial<Pick<EditorState, "showPredicted" | "showProbability" | "showBadges" | "hideLabels" | "note">>,
+    patch: Partial<
+      Pick<EditorState, "showPredicted" | "showProbability" | "showDrone" | "showBadges" | "hideLabels" | "note">
+    >,
   ) => void;
   say: (message: string | null) => void;
   nudge: (dx: number, dy: number) => void;
@@ -83,6 +86,7 @@ export const useEditor = create<EditorState>((set, get) => ({
   view: HOME,
   showPredicted: true,
   showProbability: false,
+  showDrone: true,
   showBadges: true,
   hideLabels: false,
   note: "",

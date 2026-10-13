@@ -10,10 +10,18 @@ back is cut to the tile again when it is saved.
 The model's view comes from a prediction set (default unet-efficientnet): its buildings as polygons, and its building
 probability per pixel (`channels.parquet`, downloaded once, 0.8 GB). A label's signal is the mean probability over its
 pixels on the tile, which the editor uses to colour it.
+
+The dataset's images are the project's OpenAerialMap imagery at z19 (about 0.3 m/px). Most projects were flown by drone
+at 3-10 cm/px, so the editor can show the same imagery sharper: titiler tiles of the project's COG, as hot-map's OAM
+layer does, at the zoom where they stop gaining detail.
 """
 
 import io
+import json
+import logging
 import math
+import re
+import urllib.request
 from collections import defaultdict
 from functools import cached_property, lru_cache
 from pathlib import Path
@@ -36,7 +44,14 @@ from pipeline.predictions import REPO, PredictionSet
 from pipeline.steps.align_shift import MAX_SHIFT_M, MIN_SHIFT_GAIN, _iou_surface
 from predictions.format import LEVELS, unpack
 
+log = logging.getLogger(__name__)
+
 SIZE = 256
+# the project's COG, which tiles.openaerialmap.org redirects to; titiler sends CORS headers, so the browser can load its tiles
+OAM = re.compile(r"^https://tiles\.openaerialmap\.org/(.+)/\{z\}/\{x\}/\{y\}$")
+COG = "https://oin-hotosm-temp.s3.us-east-1.amazonaws.com/{}.tif"
+TITILER = "https://titiler.hotosm.org/cog"
+MAX_DRONE_ZOOM = 22  # 3.7 cm/px at the equator
 NEIGHBOURS = [(dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if (dx, dy) != (0, 0)]
 FIT_MIN_GAIN = 0.05  # a single label is only moved onto a predicted building when that fits it this much better
 
@@ -86,6 +101,26 @@ def metres_per_px(m: TileMeta) -> tuple[float, float]:
     return t.a * 111_320 * math.cos(math.radians(lat)), -t.e * 110_540
 
 
+def drone_imagery(imagery_url: str, metres_per_px_z19: float) -> dict[str, Any] | None:
+    """The project's imagery as titiler tiles: their URL template and the zoom (19..22) matching its native resolution."""
+    m = OAM.match(imagery_url)
+    if m is None:
+        return None
+    cog = COG.format(m.group(1))
+    try:
+        with urllib.request.urlopen(f"{TITILER}/info?url={cog}", timeout=30) as res:
+            info = json.load(res)
+    except OSError as e:
+        log.warning("no drone imagery info for %s: %s", cog, e)
+        return None
+    west, south, east, north = info["bounds"]
+    native = (east - west) / info["width"]
+    if "4326" in str(info.get("crs")):  # degrees
+        native *= 111_320 * math.cos(math.radians((south + north) / 2))
+    zoom = 19 + max(0, min(MAX_DRONE_ZOOM - 19, round(math.log2(metres_per_px_z19 / native))))
+    return {"url": f"{TITILER}/tiles/WebMercatorQuad/{{z}}/{{x}}/{{y}}@1x?url={cog}", "zoom": zoom, "metres_per_px": native}
+
+
 class TileSource:
     """The tiles of a dataset version with the labels, predictions and probabilities the editor shows."""
 
@@ -93,6 +128,7 @@ class TileSource:
         self.ds = ds
         self.predictions = PredictionSet(prediction_set)
         keys = ds.keys.to_pydict()
+        self._drone: dict[int, dict[str, Any] | None] = {}
         self.row_of: dict[Key, int] = {k: i for i, k in enumerate(zip(keys["project_id"], keys["tile_x"], keys["tile_y"], strict=True))}
 
     # ------------------------------------------------------------ reading
@@ -208,10 +244,17 @@ class TileSource:
             "key": key_str(key),
             "size": SIZE,
             "metres_per_px": metres_per_px(m),
+            "drone": self.drone(project, metres_per_px(m)[0]),
             "labels": labels,
             "predicted": predicted,
             "neighbours": [[dx, dy] for dx, dy in NEIGHBOURS if (project, x + dx, y + dy) in self.row_of],
         }
+
+    def drone(self, project: int, metres_per_px_z19: float) -> dict[str, Any] | None:
+        """The project's drone imagery, looked up once per project."""
+        if project not in self._drone:
+            self._drone[project] = drone_imagery(self.ds.projects[project]["imagery_url"], metres_per_px_z19)
+        return self._drone[project]
 
     # ------------------------------------------------------------ what the editor sends back
 

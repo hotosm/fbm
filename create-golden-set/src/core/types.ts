@@ -35,6 +35,8 @@ export interface TilePayload {
   readonly note: string;
   readonly size: number;
   readonly metres_per_px: readonly [number, number];
+  // the project's own (mostly drone) imagery as titiler tiles, at the zoom where it stops gaining detail (19: none sharper)
+  readonly drone: { readonly url: string; readonly zoom: number; readonly metres_per_px: number } | null;
   readonly labels: readonly {
     readonly osm_id: number | null;
     readonly rings: Rings;
