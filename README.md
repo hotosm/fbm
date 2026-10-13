@@ -87,8 +87,8 @@ dropped at the first step that returns `drop=True`.
 
 ## Dataset layout (`src/pipeline/layout.py`)
 
-The pipeline reads, and writes, a dataset version in one layout. Versions are numbered 0, 1, 2, ... and version n is
-the tag `v<n>` of `LundAISociety/hot-building-segmentation`; version 0 is the original
+The pipeline reads, and writes, a dataset version in one layout. Versions are numbered v0.0, v0.1, v0.2, ... and each is
+a tag of `LundAISociety/hot-building-segmentation`; v0.0 is the original
 [hotosm/vhr-building-segmentation](https://huggingface.co/datasets/hotosm/vhr-building-segmentation) data.
 
 ```
@@ -103,7 +103,7 @@ tiles. `labels` lists the buildings on the tile, each cut to the tile: `osm_id`,
 
 ```bash
 uv run run-pipeline --dataset build/v0 --split train --sample 100 --out outputs/try   # a quick trial on 100 tiles
-uv run run-pipeline --dataset build/v0 --out outputs/v1                               # every split: the next version
+uv run run-pipeline --dataset build/v0 --out outputs/v0.2                             # every split: the next version
 ```
 
 The output folder is itself a dataset version: `manifest.json`, `README.md` and `tiles/<split>-<n>.parquet` with only the
@@ -115,7 +115,7 @@ Upload it with
 
 ```bash
 uv run hf auth login                                      # once, with a write token
-uv run python scripts/upload_hf.py outputs/v1 "Cleaned labels via pipeline"
+uv run python scripts/upload_hf.py outputs/v0.2 "Cleaned labels via pipeline"
 ```
 
 This replaces the files of `main` of `LundAISociety/hot-building-segmentation` (`DATASET_REPO`) with the version and tags the
@@ -134,15 +134,36 @@ error: make predictions for the dataset version first (`make-predictions`). A st
 
 ### Steps
 
-- `align_shift`: measures the whole-pixel translation (within ±6 m) of a tile's labels that maximises tile IoU against
-  the model's predicted buildings (from the prediction set), if it gains at least 0.02 IoU. Confidence is the IoU after that shift.
-  Ported from `best_shift` in dinov3-hot `notebooks/Categories.ipynb`. About 5 ms/tile (1000 tiles of build/v0 in 5 s with the
-  polygons cached; the first run also downloads them).
+In order:
 
-The step only measures. When every tile is done, `pipeline.realign` moves the labels: a tile's shift is the weighted median
-of the measurements within one tile of it (weighed by IoU), and each building moves by the shift of the tile holding most
-of it, as one piece, so buildings that cross a tile border are not torn apart and a part pushed over a border enters the
-next tile. A building whose shift is zero keeps its stored pieces exactly. `realign.csv` lists the shifts applied.
+- `nested`: removes small labels that lie inside a larger one (slivers, stray clicks).
+- `align_shift`: measures the whole-pixel translation (within ±6 m) of a tile's labels that maximises IoU against the
+  predicted buildings, if it gains at least 0.02 IoU. It only measures.
+- `realign`, then `refine`: when every tile is done, `pipeline.realign` moves the labels. A tile gets the weighted
+  median of the shifts measured around it and each building moves with the tile holding most of it, so buildings that
+  cross a tile border stay whole. `pipeline.refine` then corrects single tiles and buildings where an ensemble of
+  models (`ENSEMBLE` in `refine.py`) agrees that the shift is wrong. `realign.csv` lists the shifts applied.
+- `nodata`: cuts labels off the black padding at the edge of the imagery. It is a final step (`pipeline/final.py`) and
+  always runs last.
+
+```bash
+uv run run-pipeline --dataset build/v0 --out build/v0.2    # v0.2 is built from v0.0, never from a later version
+```
+
+## Training and predictions
+
+```bash
+uv run train-hot LundAISociety/hot-building-segmentation --revision v0.2 --runpod --seed 0 --third vector
+uv run --with torch --with transformers make-predictions by-dataset --weights <decoder.pt> --third vector \
+    --id <id> --label "<name>" --trained-on v0.2
+uv run score-predictions outputs/predictions/* --labels v0.2
+```
+
+`--third` is what the decoder predicts after interior and perimeter: `contact` (dams between touching buildings, as in
+v0.0 and v0.1) or `vector` (the unit vector towards the building centre, which `inference/postprocess.py` follows to
+split buildings, as in Cellpose). Models and predictions are on the hub:
+[models](https://huggingface.co/LundAISociety/dinov3-building-segmenter-by-dataset),
+[predictions and scores](https://huggingface.co/datasets/LundAISociety/hot-building-predictions).
 
 Realign then moves single buildings further (`pipeline.label_shift`): a label that, where the tile shift put it, matches no
 predicted building with IoU 0.75, but fits the predicted building it lies on most at IoU >= 0.8 after a whole-pixel
