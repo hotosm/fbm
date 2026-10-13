@@ -8,8 +8,8 @@ import {
   bbox,
   boxCenter,
   centroid,
+  coveredBy,
   insertPoint,
-  overlaps,
   type Pt,
   rectFrom3,
   removePoint,
@@ -45,6 +45,7 @@ type Gesture =
   | { kind: "vertex"; id: string; ring: number; index: number; rings: Rings; moved: boolean };
 
 const SNAP = Math.PI / 12; // shift snaps a rotation to 15°
+const LABELLED_SHARE = 0.3; // a predicted building this much covered by labels counts as labelled: no "+"
 
 export function Canvas(): React.JSX.Element {
   const s = useEditor();
@@ -114,8 +115,18 @@ export function Canvas(): React.JSX.Element {
 
   const u = view.w / px; // tile px per screen px: handles keep their size on screen at any zoom
 
+  // a predicted building gets a "+" unless labels already cover a good part of it: a neighbour's label that only
+  // touches it does not count
   const unlabelled = useMemo(
-    () => s.predicted.filter((p) => p.onTile && !labels.some((l) => overlaps(l.rings, p.rings))),
+    () =>
+      s.predicted.filter(
+        (p) =>
+          p.onTile &&
+          coveredBy(
+            p.rings,
+            labels.map((l) => l.rings),
+          ) < LABELLED_SHARE,
+      ),
     [s.predicted, labels],
   );
 

@@ -14,7 +14,7 @@ export interface View {
   readonly w: number; // the view is square: w x w tile pixels
 }
 
-export const MARGIN = 40; // tile px of the neighbouring tiles shown around the tile
+export const MARGIN = 4; // tile px of the neighbouring tiles shown around the tile: the tile fills almost all the view
 export const HOME: View = { x: -MARGIN, y: -MARGIN, w: 256 + 2 * MARGIN };
 const HISTORY = 200;
 

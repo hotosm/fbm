@@ -56,6 +56,12 @@ TITILER = "https://titiler.hotosm.org/cog"
 MAX_DRONE_ZOOM = 22  # 3.7 cm/px at the equator
 NEIGHBOURS = [(dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if (dx, dy) != (0, 0)]
 FIT_MIN_GAIN = 0.05  # a single label is only moved onto a predicted building when that fits it this much better
+# a predicted building is shown regularised: its minimum rotated rectangle when that covers it this well (IoU), else its
+# outline simplified by REGULAR_TOL_PX and with the edges within REGULAR_ANGLE of its main directions made square to them
+REGULAR_RECT_IOU = 0.85
+REGULAR_TOL_PX = 1.5
+REGULAR_ANGLE = math.radians(20)
+REGULAR_MIN_IOU = 0.8  # a regularised outline that strays further from the model's is not used
 
 
 def key_str(key: Key) -> str:
@@ -151,6 +157,78 @@ def drone_projects(ds: Dataset) -> dict[int, float | None]:
 
     with ThreadPoolExecutor(16) as pool:
         return dict(pool.map(one, ds.projects.items()))
+
+
+def _iou(a: BaseGeometry, b: BaseGeometry) -> float:
+    union = a.union(b).area
+    return a.intersection(b).area / union if union else 0.0
+
+
+def _square_ring(ring: np.ndarray, angle: float) -> np.ndarray | None:
+    """The closed `ring` (first point repeated) with its edges near `angle` or square to it made exactly so: each run of
+    such edges becomes one line through their length-weighted middle, other edges stay as they are, and the corners are
+    where consecutive lines meet. None when it can't be done (too few edges, near-parallel neighbours)."""
+    c, s = math.cos(angle), math.sin(angle)
+    p = ring[:-1] @ np.array([[c, -s], [s, c]])  # rotated so the main direction is x
+    n = len(p)
+    if n < 3:
+        return None
+    d = np.roll(p, -1, axis=0) - p
+    length = np.hypot(d[:, 0], d[:, 1])
+    theta = np.arctan2(d[:, 1], d[:, 0]) % math.pi
+    kind = np.where(np.minimum(theta, math.pi - theta) < REGULAR_ANGLE, 0, np.where(abs(theta - math.pi / 2) < REGULAR_ANGLE, 1, 2))
+    # runs of consecutive edges of the same axis (0 = x, 1 = y), starting where a run begins
+    start = next((i for i in range(n) if kind[i] == 2 or kind[i] != kind[i - 1]), None)
+    if start is None:
+        return None
+    lines: list[tuple[int, np.ndarray, np.ndarray]] = []  # (kind, a point on the line, its direction)
+    i = 0
+    while i < n:
+        j = (start + i) % n
+        if kind[j] == 2:
+            lines.append((2, p[j], d[j]))
+            i += 1
+            continue
+        run = [j]
+        while i + len(run) < n and kind[(start + i + len(run)) % n] == kind[j]:
+            run.append((start + i + len(run)) % n)
+        w = length[run]
+        mid = (p[run] + d[run] / 2).T @ w / w.sum()
+        lines.append((int(kind[j]), mid, np.array([1.0, 0.0]) if kind[j] == 0 else np.array([0.0, 1.0])))
+        i += len(run)
+    if len(lines) < 3:
+        return None
+    corners = []
+    for (_, a, u), (_, b, v) in zip(lines, lines[1:] + lines[:1], strict=True):
+        cross = u[0] * v[1] - u[1] * v[0]
+        if abs(cross) < math.sin(REGULAR_ANGLE) * np.hypot(*u) * np.hypot(*v):
+            return None
+        t = ((b[0] - a[0]) * v[1] - (b[1] - a[1]) * v[0]) / cross
+        corners.append(a + t * u)
+    out = np.array(corners) @ np.array([[c, s], [-s, c]])
+    return np.vstack([out, out[:1]])
+
+
+def regularise(g: BaseGeometry) -> BaseGeometry:
+    """A predicted building with fewer, squarer corners than the model's pixel outline (see REGULAR_*)."""
+    out = []
+    for p in shapely.get_parts(g):
+        if p.geom_type != "Polygon" or p.is_empty:
+            continue
+        rect = shapely.minimum_rotated_rectangle(p)
+        if rect.geom_type != "Polygon":  # a sliver
+            out.append(p)
+            continue
+        if _iou(p, rect) >= REGULAR_RECT_IOU:
+            out.append(rect)
+            continue
+        simple = p.simplify(REGULAR_TOL_PX, preserve_topology=True)
+        x, y = np.asarray(rect.exterior.coords)[:2].T
+        angle = math.atan2(y[1] - y[0], x[1] - x[0])
+        rings = [_square_ring(np.asarray(r.coords), angle) for r in (simple.exterior, *simple.interiors)]
+        square = None if rings[0] is None else Polygon(rings[0], [r for r in rings[1:] if r is not None]).simplify(0)
+        out.append(square if square is not None and square.is_valid and _iou(p, square) >= REGULAR_MIN_IOU else simple)
+    return shapely.union_all(out) if len(out) > 1 else (out[0] if out else g)
 
 
 class TileSource:
@@ -269,7 +347,7 @@ class TileSource:
         predicted = [
             {"rings": rings, "on_tile": on_tile}
             for g, on_tile in self.predicted(key)
-            for rings in _rings(affine_transform(g, to_px))
+            for rings in _rings(regularise(affine_transform(g, to_px)))
         ]
         project, x, y = key
         return {

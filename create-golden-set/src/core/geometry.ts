@@ -114,6 +114,27 @@ export function overlaps(a: Rings, b: Rings): boolean {
   );
 }
 
+// the share of polygon a's area that lies inside any of `others`, sampled on a grid of about `n` x `n` points over a
+export function coveredBy(a: Rings, others: readonly Rings[], n = 24): number {
+  const b = bbox(a);
+  const near = others.filter((o) => {
+    const ob = bbox(o);
+    return !(ob.x1 < b.x0 || b.x1 < ob.x0 || ob.y1 < b.y0 || b.y1 < ob.y0);
+  });
+  if (!near.length) return 0;
+  const step = Math.max(b.x1 - b.x0, b.y1 - b.y0) / n || 1;
+  let inside = 0,
+    covered = 0;
+  for (let y = b.y0 + step / 2; y < b.y1; y += step) {
+    for (let x = b.x0 + step / 2; x < b.x1; x += step) {
+      if (!contains(a, [x, y])) continue;
+      inside++;
+      if (near.some((o) => contains(o, [x, y]))) covered++;
+    }
+  }
+  return inside ? covered / inside : 0;
+}
+
 export function withPoint(rings: Rings, ring: number, index: number, p: Pt): Rings {
   return rings.map((r, i) => (i === ring ? r.map((q, j) => (j === index ? p : q)) : r));
 }

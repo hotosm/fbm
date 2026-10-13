@@ -5,6 +5,7 @@ import {
   bbox,
   centroid,
   contains,
+  coveredBy,
   insertPoint,
   overlaps,
   rectFrom3,
@@ -68,5 +69,11 @@ describe("geometry", () => {
   it("tells overlapping polygons apart", () => {
     expect(overlaps(square, translate(square, 5, 5))).toBe(true);
     expect(overlaps(square, translate(square, 20, 0))).toBe(false);
+  });
+
+  it("measures how much of a polygon others cover", () => {
+    expect(coveredBy(square, [translate(square, 5, 0)])).toBeCloseTo(0.5, 1);
+    expect(coveredBy(square, [translate(square, 9, 0)])).toBeLessThan(0.15);
+    expect(coveredBy(square, [translate(square, 20, 0)])).toBe(0);
   });
 });
