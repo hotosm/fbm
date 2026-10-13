@@ -148,10 +148,13 @@ of it, as one piece, so buildings that cross a tile border are not torn apart an
 next tile. A building whose shift is zero keeps its stored pieces exactly. `realign.csv` lists the shifts applied.
 
 Realign then moves single buildings further (`pipeline.label_shift`): a label that, where the tile shift put it, matches no
-predicted building with IoU 0.75, but one at IoU >= 0.8 after a whole-pixel translation of at least 1 m (within ±6 m), is
-moved onto it, unless another label already sits on that building or the label would reach a tile outside the dataset.
-`label_shift.csv` lists them. It needs the predictions, so it runs whenever `align_shift` does. On 2000 validation tiles
-of one project it moves 102 of 4660 labels, on 200 random tiles 16 of 2188.
+predicted building with IoU 0.75, but fits the predicted building it lies on most at IoU >= 0.8 after a whole-pixel
+translation of at least 1 m (within ±6 m), is moved onto it, only when the move is unambiguous: the best shift beats any
+shift 1.5 m or more from it by 0.1 IoU, and no other predicted building in reach fits the label at IoU 0.6. It is not
+moved when another label already sits on that building (IoU >= 0.3 or covering a quarter of it), when the move would add
+overlap with another label, or when the label would reach a tile outside the dataset. `label_shift.csv` lists them. It
+needs the predictions, so it runs whenever `align_shift` does. On a sample of 10,000 buildings of v1 it moves 89; on the
+same sample unet-efficientnet makes the same move on its own for 79% of them, and none lands on another unet building.
 
 ## Viewer (`src/viewer`)
 
