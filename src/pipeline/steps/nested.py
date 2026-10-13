@@ -5,8 +5,8 @@ that label is at least MIN_HOST_RATIO times larger. A small label on its own is 
 polygon is often a hut, which the model already finds poorly, so it isn't judged by its size alone. A hole in the
 larger label (a courtyard) is not inside it, so a shed in a courtyard is kept.
 
-The size ratio leaves two outlines of about the same size to `dedup` (which takes pairs within 0.7 of each other), so the
-two steps don't decide the same pair. The rule is geometric only, without the model.
+The size ratio keeps two outlines of about the same size (two copies of one building): which one is right is not a
+question of size. The rule is geometric only, without the model.
 
 Confidence is the fraction of the tile's labels that were kept (1.0 for a tile without labels). Tiles are never dropped.
 `info` has `removed`, the osm_ids of the removed labels.

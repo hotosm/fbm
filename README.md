@@ -126,17 +126,14 @@ Tiles are processed in chunks of `--batch` (default 64), the next chunk being re
 
 No model runs in the pipeline. Steps that need to know what a model sees read it from a prediction set of
 [LundAISociety/hot-building-predictions](https://huggingface.co/datasets/LundAISociety/hot-building-predictions) through
-`pipeline.predictions.PredictionSet`: only the set's `polygons.parquet` is downloaded (62 MB for the default), the buildings of a tile
-are looked up by its key and rasterised on the tile's grid. `--predictions <id>` picks the set (default `asymmetric-loss`, the output
-of the model pinned in `inference.model`; `REVISION` in `pipeline/predictions.py` pins the repo). A tile that the set does not cover is an
+`pipeline.predictions.PredictionSet`: only the set's `polygons.parquet` is downloaded (74 MB for the default), the buildings of a tile
+are looked up by its key and rasterised on the tile's grid. `--predictions <id>` picks the set (default `unet-efficientnet`, the U-Net
+EfficientNet's; `asymmetric-loss` is the output of the model pinned in `inference.model`; `REVISION` in `pipeline/predictions.py` pins the repo). A tile that the set does not cover is an
 error: make predictions for the dataset version first (`make-predictions`). A step that needs predictions is a class that takes the
 `PredictionSet` (see `AlignShift`) and is added in `default_steps` in `src/pipeline/run.py`.
 
 ### Steps
 
-- `image_quality`: drops tiles that are mostly no-data padding (pure black/white, > 10%) or covered by bright,
-  colourless haze/cloud (> 25%). Also records sharpness and contrast, which don't drop anything: their lowest
-  values are mostly empty fields, not bad imagery. On 1000 train tiles it drops 6 (4 no-data, 2 haze).
 - `align_shift`: measures the whole-pixel translation (within ±6 m) of a tile's labels that maximises tile IoU against
   the model's predicted buildings (from the prediction set), if it gains at least 0.02 IoU. Confidence is the IoU after that shift.
   Ported from `best_shift` in dinov3-hot `notebooks/Categories.ipynb`. About 5 ms/tile (1000 tiles of build/v0 in 5 s with the

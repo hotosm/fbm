@@ -5,12 +5,13 @@ The pipeline runs no model: steps that compare the labels with what a model sees
 cover is an error rather than a silent gap. Only `polygons.parquet` is read (tens of MB, the 32-level channels are GBs): the
 buildings as polygons in lon/lat, rasterised on the tile's own grid.
 
-`PREDICTION_SET` is the set the pipeline uses, the output of the model in `inference.model`; `REVISION` pins the repo to a commit.
+`PREDICTION_SET` is the set the pipeline uses by default, the U-Net EfficientNet's; `REVISION` pins the repo to a commit.
 """
 
 from functools import cached_property
 
 import numpy as np
+import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import shapely
@@ -22,7 +23,7 @@ from pipeline.dataset import rasterise
 
 REPO = "LundAISociety/hot-building-predictions"
 REVISION = "baa57c99eaacba6e767b73ec1aa69735022751ce"
-PREDICTION_SET = "asymmetric-loss"
+PREDICTION_SET = "unet-efficientnet"
 
 
 class PredictionSet:
@@ -32,14 +33,17 @@ class PredictionSet:
         self.id, self.repo, self.revision = prediction_id, repo, revision
 
     @cached_property
-    def _tiles(self) -> tuple[dict[tuple[int, int, int], int], np.ndarray, np.ndarray]:
-        """Row of each tile key, and the buildings of all tiles as one flat WKB array with the offsets that cut it per tile."""
+    def _tiles(self) -> tuple[dict[tuple[int, int, int], int], np.ndarray, pa.BinaryArray, np.ndarray]:
+        """Row of each tile key, and the buildings of all tiles as one flat WKB array (and whether the tile border cut
+        each) with the offsets that cut it per tile. The WKB stays in arrow's buffers, a fraction of the memory of a
+        Python object per building, and is read per tile."""
         path = hf_hub_download(self.repo, f"predictions/{self.id}/polygons.parquet", repo_type="dataset", revision=self.revision)
         table = pq.read_table(path, columns=["project_id", "tile_x", "tile_y", "instances"])
         keys = zip(*(table[c].to_pylist() for c in ("project_id", "tile_x", "tile_y")), strict=True)
         instances = table["instances"].combine_chunks()
-        wkb = pc.struct_field(instances.values, "geometry").to_numpy(zero_copy_only=False)
-        return {key: row for row, key in enumerate(keys)}, instances.offsets.to_numpy(), wkb
+        wkb = pc.struct_field(instances.values, "geometry")
+        clipped = pc.struct_field(instances.values, "is_clipped").to_numpy(zero_copy_only=False)
+        return {key: row for row, key in enumerate(keys)}, instances.offsets.to_numpy(), wkb, clipped
 
     def __getstate__(self) -> dict:
         """Without the loaded polygons, so a set sent to a worker process is small; the worker loads them itself."""
@@ -50,10 +54,15 @@ class PredictionSet:
 
     def buildings(self, key: tuple[int, int, int]) -> list[BaseGeometry]:
         """The buildings the model found on tile `key` (project_id, tile_x, tile_y), in lon/lat."""
-        rows, offsets, wkb = self._tiles
+        return self.pieces(key)[0]
+
+    def pieces(self, key: tuple[int, int, int]) -> tuple[list[BaseGeometry], list[bool]]:
+        """The buildings on tile `key` as `buildings` gives them, and for each whether the tile border cut it."""
+        rows, offsets, wkb, clipped = self._tiles
         if key not in rows:
             raise KeyError(f"prediction set {self.id!r} has no tile {key}: make predictions for this dataset version first")
-        return list(shapely.from_wkb(wkb[offsets[rows[key]] : offsets[rows[key] + 1]]))
+        start, end = offsets[rows[key]], offsets[rows[key] + 1]
+        return list(shapely.from_wkb(wkb[start:end].to_numpy(zero_copy_only=False))), [bool(c) for c in clipped[start:end]]
 
     def mask(self, meta: TileMeta) -> np.ndarray:
         """True where the model sees a building, on the pixel grid of the tile."""

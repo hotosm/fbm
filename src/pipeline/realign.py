@@ -10,17 +10,19 @@ each tile's pieces by that tile's shift tears such buildings apart. Instead, wit
 2. A building has one shift, that of the tile holding most of its area. Its pieces are joined, moved together, and cut
    to the tiles again, so a part that crosses a border moves into the neighbouring tile, as long as that tile is in the
    dataset.
-3. With the model's predictions at hand, a single building that one more translation lines up closely with a building
-   the model found is moved further (`pipeline.label_shift`, which lists them in `label_shift.csv`).
+
+Given an `Ensemble` of prediction sets, `pipeline.refine` then corrects both where the models agree: a tile whose own
+confident measurement fits them better than the smoothed shift keeps its own, and a single building moves on by a few
+metres onto the building the models see.
 
 A building whose shift is zero keeps its stored pieces exactly, and a file with no changed tile is copied as it is.
-`realign.csv` in the output lists the smoothed shift of every tile that has one.
+`realign.csv` in the output lists the shift of every tile that has one (`own` when it kept its own measurement), and
+`refine.csv` the buildings that moved on from their tile's shift.
 """
 
 import csv
 import json
 import math
-import os
 import shutil
 from collections import defaultdict
 from pathlib import Path
@@ -30,12 +32,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import shapely
 from shapely import wkb
+from shapely.geometry.base import BaseGeometry
 
-from pipeline import label_shift
 from pipeline.base import Building
-from pipeline.label_shift import BuildingKey
 from pipeline.layout import BUILDING, KEY, SCHEMA, clip_to_tile, to_pieces, write_part
-from pipeline.predictions import PredictionSet
+from pipeline.refine import Ensemble, building_moves, own_shifts, translate
 from pipeline.tile import tile_bounds, tile_x, tile_y
 
 OWN_WEIGHT = 2.0  # a tile's own measurement against each neighbour's
@@ -99,39 +100,65 @@ def _piece_area(piece: dict[str, Any]) -> float:
     return float(shapely.area(wkb.loads(piece["geometry"])))
 
 
-Parts = list[tuple[Key, dict[str, Any]]]  # the stored pieces of one building, with the tile of each
-
-
-def read_labels(files: list[Path]) -> dict[Key, list[dict[str, Any]]]:
-    """The stored pieces of every tile in `files`."""
+def realign(stage: Path, out: Path, results_csv: Path, ensemble: Ensemble | None = None) -> dict[str, int]:
+    """Write the tile files of `stage/tiles` to `out/tiles` with the labels moved as described above; returns counts."""
+    files = sorted((stage / "tiles").glob("*.parquet"))
     tiles: dict[Key, list[dict[str, Any]]] = {}
     for path in files:
         for row in pq.read_table(path, columns=[*KEY, "labels"]).to_pylist():
             tiles[(row["project_id"], row["tile_x"], row["tile_y"])] = row["labels"]
-    return tiles
-
-
-def by_building(tiles: dict[Key, list[dict[str, Any]]]) -> dict[BuildingKey, tuple[Key, Parts]]:
-    """Every building's home (the tile holding most of it) and pieces."""
-    pieces: dict[BuildingKey, Parts] = defaultdict(list)
+    measured = measured_shifts(results_csv) if results_csv.exists() else {}
+    shifts = smooth(measured, set(tiles))
+    pieces: dict[tuple[int, int], list[tuple[Key, dict[str, Any]]]] = defaultdict(list)  # (project, osm_id) -> its pieces
     for key, labels in tiles.items():
         for piece in labels:
             pieces[(key[0], piece["osm_id"])].append((key, piece))
-    return {b: (parts[0][0] if len(parts) == 1 else max(parts, key=lambda kp: _piece_area(kp[1]))[0], parts) for b, parts in pieces.items()}
+    # every building whole, and its home: the tile holding most of it, whose shift it takes
+    whole: dict[tuple[int, int], tuple[Key, BaseGeometry]] = {}
+    for (project, osm_id), parts in pieces.items():
+        home = parts[0][0] if len(parts) == 1 else max(parts, key=lambda kp: _piece_area(kp[1]))[0]
+        geometry = shapely.union_all([wkb.loads(p["geometry"]) for _, p in parts]) if len(parts) > 1 else wkb.loads(parts[0][1]["geometry"])
+        whole[(project, osm_id)] = (home, geometry)
 
+    smoothed = dict(shifts)
+    own: dict[Key, Shift] = {}
+    if ensemble is not None:
+        by_home: dict[Key, list[BaseGeometry]] = defaultdict(list)
+        for home, geometry in whole.values():
+            by_home[home].append(geometry)
+        own = own_shifts(ensemble, shifts, measured, by_home)
+        for key, shift in own.items():
+            if shift == (0.0, 0.0):
+                shifts.pop(key, None)
+            else:
+                shifts[key] = shift
 
-def move_buildings(
-    files: list[Path], tiles: dict[Key, list[dict[str, Any]]], buildings: dict[BuildingKey, tuple[Key, Parts]], moves: dict[BuildingKey, tuple[float, float]], out: Path
-) -> dict[str, int]:
-    """Write the tile files `files` (holding `tiles`) to `out/tiles` with each building of `moves` moved by its (lon, lat)
-    offset in degrees: its pieces joined, moved and cut to the tiles again, so a part that crosses a border enters the
-    neighbouring tile if it is in `tiles`. `out/tiles` may be where `files` are. Returns counts."""
+    # every building where its tile's shift puts it: home tile, outline, and whether that moved it
+    placed: dict[tuple[int, int], tuple[Key, BaseGeometry, bool]] = {}
+    for building, (home, geometry) in whole.items():
+        if (shift := shifts.get(home)) is not None:
+            geometry = shapely.affinity.translate(geometry, *_degrees(shift, home[1], home[2]))
+        placed[building] = (home, geometry, shift is not None)
+    refined: dict[tuple[int, int], Any] = {}
+    if ensemble is not None:
+        # each building may also start where the smoothed shift or no shift would put it, as offsets from where it is
+        starts, back = {}, {}
+        for building, (home, _, _) in placed.items():
+            now, before = shifts.get(home, (0.0, 0.0)), smoothed.get(home, (0.0, 0.0))
+            starts[building] = [(a[0] - now[0], a[1] - now[1]) for a in {before, (0.0, 0.0)} - {now}]
+            if home in own:  # its tile's shift was replaced: it may go back to the smoothed one
+                back[building] = (before[0] - now[0], before[1] - now[1])
+        refined = building_moves(ensemble, {b: (home, g) for b, (home, g, _) in placed.items()}, starts, back)
+
     removed: set[tuple[Key, int]] = set()
     added: dict[Key, list[dict[str, Any]]] = defaultdict(list)
-    crossed = 0
-    for (project, osm_id), (dx, dy) in moves.items():
-        _, parts = buildings[(project, osm_id)]
-        geometry = shapely.affinity.translate(shapely.union_all([wkb.loads(p["geometry"]) for _, p in parts]), dx, dy)
+    moved = crossed = 0
+    for (project, osm_id), parts in pieces.items():
+        home, geometry, shifted = placed[(project, osm_id)]
+        if (project, osm_id) in refined:
+            geometry = translate(geometry, refined[(project, osm_id)].shift)
+        elif not shifted:
+            continue
         removed.update((key, osm_id) for key, _ in parts)
         west, south, east, north = geometry.bounds
         for x in range(tile_x(west), tile_x(east) + 1):
@@ -139,6 +166,7 @@ def move_buildings(
                 if (project, x, y) not in tiles or (cut := clip_to_tile(geometry, x, y)) is None:
                     continue
                 added[(project, x, y)].extend(to_pieces([Building(osm_id, cut)], x, y))
+        moved += 1
         crossed += len(parts) > 1
 
     changed = {key for key, _ in removed} | set(added)
@@ -148,45 +176,23 @@ def move_buildings(
         table = pq.read_table(path)
         keys = list(zip(*(table.column(k).to_pylist() for k in KEY), strict=True))
         if not changed.intersection(keys):
-            if path.resolve() != (out / "tiles" / path.name).resolve():
-                shutil.copy2(path, out / "tiles" / path.name)
+            shutil.copy2(path, out / "tiles" / path.name)
             continue
         labels = [
             [p for p in tiles[k] if (k, p["osm_id"]) not in removed] + sorted(added.get(k, []), key=lambda p: p["osm_id"])
             for k in keys
         ]
         table = table.set_column(table.schema.get_field_index("labels"), "labels", pa.array(labels, type=pa.list_(BUILDING)))
-        tmp = out / "tiles" / f"{path.stem}.tmp"
-        write_part(table.replace_schema_metadata(SCHEMA.metadata), tmp)
-        os.replace(tmp, out / "tiles" / path.name)
+        write_part(table.replace_schema_metadata(SCHEMA.metadata), out / "tiles" / path.name)
         rewritten += 1
-    return {"buildings_moved": len(moves), "across_tiles": crossed, "files_rewritten": rewritten}
-
-
-def realign(stage: Path, out: Path, results_csv: Path, predictions: PredictionSet | None = None) -> dict[str, int]:
-    """Write the tile files of `stage/tiles` to `out/tiles` with the labels moved as described above, each building
-    further by `label_shift` when `predictions` are given; returns counts."""
-    files = sorted((stage / "tiles").glob("*.parquet"))
-    tiles = read_labels(files)
-    shifts = smooth(measured_shifts(results_csv), set(tiles)) if results_csv.exists() else {}
-    buildings = by_building(tiles)
-    moves = {b: _degrees(shifts[home], home[1], home[2]) for b, (home, _) in buildings.items() if home in shifts}
-    refined = {}
-    if predictions is not None:
-        homes = {b: home for b, (home, _) in buildings.items()}
-        shapes = {
-            b: shapely.affinity.translate(shapely.union_all([wkb.loads(p["geometry"]) for _, p in parts]), *moves.get(b, (0.0, 0.0)))
-            for b, (_, parts) in buildings.items()
-        }
-        refined = label_shift.refine(shapes, homes, set(tiles), predictions)
-        for b, r in refined.items():
-            dx, dy = moves.get(b, (0.0, 0.0))
-            moves[b] = (dx + r["dx"], dy + r["dy"])
-        label_shift.write_csv(out / "label_shift.csv", refined, homes)
-    counts = move_buildings(files, tiles, buildings, moves, out)
 
     with (out / "realign.csv").open("w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["project_id", "tile_x", "tile_y", "east_m", "north_m"])
-        writer.writerows([*key, *shift] for key, shift in sorted(shifts.items()))
-    return {"tiles_with_shift": len(shifts), "labels_refined": len(refined), **counts}
+        writer.writerow(["project_id", "tile_x", "tile_y", "east_m", "north_m", "own"])
+        writer.writerows([*key, *shift, key in own] for key, shift in sorted(shifts.items()))
+    with (out / "refine.csv").open("w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["project_id", "osm_id", "tile_x", "tile_y", "east_m", "north_m", "iou_before", "iou_after"])
+        writer.writerows([*b, *placed[b][0][1:], *m.shift, m.iou_before, m.iou_after] for b, m in sorted(refined.items()))
+    return {"tiles_with_shift": len(shifts), "tiles_own_shift": len(own), "buildings_moved": moved, "buildings_refined": len(refined),
+            "across_tiles": crossed, "files_rewritten": rewritten}

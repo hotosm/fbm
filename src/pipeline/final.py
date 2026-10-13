@@ -1,0 +1,53 @@
+"""Run the final steps over the tile files of a run, after the labels are moved and the cell steps ran.
+
+A final step is a tile step (`pipeline.base.Step`) that must see the labels where they end up, such as `nodata`, which
+cuts labels out of the black padding: run before the labels are moved, a shift could put a label back onto it. Final
+steps change labels but never drop a tile. A file whose labels no step changed is left as it is. `final.csv` has a row
+per tile: key, <step>_confidence..., <step>_info... as in results.csv.
+"""
+
+import csv
+import json
+import os
+from pathlib import Path
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from pipeline.base import Step
+from pipeline.cells import _tile
+from pipeline.layout import BUILDING, KEY, SCHEMA, to_pieces, write_part
+
+
+def run_final(out_dir: Path, steps: list[Step]) -> int:
+    """Run `steps` over every tile in `out_dir/tiles`, rewriting the files whose labels changed. Returns how many tiles
+    changed."""
+    if not steps:
+        return 0
+    names = [step.__module__.rsplit(".", 1)[-1] for step in steps]
+    rows_out = [["project_id", "tile_x", "tile_y", *(f"{n}_confidence" for n in names), *(f"{n}_info" for n in names)]]
+    changed = 0
+    for path in sorted((out_dir / "tiles").glob("*.parquet")):
+        table = pq.read_table(path)
+        labels, file_changed = [], False
+        for row in table.select([*KEY, "image", "labels"]).to_pylist():
+            tile = _tile(row, path.stem.split("-")[0])
+            buildings, confidences, infos = tile.buildings, [], []
+            for step in steps:
+                result = step(tile.image, buildings, tile.meta)
+                buildings = result.buildings
+                confidences.append(result.confidence)
+                infos.append(json.dumps(result.info))
+            pieces = to_pieces(buildings, tile.meta.tile_x, tile.meta.tile_y) if buildings is not tile.buildings else row["labels"]
+            if pieces != row["labels"]:
+                file_changed = True
+                changed += 1
+            labels.append(pieces)
+            rows_out.append([*tile.meta.key, *confidences, *infos])
+        if file_changed:
+            table = table.set_column(table.schema.get_field_index("labels"), "labels", pa.array(labels, type=pa.list_(BUILDING)))
+            write_part(table.replace_schema_metadata(SCHEMA.metadata), path.with_suffix(".tmp"))
+            os.replace(path.with_suffix(".tmp"), path)
+    with (out_dir / "final.csv").open("w", newline="") as f:
+        csv.writer(f).writerows(rows_out)
+    return changed
