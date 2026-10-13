@@ -1,4 +1,4 @@
-import { type ChannelName } from "@/core/manifest";
+import { type ChannelName, type ChannelNames } from "@/core/manifest";
 import { type Tile, type VectorTile } from "@/core/raster";
 import { type TileKey } from "@/core/tile";
 
@@ -36,6 +36,7 @@ export interface PredictionInfo {
   readonly id: string;
   readonly label: string;
   readonly channels: readonly ChannelName[];
+  readonly channelNames?: ChannelNames;
   readonly polygons: boolean;
 }
 

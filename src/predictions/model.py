@@ -31,6 +31,7 @@ class Instances(NamedTuple):
 class PredictionModel(ABC):
     key: ClassVar[str]  # the name on the command line
     channels: ClassVar[tuple[str, ...]]  # the channels it stores, a subset of format.CHANNELS; a model without one leaves it out
+    channel_names: ClassVar[dict[str, str]] = {}  # what the viewer calls a channel that holds something else than its slot is named for ({"contact": "vector pull"})
     grid: ClassVar[int] = SIZE  # px per side at which `instances` finds the buildings (the model's native output size)
     simplify_px: ClassVar[float] = 1.0  # polygon simplification in px of that grid: about 1 removes the staircase of a pixel outline
 

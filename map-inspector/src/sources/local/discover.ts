@@ -49,6 +49,7 @@ export async function discoverPredictions(folder: DataFolder): Promise<Predictio
         id,
         label: p.label ?? id,
         channels: p.channels,
+        ...(p.channel_names && { channelNames: p.channel_names }),
         source: await folder.source(p.file),
         ...(p.polygons && files.includes(p.polygons) && { polygons: await folder.source(p.polygons) }),
       })),

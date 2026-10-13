@@ -11,6 +11,8 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 
+import { channelName } from "@/core/manifest";
+import { type PredictionInfo } from "@/sources/types";
 import { LAYER_GROUPS, layerGroup, layerKey, type PaneLayer } from "@/state/layers";
 import { useSession } from "@/state/session";
 import { Slider } from "@/ui/primitives";
@@ -23,9 +25,14 @@ const NAMES: Record<string, string> = {
   coverage: "Outside dataset",
   polygons: "Polygons",
 };
-const cap = (s: string): string => `${s[0]?.toUpperCase() ?? ""}${s.slice(1)}`;
-const label = (l: PaneLayer): string =>
-  l.spec.kind === "pred" ? cap(l.spec.channel) : (NAMES[l.spec.kind] ?? l.spec.kind);
+// a prediction channel is named by its set: the third slot holds a depth map, or a vector's x, in some sets
+const labeller =
+  (sets: readonly PredictionInfo[]) =>
+  (l: PaneLayer): string => {
+    if (l.spec.kind !== "pred") return NAMES[l.spec.kind] ?? l.spec.kind;
+    const spec = l.spec;
+    return channelName(sets.find((s) => s.id === spec.set)?.channelNames, spec.channel);
+  };
 
 function LayerIcon({ layer }: { layer: PaneLayer }): React.JSX.Element {
   const size = 17;
@@ -62,10 +69,12 @@ function RailRow({
   layer: l,
   onChange,
   open,
+  label,
 }: {
   layer: PaneLayer;
   onChange: Change;
   open: boolean;
+  label: (l: PaneLayer) => string;
 }): React.JSX.Element {
   const key = layerKey(l.spec);
   return (
@@ -109,6 +118,7 @@ const OPEN = "w-[213px]";
 export function LayerPanel(): React.JSX.Element {
   const layers = useSession((s) => s.layers);
   const updateLayer = useSession((s) => s.updateLayer);
+  const label = labeller(useSession((s) => s.predictionList));
   const [hovered, setHovered] = useState(false);
   const [keyboard, setKeyboard] = useState(false);
   const open = hovered || keyboard;
@@ -146,7 +156,7 @@ export function LayerPanel(): React.JSX.Element {
               >
                 <ul className="space-y-3">
                   {[...group].reverse().map((l) => (
-                    <RailRow key={layerKey(l.spec)} layer={l} onChange={updateLayer} open={open} />
+                    <RailRow key={layerKey(l.spec)} layer={l} onChange={updateLayer} open={open} label={label} />
                   ))}
                 </ul>
               </section>

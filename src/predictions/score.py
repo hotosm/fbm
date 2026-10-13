@@ -80,10 +80,16 @@ def polis(a: BaseGeometry, b: BaseGeometry) -> float:
     """PoLiS distance between two polygons in the units of their coordinates: the mean distance from the vertices of each one to the outline of the other, averaged over the
     two (Avbelj et al., "A metric for polygon comparison and building extraction evaluation", 2015). Outlines are the exterior rings; the closing vertex is not counted."""
 
+    def polygons(g: BaseGeometry) -> list[BaseGeometry]:  # a multipolygon, or a collection holding one (what cutting a label can leave), down to its polygons
+        parts = [g]
+        while any(q.geom_type in ("MultiPolygon", "GeometryCollection") for q in parts):
+            parts = [r for q in parts for r in (shapely.get_parts(q) if q.geom_type in ("MultiPolygon", "GeometryCollection") else [q])]
+        return [q for q in parts if q.geom_type == "Polygon" and not q.is_empty]
+
     def one_way(p: BaseGeometry, q: BaseGeometry) -> float:
-        rings = [g.exterior for g in getattr(p, "geoms", [p])]
+        rings = [g.exterior for g in polygons(p)]
         vertices = shapely.points(np.concatenate([shapely.get_coordinates(r)[:-1] for r in rings]))
-        return float(shapely.distance(vertices, shapely.multilinestrings([r for g in getattr(q, "geoms", [q]) for r in [g.exterior]])).mean())
+        return float(shapely.distance(vertices, shapely.multilinestrings([g.exterior for g in polygons(q)])).mean())
 
     return (one_way(a, b) + one_way(b, a)) / 2
 

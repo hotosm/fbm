@@ -25,6 +25,7 @@ def add_prediction(path: Path, *, dataset_key: str, dataset: dict[str, Any], mod
         "model": model_id,
         "dataset": dataset_key,
         "channels": list(model.channels),
+        **({"channel_names": dict(model.channel_names)} if model.channel_names else {}),
         "file": f"predictions/{prediction_id}/channels.parquet",
         "polygons": f"predictions/{prediction_id}/polygons.parquet",
     }

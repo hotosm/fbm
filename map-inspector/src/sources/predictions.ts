@@ -1,5 +1,5 @@
 import { withTask } from "@/core/activity";
-import { type ChannelName } from "@/core/manifest";
+import { type ChannelName, type ChannelNames } from "@/core/manifest";
 import { unpack } from "@/core/quant";
 import { type ChannelTile } from "@/core/raster";
 import { type VectorTile } from "@/core/raster";
@@ -14,6 +14,7 @@ export interface PredictionFileSpec {
   readonly id: string;
   readonly label: string;
   readonly channels: readonly ChannelName[];
+  readonly channelNames?: ChannelNames;
   readonly source: ByteSource;
   readonly polygons?: ByteSource;
 }
@@ -62,10 +63,11 @@ export class ParquetPredictions implements PredictionProvider {
 
   list(): Promise<readonly PredictionInfo[]> {
     return Promise.resolve(
-      this.specs.map(({ id, label, channels, polygons }) => ({
+      this.specs.map(({ id, label, channels, channelNames, polygons }) => ({
         id,
         label,
         channels,
+        ...(channelNames && { channelNames }),
         polygons: polygons !== undefined,
       })),
     );

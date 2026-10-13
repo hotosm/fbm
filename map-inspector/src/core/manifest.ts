@@ -18,9 +18,17 @@ export interface ModelEntry {
   readonly trained_on: string;
 }
 
+// what a channel of a set is called on screen: the set may keep something else in a slot (a depth map in `contact`), and says so here
+export type ChannelNames = Readonly<Partial<Record<ChannelName, string>>>;
+const capitalise = (s: string): string => `${s[0]?.toUpperCase() ?? ""}${s.slice(1)}`;
+export const channelName = (names: ChannelNames | undefined, channel: ChannelName): string =>
+  capitalise(names?.[channel] ?? channel);
+
 export interface PredictionEntry {
   // the name to show, when the id is only a slug
   readonly label?: string;
+  // what its channels are called, for the ones that are not what their slot is named (`{"contact": "depth"}`)
+  readonly channel_names?: ChannelNames;
   readonly model: string;
   readonly dataset: string;
   readonly channels: readonly ChannelName[];

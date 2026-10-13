@@ -1,7 +1,7 @@
 import { ArrowLeftRight, Box, ChevronsLeftRight, Columns2, Database, Diff, Shapes, Zap } from "lucide-react";
 import { useMemo } from "react";
 
-import { OVERLAYS } from "@/core/manifest";
+import { channelName, OVERLAYS } from "@/core/manifest";
 import { type PredictionInfo } from "@/sources/types";
 import { type CompareMode, type CompareSubject, useCompare } from "@/state/compare";
 import { useDatasetSpecs } from "@/state/datasets";
@@ -21,6 +21,16 @@ interface Props {
   readonly sides: Sides | null;
   readonly models: readonly PredictionInfo[];
   readonly channels: readonly string[]; // channels both models have
+}
+
+// what a channel button says: the channel's name, which the two sets may spell differently ("Depth/Vector x" when one keeps a depth map in
+// the third slot and the other a vector component)
+function overlayLabel(id: (typeof OVERLAYS)[number], sides: Sides | null, models: readonly PredictionInfo[]): string {
+  if (id === "polygons") return "Polygons";
+  const named = (side: string | undefined): string => channelName(models.find((m) => m.id === side)?.channelNames, id);
+  const a = named(sides?.a),
+    b = named(sides?.b);
+  return a === b ? a : `${a}/${b}`;
 }
 
 // everything that decides what is compared and how, in one strip above the maps
@@ -97,7 +107,7 @@ export function CompareBar({ sides, models, channels }: Props): React.JSX.Elemen
           }}
           options={OVERLAYS.map((id) => ({
             id,
-            label: `${id[0]?.toUpperCase() ?? ""}${id.slice(1)}`,
+            label: overlayLabel(id, sides, models),
             disabled: !channels.includes(id),
           }))}
         />

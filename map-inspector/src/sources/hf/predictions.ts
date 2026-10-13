@@ -22,6 +22,7 @@ export async function discoverHubPredictions(): Promise<PredictionFileSpec[]> {
       id,
       label: p.label ?? id,
       channels: p.channels,
+      ...(p.channel_names && { channelNames: p.channel_names }),
       source: url(p.file),
       ...(p.polygons && { polygons: url(p.polygons) }),
     }));
