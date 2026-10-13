@@ -10,28 +10,36 @@ interface Refs {
   readonly tags: readonly { readonly name: string }[];
 }
 
-// the dataset versions are the repo's tags `v0`, `v1`, ..., in order
-export function versionTags(refs: Refs): number[] {
+// the dataset versions are the repo's tags `v0`, `v1`, `v0.2`, ..., in version order (each dotted number compared in turn)
+export function versionTags(refs: Refs): string[] {
+  const parts = (tag: string): number[] => tag.slice(1).split(".").map(Number);
+  const order = (a: string, b: string): number => {
+    const [pa, pb] = [parts(a), parts(b)];
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++)
+      if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) - (pb[i] ?? 0);
+    return 0;
+  };
   return refs.tags
-    .map((t) => /^v(\d+)$/.exec(t.name)?.[1])
-    .filter((n) => n !== undefined)
-    .map(Number)
-    .sort((a, b) => a - b);
+    .map((t) => t.name)
+    .filter((name) => /^v\d+(\.\d+)*$/.test(name))
+    .sort(order);
 }
 
 // the versions on the hub, found from its tags; a tag whose manifest cannot be read (not a version of this layout) is left out,
-// and so is everything when the hub cannot be reached, which leaves the local versions
+// and so is everything when the hub cannot be reached, which leaves the local versions. The version number is the manifest's
 export async function discoverHubDatasets(): Promise<HfDatasetSpec[]> {
   try {
     const res = await fetch(API);
     if (!res.ok) return [];
     const found = await Promise.all(
-      versionTags((await res.json()) as Refs).map(async (version): Promise<HfDatasetSpec | null> => {
-        const base = `https://huggingface.co/datasets/${REPO}/resolve/v${version}/`;
+      versionTags((await res.json()) as Refs).map(async (tag): Promise<HfDatasetSpec | null> => {
+        const base = `https://huggingface.co/datasets/${REPO}/resolve/${tag}/`;
         const m = await fetch(`${base}manifest.json`);
         if (!m.ok) return null;
-        const manifest = (await m.json()) as { format?: number; dataset?: { label: string } };
-        return manifest.format === 2 && manifest.dataset ? { id: `v${version}`, label: manifest.dataset.label, base, version } : null;
+        const manifest = (await m.json()) as { format?: number; dataset?: { label: string; version: number } };
+        return manifest.format === 2 && manifest.dataset
+          ? { id: tag, label: manifest.dataset.label, base, version: manifest.dataset.version }
+          : null;
       }),
     );
     return found.filter((d) => d !== null);
