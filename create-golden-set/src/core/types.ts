@@ -1,4 +1,5 @@
 import { type Rings } from "./geometry";
+import { type Consts } from "./match";
 
 // what the reviewer did with a label: nothing yet, confirmed it, changed it, or drew it
 export type LabelStatus = "original" | "accepted" | "edited" | "drawn";
@@ -45,30 +46,45 @@ export interface TilePayload {
   }[];
   readonly predicted: readonly { readonly rings: Rings; readonly on_tile: boolean }[];
   readonly neighbours: readonly (readonly [number, number])[];
+  readonly images: Readonly<Record<string, string>>; // "dx,dy" -> the repo path of that tile's image ("0,0": this one)
+  readonly probability: string; // the repo path of the model's probability: white, alpha = probability
+  readonly predicted_raw: readonly Rings[]; // the model's buildings as it found them, which shift and fit match
 }
 
-export interface QueueItem {
-  readonly rank: number;
-  readonly key: string;
-  readonly stratum: string;
-  readonly status: "accepted" | "rejected" | null;
-  readonly held: "you" | "other" | null; // who has it open, while it is not reviewed
-}
-
-export interface QueueState {
-  readonly n: number;
-  readonly accepted: number;
-  readonly rejected: number;
-  readonly next: number | null;
-  readonly ahead: readonly number[]; // the tiles popped next, which the editor loads ahead
+// the repo's meta.json: the baked tiles in queue order, and the constants of the review
+export interface Meta extends Consts {
   readonly dataset: string;
-  readonly items: readonly QueueItem[];
+  readonly predictions: string;
+  readonly n: number; // accepted tiles the set needs
+  readonly batch: number;
+  readonly claim_ttl_min: number;
+  readonly tiles: readonly { readonly rank: number; readonly key: string; readonly stratum: string }[];
 }
 
-// the tile the server hands this reviewer (null: the set is done), and the queue
-export interface Popped {
-  readonly rank: number | null;
-  readonly state: QueueState;
+export type Decided = "accepted" | "rejected";
+
+// the repo's state.json: who reviews which batch, and which tiles are reviewed
+export interface RepoState {
+  readonly claims: Readonly<
+    Record<string, { readonly by: string; readonly ranks: readonly number[]; readonly at: number }>
+  >;
+  readonly reviewed: Readonly<
+    Record<string, { readonly status: Decided; readonly by: string; readonly batch: number | null }>
+  >;
+  readonly next_batch: number;
+}
+
+export interface Batch {
+  readonly id: number;
+  readonly ranks: readonly number[];
+}
+
+// what the reviewer decided for a tile of the batch, kept in the browser until the batch is committed
+export interface Decision {
+  readonly status: Decided;
+  readonly note: string;
+  readonly labels: TilePayload["labels"];
+  readonly reviewed_at: string;
 }
 
 export interface Shift {

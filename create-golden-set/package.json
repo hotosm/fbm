@@ -8,11 +8,13 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "format": "prettier --write .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "deploy": "pnpm build && cp space/README.md dist/README.md"
   },
   "packageManager": "pnpm@12.10.1",
   "type": "module",
   "dependencies": {
+    "@huggingface/hub": "^2.17.6",
     "lucide-react": "^1.52.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",

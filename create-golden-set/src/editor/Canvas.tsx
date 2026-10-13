@@ -1,7 +1,7 @@
 /* eslint-disable react-hooks/refs --
    the shapes on the canvas are worked with the pointer, the keyboard has its own shortcuts (see the sidebar); the refs are
    only read in the pointer handlers, which the render helpers create but do not call */
-import { type PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type PointerEvent as ReactPointerEvent, type SVGProps, useEffect, useMemo, useRef, useState } from "react";
 
 import { droneTiles } from "@/core/drone";
 import {
@@ -21,8 +21,8 @@ import {
   withPoint,
 } from "@/core/geometry";
 import { type Label, strength } from "@/core/types";
-import { imageUrl, probabilityUrl } from "@/state/api";
 import { HOME, useEditor } from "@/state/editor";
+import { asset } from "@/state/hub";
 
 const COLORS = {
   weak: "#ef4444",
@@ -131,7 +131,6 @@ export function Canvas(): React.JSX.Element {
   );
 
   if (!tile) return <div ref={box} className="flex-1" />;
-  const [project, tx, ty] = tile.key.split("/").map(Number) as [number, number, number];
   const sel = labels.find((l) => l.id === selected) ?? null;
   const edited = labels.find((l) => l.id === editing) ?? null;
 
@@ -448,9 +447,9 @@ export function Canvas(): React.JSX.Element {
         </defs>
         <rect x={HOME.x - 2000} y={HOME.y - 2000} width={4000} height={4000} fill="#0b0d10" />
         {tile.neighbours.map(([dx, dy]) => (
-          <image
+          <RepoImage
             key={`${dx},${dy}`}
-            href={imageUrl(`${project}/${tx + dx}/${ty + dy}`)}
+            path={tile.images[`${dx},${dy}`]}
             x={dx * tile.size}
             y={dy * tile.size}
             width={tile.size}
@@ -459,8 +458,8 @@ export function Canvas(): React.JSX.Element {
             style={{ imageRendering: view.w < 120 ? "pixelated" : "auto" }}
           />
         ))}
-        <image
-          href={imageUrl(tile.key)}
+        <RepoImage
+          path={tile.images["0,0"]}
           x={0}
           y={0}
           width={tile.size}
@@ -483,8 +482,8 @@ export function Canvas(): React.JSX.Element {
             />
           ))}
         {s.showProbability && (
-          <image
-            href={probabilityUrl(tile.key)}
+          <RepoImage
+            path={tile.probability}
             x={0}
             y={0}
             width={tile.size}
@@ -623,6 +622,28 @@ export function Canvas(): React.JSX.Element {
       </svg>
     </div>
   );
+}
+
+// an image of the private repo, shown once it is fetched with the token
+function RepoImage({
+  path,
+  ...rest
+}: { readonly path: string | undefined } & SVGProps<SVGImageElement>): React.JSX.Element | null {
+  const [shown, setShown] = useState<readonly [string, string] | null>(null); // the path and its object URL
+  useEffect(() => {
+    let current = true;
+    if (path)
+      asset(path).then(
+        (url) => {
+          if (current) setShown([path, url]);
+        },
+        () => undefined, // not shown
+      );
+    return () => {
+      current = false;
+    };
+  }, [path]);
+  return shown && shown[0] === path ? <image href={shown[1]} {...rest} /> : null;
 }
 
 function check(x: number, y: number, r: number): string {

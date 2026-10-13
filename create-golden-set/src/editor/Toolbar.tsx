@@ -2,6 +2,7 @@ import {
   Ban,
   Check,
   CheckCheck,
+  CloudUpload,
   Crosshair,
   Drone,
   Eye,
@@ -27,6 +28,7 @@ export function Toolbar(): React.JSX.Element {
   const s = useEditor();
   const weak = s.labels.filter((l) => l.status === "original" && strength(l.signal) === "weak");
   const strong = s.labels.filter((l) => l.status === "original" && strength(l.signal) === "strong");
+  const decided = s.batch?.ranks.filter((r) => s.decisions[r]).length ?? 0;
 
   return (
     <div className="flex flex-wrap items-center gap-1 border-b border-line bg-surface px-3 py-2">
@@ -69,7 +71,7 @@ export function Toolbar(): React.JSX.Element {
         label="Fit the selected label onto the building the model sees (F)"
         disabled={!s.selected}
         onClick={() => {
-          if (s.selected) void s.fit(s.selected);
+          if (s.selected) s.fit(s.selected);
         }}
       />
       <IconButton
@@ -170,6 +172,15 @@ export function Toolbar(): React.JSX.Element {
       <div className="flex-1" />
       <button
         type="button"
+        title="Commit the decided tiles of the batch now and take a new batch; the undecided ones go back to the queue"
+        className="flex h-8 items-center gap-1.5 rounded-lg bg-white/5 px-3 text-sm text-ink hover:bg-white/15 disabled:opacity-40"
+        disabled={s.busy || decided === 0}
+        onClick={() => void s.commit()}
+      >
+        <CloudUpload size={15} /> Commit batch ({decided}/{s.batch?.ranks.length ?? 0})
+      </button>
+      <button
+        type="button"
         title="The tile cannot be labelled (clouds, blur, no-data): leave it out of the set"
         className="flex h-8 items-center gap-1.5 rounded-lg bg-white/5 px-3 text-sm text-red-300 hover:bg-red-500/20 disabled:opacity-40"
         disabled={s.busy || !s.tile}
@@ -179,7 +190,7 @@ export function Toolbar(): React.JSX.Element {
       </button>
       <button
         type="button"
-        title="Save these labels as the truth for this tile and open the next (Ctrl+Enter)"
+        title="Keep these labels as the truth for this tile and open the next of the batch (Ctrl+Enter)"
         className="flex h-8 items-center gap-1.5 rounded-lg bg-green-600 px-3 text-sm font-medium text-white hover:bg-green-500 disabled:opacity-40"
         disabled={s.busy || !s.tile}
         onClick={() => void s.submit("accepted")}

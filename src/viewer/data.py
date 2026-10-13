@@ -101,11 +101,11 @@ def diff_tile(a: Labels, b: Labels, key: str) -> TileDiff:
 
 
 def most_different(a: Labels, b: Labels) -> list[TileDiff]:
-    """Every tile whose labels differ, or that only one version has, most different first: lowest label IoU (a tile on
-    one side only counts as 0), then the largest change in the number of buildings."""
-    keys = [k for k in a.geoms.keys() | b.geoms.keys() if a.geoms.get(k) != b.geoms.get(k)]
+    """Every tile both versions have whose labels differ, most different first: lowest label IoU, then the largest change
+    in the number of buildings. A tile only one version has (e.g. dropped by a step) has no labels to compare."""
+    keys = [k for k in a.geoms.keys() & b.geoms.keys() if a.geoms[k] != b.geoms[k]]
     diffs = [diff_tile(a, b, k) for k in keys]
-    return sorted(diffs, key=lambda d: (d.iou or 0.0, -abs(d.n_b - d.n_a), d.key))
+    return sorted(diffs, key=lambda d: (d.iou, -abs(d.n_b - d.n_a), d.key))
 
 
 def svg_paths(geoms: list[bytes], key: str) -> list[str]:

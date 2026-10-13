@@ -169,7 +169,7 @@ uv run viewer outputs/nested_before outputs/nested_try --tiles keys.txt --questi
 
 A version is a folder written by `run-pipeline`, a dataset tag (`v0`) or `hub:<repo>@<revision>`. `--tiles` is a file
 (or `-` for stdin) with one `<project_id>/<tile_x>/<tile_y>` per line, optionally followed by a note shown with the tile.
-Without it, tiles are ranked by label IoU between the versions (a tile in only one counts as 0), then by the change in
+Without it, the tiles both versions have are ranked by label IoU between the versions, then by the change in
 building count.
 
 Each tile shows the two labellings side by side, in random order so the reviewer doesn't know which is the change,
@@ -179,3 +179,37 @@ to hide the labels, `f` toggles the fill.
 The answers are written after each one to `outputs/reviews/<time>.json` (or `--out`), translated back to `a` / `b` / `tie`,
 with each tile's IoU, building counts and comment. On Finish (or Ctrl-C) the process prints the file's path, the counts and
 every answered or commented tile, then exits. An agent should run it in the background and read that output when it ends.
+
+## Golden validation set (`src/golden`, `create-golden-set`)
+
+The labels are too noisy to measure a model against, so the validation split is replaced by tiles whose labels a human
+has corrected one by one.
+
+```bash
+uv run golden-set sample                     # the queue: the train/validation tiles of v0.3 with drone imagery, in the order they are picked
+uv run golden-set bake --tiles 400 --n 200   # the first 400 tiles of the queue on the hub for the editor; 200 to accept
+uv run golden-set pull                       # the reviews committed from the editor, as labels/*.geojson
+uv run golden-set export --version 0.4       # outputs/v0.4: the accepted tiles as validation, the rest of train+validation as train
+```
+
+**The queue** (`outputs/golden_set_drone/queue.jsonl`) is fixed once written, and the set of size n is its first n tiles (rejected
+ones skipped), so 200 tiles include the first 100. Tiles are described by what unet-efficientnet sees on them, not by the
+labels: each falls into a stratum of building count (empty / few / many), size (small / large), layout (sparse / dense) and
+shape (regular / irregular), split at the medians. The order shares any prefix out between the projects in proportion to
+their tile count, and within a project between its strata in proportion to the square root of theirs, so even a project's
+first few tiles are of different kinds (the Sainte-Laguë sequence at both levels; `--project-power`, `--stratum-power`).
+Ties and the order within a stratum come from a hash of `--seed` and the tile key, so the queue is the same on every
+machine. Test is never touched.
+
+**The editor** is a React app in `create-golden-set`, hosted as a static Hugging Face Space. `bake` writes what it shows
+of each tile (labels, the model's buildings, images, probabilities) to a private dataset repo; reviewers sign in with
+Hugging Face, take a batch of 10 tiles and commit their reviews of it together (`golden.hub` has the repo's layout).
+`pnpm dev` runs it locally and asks for an HF token; `create-golden-set/README.md` has how to run and deploy it and where its data is. It shows the tile with its neighbours dimmed around it, the labels
+joined with their pieces on the neighbouring tiles (so a building on the border moves as a whole), and the model's
+buildings dashed. A label is coloured by the model's mean building probability over its pixels: red (< 0.25) with × to
+remove it, green (≥ 0.6) with ✓ to keep it and ✎ to modify it, amber in between. Labels move, resize and rotate with a
+transform box, their points are edited after a double-click, and new ones are drawn as polygons or rectangles, or added
+from a building the model sees that has no label (+). *Auto-shift all* moves every label by the translation `align_shift`
+would measure; *fit* moves one label onto the model's building it lies on most, as `label_shift` does. `pull` writes each
+reviewed tile to `outputs/golden_set_drone/labels/<project>_<x>_<y>.geojson` (lon/lat, cut to the tile) and logs it to
+`reviews.jsonl`.

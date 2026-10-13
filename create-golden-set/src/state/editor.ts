@@ -1,10 +1,32 @@
 import { create } from "zustand";
 
 import { type Pt, type Rings, translate } from "@/core/geometry";
-import { type Label, type LabelStatus, type Predicted, type QueueState, type TilePayload } from "@/core/types";
+import { fit, shift } from "@/core/match";
+import {
+  type Batch,
+  type Decided,
+  type Decision,
+  type Label,
+  type LabelStatus,
+  type Meta,
+  type Predicted,
+  type RepoState,
+  type TilePayload,
+} from "@/core/types";
 
-import { api, Conflict } from "./api";
-import { loadTile, preloadAfter } from "./preload";
+import { signIn } from "./auth";
+import {
+  accepted,
+  claimBatch,
+  commitBatch,
+  forgetDecisions,
+  probability,
+  readMeta,
+  savedDecisions,
+  saveDecisions,
+  setAuth,
+} from "./hub";
+import { loadTile, preload } from "./preload";
 
 export type Tool = "select" | "polygon" | "rect";
 
@@ -17,9 +39,15 @@ export interface View {
 export const MARGIN = 4; // tile px of the neighbouring tiles shown around the tile: the tile fills almost all the view
 export const HOME: View = { x: -MARGIN, y: -MARGIN, w: 256 + 2 * MARGIN };
 const HISTORY = 200;
+const AHEAD = 2; // tiles loaded ahead of the one being reviewed
 
 interface EditorState {
-  queue: QueueState | null;
+  user: string | null;
+  signedOut: boolean;
+  meta: Meta | null;
+  repo: RepoState | null; // state.json as last read or committed
+  batch: Batch | null;
+  decisions: Readonly<Record<number, Decision>>; // on the batch's tiles, not committed yet
   tile: TilePayload | null;
   labels: readonly Label[];
   predicted: readonly Predicted[];
@@ -40,8 +68,8 @@ interface EditorState {
   busy: boolean;
 
   init: () => Promise<void>;
+  claim: () => Promise<void>;
   open: (rank: number) => Promise<void>;
-  hold: () => Promise<void>;
   // replace the labels; `record` puts the old ones on the undo stack (a drag records once, when it starts)
   setLabels: (labels: readonly Label[], record?: boolean) => void;
   record: () => void;
@@ -63,8 +91,9 @@ interface EditorState {
   ) => void;
   say: (message: string | null) => void;
   autoShift: () => Promise<void>;
-  fit: (id: string) => Promise<void>;
-  submit: (status: "accepted" | "rejected") => Promise<void>;
+  fit: (id: string) => void;
+  submit: (status: Decided) => Promise<void>;
+  commit: () => Promise<void>;
 }
 
 let nextId = 0;
@@ -73,8 +102,15 @@ const newId = (): string => `l${nextId++}`;
 // an edited label is the reviewer's: it is no longer the original, nor a confirmed one
 const touched = (l: Label): LabelStatus => (l.status === "drawn" ? "drawn" : "edited");
 
+let started = false; // React's strict mode starts the app twice in development
+
 export const useEditor = create<EditorState>((set, get) => ({
-  queue: null,
+  user: null,
+  signedOut: false,
+  meta: null,
+  repo: null,
+  batch: null,
+  decisions: {},
   tile: null,
   labels: [],
   predicted: [],
@@ -95,19 +131,51 @@ export const useEditor = create<EditorState>((set, get) => ({
   busy: false,
 
   init: async () => {
-    const { rank, state } = await api.pop();
-    set({ queue: state });
-    if (rank !== null) await get().open(rank);
-    else get().say(`done: ${state.accepted} tiles accepted`);
+    if (started) return;
+    started = true;
+    try {
+      const auth = await signIn();
+      if (!auth) {
+        set({ signedOut: true });
+        return;
+      }
+      setAuth(auth);
+      set({ user: auth.name, meta: await readMeta() });
+      await get().claim();
+    } catch (e) {
+      get().say(String(e));
+    }
+  },
+
+  // take a batch (this reviewer's, else the next free tiles) and open its first undecided tile
+  claim: async () => {
+    const { meta, user } = get();
+    if (!meta || !user) return;
+    let claimed;
+    try {
+      claimed = await claimBatch(meta, user);
+    } catch (e) {
+      get().say(`no batch taken: ${String(e)}`);
+      return;
+    }
+    const { batch, state } = claimed;
+    const decisions = batch ? savedDecisions(batch.id) : {};
+    set({ repo: state, batch, decisions, tile: batch ? get().tile : null });
+    if (batch) await get().open(batch.ranks.find((r) => !decisions[r]) ?? batch.ranks[0] ?? 0);
+    else if (accepted(state) >= meta.n) get().say(`done: ${accepted(state)} tiles accepted`);
+    else get().say("no tiles left to take: the rest are in other reviewers' batches");
   },
 
   open: async (rank) => {
     set({ busy: true, message: null });
     try {
-      const tile = await loadTile(rank);
+      const payload = await loadTile(rank);
+      const { batch, decisions } = get();
+      const decision = decisions[rank]; // decided before: opens as the reviewer left it
+      const tile = decision ? { ...payload, status: decision.status, note: decision.note } : payload;
       set({
         tile,
-        labels: tile.labels.map((l) => ({
+        labels: (decision?.labels ?? tile.labels).map((l) => ({
           id: newId(),
           osmId: l.osm_id,
           rings: l.rings,
@@ -123,9 +191,7 @@ export const useEditor = create<EditorState>((set, get) => ({
         view: HOME,
         note: tile.note,
       });
-      const queue = get().queue;
-      if (queue) preloadAfter(queue, rank);
-      await get().hold();
+      preload((batch?.ranks ?? []).filter((r) => r !== rank && !decisions[r]).slice(0, AHEAD));
       if (tile.status === null) await get().autoShift(); // a tile not reviewed yet opens with its labels aligned to the model (undo restores them)
     } catch (e) {
       set({ message: String(e) });
@@ -196,11 +262,18 @@ export const useEditor = create<EditorState>((set, get) => ({
   },
 
   autoShift: async () => {
-    const { tile, labels } = get();
-    if (!tile || labels.length === 0) return;
+    const { tile, labels, meta } = get();
+    if (!tile || !meta || labels.length === 0) return;
     set({ busy: true });
     try {
-      const s = await api.shift(tile.key, labels);
+      const prob = await probability(tile.probability);
+      const s = shift(
+        labels.map((l) => l.rings),
+        tile.predicted_raw,
+        tile.metres_per_px,
+        meta,
+        prob,
+      );
       if (s.iou_before === null) {
         get().say("no building in the labels or the model's view: nothing to align");
       } else if (s.dx === 0 && s.dy === 0) {
@@ -225,53 +298,56 @@ export const useEditor = create<EditorState>((set, get) => ({
     }
   },
 
-  fit: async (id) => {
-    const { tile, labels } = get();
+  fit: (id) => {
+    const { tile, labels, meta } = get();
     const label = labels.find((l) => l.id === id);
-    if (!tile || !label) return;
-    try {
-      const s = await api.fit(tile.key, label);
-      if (s.dx === 0 && s.dy === 0) {
-        get().say(s.iou_before === null ? "no predicted building near this label" : "no better fit for this label");
-        return;
-      }
-      get().update(id, translate(label.rings, s.dx, s.dy));
-      get().say(`fitted the label: IoU ${(s.iou_before ?? 0).toFixed(2)} → ${(s.iou_after ?? 0).toFixed(2)}`);
-    } catch (e) {
-      get().say(String(e));
+    if (!tile || !meta || !label) return;
+    const s = fit(label.rings, tile.predicted_raw, tile.metres_per_px, meta);
+    if (s.dx === 0 && s.dy === 0) {
+      get().say(s.iou_before === null ? "no predicted building near this label" : "no better fit for this label");
+      return;
     }
+    get().update(id, translate(label.rings, s.dx, s.dy));
+    get().say(`fitted the label: IoU ${(s.iou_before ?? 0).toFixed(2)} → ${(s.iou_after ?? 0).toFixed(2)}`);
   },
 
-  hold: async () => {
-    const tile = get().tile;
-    if (!tile) return;
-    try {
-      await api.hold(tile.rank);
-    } catch (e) {
-      if (!(e instanceof Conflict)) throw e;
-      set({ queue: e.state });
-      get().say(`someone else has tile #${tile.rank} open: what you do here can't be submitted`);
-    }
-  },
-
+  // keep the decision on the tile in the browser and open the next undecided tile; the last one commits the batch
   submit: async (status) => {
-    const { tile, labels, note } = get();
-    if (!tile) return;
+    const { tile, labels, note, batch } = get();
+    if (!tile || !batch) return;
+    const decision: Decision = {
+      status,
+      note,
+      labels: labels.map((l) => ({ osm_id: l.osmId, rings: l.rings, signal: l.signal, status: l.status })),
+      reviewed_at: new Date().toISOString(),
+    };
+    const decisions = { ...get().decisions, [tile.rank]: decision };
+    saveDecisions(batch.id, decisions);
+    set({ decisions });
+    const next = batch.ranks.find((r) => !decisions[r]);
+    if (next === undefined) await get().commit();
+    else await get().open(next);
+  },
+
+  // commit the decided tiles of the batch, then take the next batch
+  commit: async () => {
+    const { meta, batch, decisions, user } = get();
+    if (!meta || !batch || !user) return;
     set({ busy: true });
+    let dropped: number[];
     try {
-      const { rank, state } = await api.submit(tile.rank, status, labels, note);
-      set({ queue: state });
-      if (rank !== null) await get().open(rank);
-      else get().say(`done: ${state.accepted} tiles accepted`);
+      dropped = (await commitBatch(meta, batch, decisions, user)).dropped;
+      forgetDecisions(batch.id);
     } catch (e) {
-      if (e instanceof Conflict) {
-        set({ queue: e.state });
-        get().say(
-          `not saved: tile #${tile.rank} went to someone else while it was left idle; click the tile marked next in the queue`,
-        );
-      } else get().say(String(e));
+      get().say(`not committed: ${String(e)}`);
+      return;
     } finally {
       set({ busy: false });
     }
+    await get().claim();
+    if (dropped.length)
+      get().say(
+        `batch #${batch.id} committed without ${dropped.map((r) => `#${r}`).join(", ")}: your batch ran out and someone else took them`,
+      );
   },
 }));

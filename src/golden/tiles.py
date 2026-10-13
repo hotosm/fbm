@@ -5,7 +5,7 @@ predicted buildings are sent as polygons in pixels, edited labels come back in p
 
 A building that crosses the tile border is stored as one piece per tile. To be moved or rotated as a whole, the piece on
 the tile is joined with the pieces of the same building on the 8 neighbouring tiles of the project; what the editor sends
-back is cut to the tile again when it is saved.
+back is cut to the tile again by `to_geojson`. Shifting labels onto the model's buildings happens in the editor.
 
 The model's view comes from a prediction set (default unet-efficientnet): its buildings as polygons, and its building
 probability per pixel (`channels.parquet`, downloaded once, 0.8 GB). A label's signal is the mean probability over its
@@ -34,7 +34,7 @@ import rasterio
 import shapely
 from huggingface_hub import hf_hub_download
 from PIL import Image
-from shapely.affinity import affine_transform, translate
+from shapely.affinity import affine_transform
 from shapely.geometry import Polygon, mapping, shape
 from shapely.geometry.base import BaseGeometry
 
@@ -42,7 +42,6 @@ from pipeline.base import Building, Key, TileMeta
 from pipeline.dataset import rasterise
 from pipeline.layout import Dataset, _polygonal, clip_to_tile
 from pipeline.predictions import REPO, PredictionSet
-from pipeline.steps.align_shift import MAX_SHIFT_M, MIN_SHIFT_GAIN, _iou_surface
 from pipeline.tile import tile_x, tile_y
 from predictions.format import LEVELS, unpack
 
@@ -366,81 +365,21 @@ class TileSource:
             self._drone[project] = drone_imagery(self.ds.projects[project]["imagery_url"], metres_per_px_z19)
         return self._drone[project]
 
-    # ------------------------------------------------------------ what the editor sends back
 
-    def _polygons_px(self, features: list[dict[str, Any]]) -> list[BaseGeometry]:
-        """The features as polygons, an empty one for a feature with too few points, so they stay in the order sent."""
-        return [_polygon(f["rings"]) or Polygon() for f in features]
-
-    def _prediction_mask(self, key: Key, pad: int) -> np.ndarray:
-        """The model's buildings on the tile grid padded by `pad` px, from the tile and its neighbours."""
-        t = meta(key).transform * rasterio.Affine.translation(-pad, -pad)
-        return rasterise([g for g, _ in self.predicted(key)], (SIZE + 2 * pad, SIZE + 2 * pad), t)
-
-    def tile_shift(self, key: Key, features: list[dict[str, Any]]) -> dict[str, Any]:
-        """The whole-pixel translation of all labels within +-MAX_SHIFT_M that best matches the model, as `align_shift`
-        measures it: tile IoU of labels vs predicted buildings, kept only if it gains MIN_SHIFT_GAIN."""
-        m = meta(key)
-        px_e, px_n = metres_per_px(m)
-        k = math.ceil(MAX_SHIFT_M / min(px_e, px_n))
-        polys = self._polygons_px(features)
-        pm = self._prediction_mask(key, 0)
-        om = rasterise(polys, (SIZE + 2 * k, SIZE + 2 * k), rasterio.Affine.translation(-k, -k))
-        surf = _iou_surface(om, pm, k)
-        before = surf[k, k]
-        if np.isnan(before):
-            return {"dx": 0, "dy": 0, "iou_before": None, "iou_after": None}
-        a, b = np.unravel_index(np.nanargmax(surf), surf.shape)
-        if surf[a, b] - before < MIN_SHIFT_GAIN:
-            a, b = k, k
-        dx, dy = int(b - k), int(a - k)
-        prob = self.probability(key)  # the labels' signals where they end up, so the editor can colour them again
-        signals = [self.signal(translate(p, dx, dy), prob) for p in polys]
-        return {"dx": dx, "dy": dy, "east_m": dx * px_e, "north_m": -dy * px_n, "iou_before": float(before), "iou_after": float(surf[a, b]), "signals": signals}
-
-    def fit(self, key: Key, feature: dict[str, Any]) -> dict[str, Any]:
-        """The whole-pixel translation within +-MAX_SHIFT_M that best lines one label up with the predicted building it
-        lies on most (as `label_shift` does), or none when it is not clearly better."""
-        label = _polygon(feature["rings"])
-        m = meta(key)
-        px_e, px_n = metres_per_px(m)
-        k = math.ceil(MAX_SHIFT_M / min(px_e, px_n))
-        none = {"dx": 0, "dy": 0, "iou_before": None, "iou_after": None}
-        if label is None:
-            return none
-        to_px = _to_px(m.transform)
-        found = [affine_transform(g, to_px) for g, _ in self.predicted(key)]
-        near = [g for g in found if g.distance(label) <= k]
-        if not near:
-            return none
-        target = max(near, key=lambda g: (label.intersection(g).area, -g.distance(label)))
-        x0, y0, x1, y1 = np.array([label.bounds, target.bounds]).T
-        col0, row0 = math.floor(min(x0)) - k, math.floor(min(y0)) - k
-        w, h = math.ceil(max(x1)) + k - col0, math.ceil(max(y1)) + k - row0
-        t = rasterio.Affine.translation(col0, row0)
-        pm = rasterise([target], (h, w), t)
-        om = rasterise([label], (h + 2 * k, w + 2 * k), t * rasterio.Affine.translation(-k, -k))
-        surf = np.nan_to_num(_iou_surface(om, pm, k))
-        a, b = np.unravel_index(np.argmax(surf), surf.shape)
-        before, after = float(surf[k, k]), float(surf[a, b])
-        if after - before < FIT_MIN_GAIN:
-            return {**none, "iou_before": before, "iou_after": before}
-        return {"dx": int(b - k), "dy": int(a - k), "iou_before": before, "iou_after": after}
-
-    def to_geojson(self, key: Key, features: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """The edited labels as GeoJSON features in lon/lat, cut to the tile. A label the editor drew has no osm_id."""
-        m = meta(key)
-        out = []
-        for f in features:
-            p = _polygon(f["rings"])
-            if p is None:
-                continue
-            g = _polygonal(shapely.make_valid(affine_transform(p, _to_lonlat(m.transform))))  # a crossed outline becomes its areas
-            g = None if g is None else clip_to_tile(g, m.tile_x, m.tile_y)
-            if g is None or g.is_empty:
-                continue
-            out.append({"type": "Feature", "properties": {"osm_id": f.get("osm_id"), "status": f.get("status")}, "geometry": mapping(g)})
-        return out
+def to_geojson(key: Key, features: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The edited labels (in the tile's pixels) as GeoJSON features in lon/lat, cut to the tile. A label the editor drew has no osm_id."""
+    m = meta(key)
+    out = []
+    for f in features:
+        p = _polygon(f["rings"])
+        if p is None:
+            continue
+        g = _polygonal(shapely.make_valid(affine_transform(p, _to_lonlat(m.transform))))  # a crossed outline becomes its areas
+        g = None if g is None else clip_to_tile(g, m.tile_x, m.tile_y)
+        if g is None or g.is_empty:
+            continue
+        out.append({"type": "Feature", "properties": {"osm_id": f.get("osm_id"), "status": f.get("status")}, "geometry": mapping(g)})
+    return out
 
 
 def labels_path(out: Path, key: Key) -> Path:

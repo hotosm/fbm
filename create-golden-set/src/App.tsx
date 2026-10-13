@@ -3,25 +3,31 @@ import { useEffect } from "react";
 import { Canvas } from "@/editor/Canvas";
 import { Sidebar } from "@/editor/Sidebar";
 import { Toolbar } from "@/editor/Toolbar";
+import { logIn } from "@/state/auth";
 import { useEditor } from "@/state/editor";
 
 export function App(): React.JSX.Element {
   const init = useEditor((s) => s.init);
   const busy = useEditor((s) => s.busy);
+  const signedOut = useEditor((s) => s.signedOut);
 
   useEffect(() => {
     void init();
   }, [init]);
-  // the open tile stays this reviewer's while the editor is open; closed, it goes back into the queue
-  useEffect(() => {
-    const id = setInterval(() => {
-      void useEditor.getState().hold();
-    }, 60_000);
-    return () => {
-      clearInterval(id);
-    };
-  }, []);
   useShortcuts();
+
+  if (signedOut)
+    return (
+      <div className="grid h-full place-items-center">
+        <button
+          type="button"
+          className="rounded-lg bg-white/10 px-4 py-2 text-sm text-ink hover:bg-white/20"
+          onClick={() => void logIn()}
+        >
+          Sign in with Hugging Face
+        </button>
+      </div>
+    );
 
   return (
     <div className="flex h-full flex-col">
@@ -104,7 +110,7 @@ function useShortcuts(): void {
           s.edit(s.editing ? null : s.selected);
           break;
         case "f":
-          if (s.selected) void s.fit(s.selected);
+          if (s.selected) s.fit(s.selected);
           break;
         case "s":
           void s.autoShift();
