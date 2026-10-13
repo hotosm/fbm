@@ -8,7 +8,6 @@ import {
   Flame,
   Hexagon,
   Magnet,
-  Maximize,
   MousePointer2,
   MoveDiagonal,
   PencilLine,
@@ -21,7 +20,7 @@ import {
 } from "lucide-react";
 
 import { strength } from "@/core/types";
-import { HOME, useEditor } from "@/state/editor";
+import { useEditor } from "@/state/editor";
 import { IconButton } from "@/ui/primitives";
 
 export function Toolbar(): React.JSX.Element {
@@ -49,7 +48,7 @@ export function Toolbar(): React.JSX.Element {
       />
       <IconButton
         icon={Square}
-        label="Draw a rectangle (R): click two corners of one side, then its width"
+        label="Draw a rectangle (R): click three of its corners in order, the fourth is filled in"
         active={s.tool === "rect"}
         onClick={() => {
           s.setTool("rect");
@@ -166,13 +165,6 @@ export function Toolbar(): React.JSX.Element {
         }}
         onPointerLeave={() => {
           s.set({ hideLabels: false });
-        }}
-      />
-      <IconButton
-        icon={Maximize}
-        label="Whole tile (0)"
-        onClick={() => {
-          s.setView(HOME);
         }}
       />
       <div className="flex-1" />

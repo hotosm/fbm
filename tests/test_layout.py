@@ -73,15 +73,15 @@ def test_stored_pieces_survive_a_trip_through_the_steps_unchanged():
     assert to_pieces(from_pieces(pieces), X, Y) == pieces  # so a tile the steps leave alone is written back as it was
 
 
-def make_version(tmp_path, n=2500):
-    by_split: dict[str, list] = {"train": [], "test": []}
+def make_version(tmp_path, n=2500, validation=False):
+    by_split: dict[str, list] = {"train": [], "test": [], **({"validation": []} if validation else {})}
     projects = {}
     for i in range(n):
         project, x, y = 100 + i // 1500, X + i // 40, Y + i % 40
         p = projects.setdefault(project, project_entry(f"Project {project} ", "Tajikistan", "HOT", "https://tiles.example/{z}/{x}/{y}"))
         add_tile_to_project(p, x, y)
         b = square(x, y, (0.2, 0.6), (0.2, 0.6))
-        by_split["train" if i % 5 else "test"].append(
+        by_split["test" if i % 5 == 0 else "validation" if validation and i % 5 == 1 else "train"].append(
             {"project_id": project, "tile_x": x, "tile_y": y, "image": jpeg(i % 7, 32), "labels": to_pieces([b], x, y)}
         )
     rng = np.random.default_rng(0)
@@ -173,6 +173,28 @@ def test_a_run_writes_the_next_version_with_the_steps_labels_and_can_resume(tmp_
 
     again = run(out, steps=[fail], source=str(src))
     assert again["dataset"]["tiles"] == len(new)
+
+
+def test_a_run_leaves_the_validation_split_as_it_is(tmp_path):
+    from pipeline.run import run
+
+    src, _ = make_version(tmp_path, n=100, validation=True)
+    old = Dataset(root=src)
+    stored = {t.meta.key: t for t in old.tiles(range(len(old)))}
+    validation = {k for k, t in stored.items() if t.split == "validation"}
+    for name, rows in (("all", None), ("some", [int(r) for r in old.split_rows("validation")[::2]] + [int(r) for r in old.split_rows("train")[:5]])):
+        out = tmp_path / name
+        run(out, steps=[shift_east, drop_odd_rows], source=str(src), rows=rows, workers=1)
+        new = Dataset(root=out)
+        assert check_version(out) == []
+        kept = {t.meta.key: t for t in new.tiles(range(len(new)))}
+        got = {k for k, t in kept.items() if t.split == "validation"}
+        assert got == (validation if rows is None else {k for i, k in enumerate(stored) if i in rows and k in validation})  # stored is in row order
+        for key in got:  # not moved, not dropped (half of them have an odd tile_y)
+            assert kept[key].encoded == stored[key].encoded and kept[key].buildings == stored[key].buildings
+        assert all(k[2] % 2 == 0 for k, t in kept.items() if t.split != "validation")  # the steps ran on the rest
+        results = (out / "results.csv").read_text()
+        assert not any(f"{k[0]},{k[1]},{k[2]}," in results for k in got)
 
 
 @pytest.fixture

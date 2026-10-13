@@ -30,6 +30,10 @@ The steps work on one tile at a time; once every tile is done, `pipeline.realign
 `align_shift` step measured, one shift per building, then single buildings further onto the model's buildings
 (`pipeline.label_shift`, listed in `label_shift.csv`), and writes the final tile files. Then the cell steps run on those.
 
+The labels are only cleaned in train and test. The validation split (`KEEP_AS_IS`) is the golden set, labels corrected
+by hand, so none of this touches it: its tiles are copied to the version as they are, are not in `results.csv`, and are
+neither moved nor dropped by the cell steps.
+
 A run takes a while on the whole dataset, so it can be resumed: a file of the version that was read is finished when its
 `results/<file>.csv` exists, and a run started again with the same `--out` skips those. Delete `--out` to start over,
 for instance after changing a step.
@@ -41,10 +45,13 @@ import itertools
 import json
 import os
 import random
+import shutil
 from collections.abc import Iterable, Iterator
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+
+import pyarrow.parquet as pq
 
 from pipeline.base import Step
 from pipeline.cells import CellStep, run_cells
@@ -58,6 +65,8 @@ from pipeline.steps.best_copy import BestCopy
 from pipeline.steps.dedup import Dedup
 from pipeline.steps.image_quality import image_quality
 from pipeline.steps.nested import nested
+
+KEEP_AS_IS = ("validation",)  # splits copied unchanged: the golden set's labels are corrected by hand
 
 
 def default_steps(predictions: PredictionSet) -> list[Step]:
@@ -133,6 +142,18 @@ def _run_file_in_worker(source: str | None, rows: list[int], out_dir: Path, name
     return run_file(dataset(source), rows, out_dir, name, steps, batch)
 
 
+def copy_as_is(ds: Dataset, file: int, rows: list[int], tiles_dir: Path) -> None:
+    """Write `rows` (global row numbers, all in tile file `file` of `ds`) to `tiles_dir` unchanged, under the file's name."""
+    path = ds.file(ds.files[file]["path"])
+    dest = tiles_dir / Path(ds.files[file]["path"]).name
+    tiles_dir.mkdir(parents=True, exist_ok=True)
+    start = int(ds._starts[file])
+    if len(rows) == ds.files[file]["rows"]:
+        shutil.copy2(path, dest)
+    else:
+        write_part(pq.read_table(path).take([r - start for r in rows]), dest)
+
+
 def _write_results(out_dir: Path) -> None:
     """Write `results.csv` from the results of the finished files."""
     finished = sorted((out_dir / "results").glob("*.csv"))
@@ -161,6 +182,8 @@ def run(
     ds = dataset(source)
     (out_dir / "stage" / "tiles").mkdir(parents=True, exist_ok=True)
     todo = ds.rows_by_file(range(len(ds)) if rows is None else sorted(rows))
+    as_is = [(file, file_rows) for file, file_rows in todo if ds.files[file]["split"] in KEEP_AS_IS]
+    todo = [(file, file_rows) for file, file_rows in todo if ds.files[file]["split"] not in KEEP_AS_IS]
     names = [Path(ds.files[file]["path"]).stem for file, _ in todo]
     pending = [(name, file_rows) for name, (_, file_rows) in zip(names, todo, strict=True) if not (out_dir / "results" / f"{name}.csv").exists()]
     pending_names, done = {name for name, _ in pending}, 0
@@ -188,6 +211,10 @@ def run(
     print(realign(out_dir / "stage", out_dir, out_dir / "results.csv", predictions), flush=True)
     print(f"{run_cells(out_dir, cell_steps)} tiles dropped by the cell steps", flush=True)
     _write_results(out_dir)  # the cell steps mark the tiles they dropped in the results of their files
+    for file, file_rows in as_is:
+        copy_as_is(ds, file, file_rows, out_dir / "tiles")
+    if as_is:
+        print(f"copied {sum(len(r) for _, r in as_is)} tiles of {', '.join(KEEP_AS_IS)} unchanged", flush=True)
     names = [_name(s) for s in steps]
     if predictions is not None:  # realign's per-building shift, right after the tile shift it refines
         names.insert(names.index("align_shift") + 1, "label_shift")

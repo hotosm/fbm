@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { Canvas } from "@/editor/Canvas";
 import { Sidebar } from "@/editor/Sidebar";
 import { Toolbar } from "@/editor/Toolbar";
-import { HOME, useEditor } from "@/state/editor";
+import { useEditor } from "@/state/editor";
 
 export function App(): React.JSX.Element {
   const init = useEditor((s) => s.init);
@@ -43,7 +43,7 @@ function useShortcuts(): void {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const s = useEditor.getState();
       const mod = e.ctrlKey || e.metaKey;
-      const step = e.shiftKey ? 5 : 1;
+      const step = s.view.w * (e.shiftKey ? 0.3 : 0.1); // the arrows pan the view by a share of what it shows
       const arrows: Record<string, [number, number]> = {
         ArrowLeft: [-step, 0],
         ArrowRight: [step, 0],
@@ -53,7 +53,7 @@ function useShortcuts(): void {
       const arrow = arrows[e.key];
       if (arrow) {
         e.preventDefault();
-        s.nudge(...arrow);
+        s.setView({ ...s.view, x: s.view.x + arrow[0], y: s.view.y + arrow[1] });
         return;
       }
       if (mod && e.key.toLowerCase() === "z") {
@@ -126,9 +126,6 @@ function useShortcuts(): void {
           break;
         case "h":
           s.set({ hideLabels: true });
-          break;
-        case "0":
-          s.setView(HOME);
           break;
         default:
           return;

@@ -60,10 +60,10 @@ describe("geometry", () => {
     expect(tri[0]).toHaveLength(3);
   });
 
-  it("draws a rectangle from three clicks", () => {
-    const r = rectFrom3([0, 0], [10, 0], [3, 4]);
+  it("draws a rectangle from three of its corners", () => {
+    const r = rectFrom3([0, 0], [10, 0], [10, 4]);
     expect(area([r])).toBeCloseTo(40);
-    expect(r[2]).toEqual([10, 4]);
+    expect(r[3]).toEqual([0, 4]);
   });
 
   it("tells overlapping polygons apart", () => {

@@ -150,13 +150,9 @@ export function removePoint(rings: Rings, ring: number, index: number): Rings {
   return rings.map((q, i) => (i === ring ? q.filter((_, j) => j !== index) : q));
 }
 
-// a rectangle with the edge a-b, as wide as c is from the line through a and b, on c's side
+// the quadrilateral with the corners a, b, c clicked in order around it, the fourth across from b (a + c - b)
 export function rectFrom3(a: Pt, b: Pt, c: Pt): Ring {
-  const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
-  const len = Math.hypot(dx, dy) || 1;
-  const [nx, ny] = [-dy / len, dx / len];
-  const d = (c[0] - a[0]) * nx + (c[1] - a[1]) * ny;
-  return [a, b, [b[0] + nx * d, b[1] + ny * d], [a[0] + nx * d, a[1] + ny * d]];
+  return [a, b, c, [a[0] + c[0] - b[0], a[1] + c[1] - b[1]]];
 }
 
 export function svgPath(rings: Rings): string {

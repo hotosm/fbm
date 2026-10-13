@@ -62,7 +62,6 @@ interface EditorState {
     >,
   ) => void;
   say: (message: string | null) => void;
-  nudge: (dx: number, dy: number) => void;
   autoShift: () => Promise<void>;
   fit: (id: string) => Promise<void>;
   submit: (status: "accepted" | "rejected") => Promise<void>;
@@ -127,6 +126,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       const queue = get().queue;
       if (queue) preloadAfter(queue, rank);
       await get().hold();
+      if (tile.status === null) await get().autoShift(); // a tile not reviewed yet opens with its labels aligned to the model (undo restores them)
     } catch (e) {
       set({ message: String(e) });
     } finally {
@@ -193,20 +193,6 @@ export const useEditor = create<EditorState>((set, get) => ({
   },
   say: (message) => {
     set({ message });
-  },
-
-  // the selected label, or every label when none is selected; moving all of them is no edit of any one
-  nudge: (dx, dy) => {
-    const { selected, labels } = get();
-    get().setLabels(
-      labels.map((l) =>
-        selected === null
-          ? { ...l, rings: translate(l.rings, dx, dy) }
-          : l.id === selected
-            ? { ...l, rings: translate(l.rings, dx, dy), status: touched(l) }
-            : l,
-      ),
-    );
   },
 
   autoShift: async () => {
