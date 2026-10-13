@@ -12,6 +12,15 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     void init();
   }, [init]);
+  // the open tile stays this reviewer's while the editor is open; closed, it goes back into the queue
+  useEffect(() => {
+    const id = setInterval(() => {
+      void useEditor.getState().hold();
+    }, 60_000);
+    return () => {
+      clearInterval(id);
+    };
+  }, []);
   useShortcuts();
 
   return (

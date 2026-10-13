@@ -52,6 +52,7 @@ export interface QueueItem {
   readonly key: string;
   readonly stratum: string;
   readonly status: "accepted" | "rejected" | null;
+  readonly held: "you" | "other" | null; // who has it open, while it is not reviewed
 }
 
 export interface QueueState {
@@ -59,8 +60,15 @@ export interface QueueState {
   readonly accepted: number;
   readonly rejected: number;
   readonly next: number | null;
+  readonly ahead: readonly number[]; // the tiles popped next, which the editor loads ahead
   readonly dataset: string;
   readonly items: readonly QueueItem[];
+}
+
+// the tile the server hands this reviewer (null: the set is done), and the queue
+export interface Popped {
+  readonly rank: number | null;
+  readonly state: QueueState;
 }
 
 export interface Shift {

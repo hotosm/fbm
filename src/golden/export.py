@@ -2,6 +2,8 @@
 
 The accepted tiles of the golden set, with their corrected labels, are the validation split. Every other tile of the
 old train and validation splits is train (the old validation tiles go back to training), and test is copied as it is.
+The tiles come from the version the queue was sampled from, or from `base`: another version with the same tiles and
+images (as v0.0 has for v0.3), so the golden set can go on a version whose other labels were not cleaned.
 Images are copied as stored. A label drawn in the editor has no OSM id and gets a negative one, unique on its tile.
 """
 
@@ -49,10 +51,10 @@ def golden_labels(out: Path) -> dict[tuple[int, int, int], list[Building]]:
     return accepted
 
 
-def export(out: Path, to: Path, version: float) -> dict[str, Any]:
-    """Write the version to `to`; returns its manifest."""
+def export(out: Path, to: Path, version: float, base: str | None = None) -> dict[str, Any]:
+    """Write the version to `to`, made of the tiles of `base` (default: the version the queue was sampled from); returns its manifest."""
     _, meta = read_queue(out)
-    ds = open_dataset(meta["dataset"])
+    ds = open_dataset(base or meta["dataset"])
     golden = golden_labels(out)
     if not golden:
         raise SystemExit(f"no accepted tiles in {out / 'labels'}")
@@ -73,7 +75,7 @@ def export(out: Path, to: Path, version: float) -> dict[str, Any]:
             parts["validation"].append(pa.Table.from_pylist(rows, schema=SCHEMA))
     tables = {s: pa.concat_tables(t).sort_by([(k, "ascending") for k in KEY]) for s, t in parts.items() if t}
     if (found := len(tables.get("validation", []))) != len(golden):
-        raise RuntimeError(f"{len(golden)} accepted tiles, but {found} of them are in the train or validation split of {meta['dataset']}")
+        raise RuntimeError(f"{len(golden)} accepted tiles, but {found} of them are in the train or validation split of {base or meta['dataset']}")
 
     projects: dict[int, dict[str, Any]] = {}
     for table in tables.values():

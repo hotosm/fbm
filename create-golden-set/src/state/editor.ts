@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { type Pt, type Rings, translate } from "@/core/geometry";
 import { type Label, type LabelStatus, type Predicted, type QueueState, type TilePayload } from "@/core/types";
 
-import { api } from "./api";
+import { api, Conflict } from "./api";
 import { loadTile, preloadAfter } from "./preload";
 
 export type Tool = "select" | "polygon" | "rect";
@@ -41,6 +41,7 @@ interface EditorState {
 
   init: () => Promise<void>;
   open: (rank: number) => Promise<void>;
+  hold: () => Promise<void>;
   // replace the labels; `record` puts the old ones on the undo stack (a drag records once, when it starts)
   setLabels: (labels: readonly Label[], record?: boolean) => void;
   record: () => void;
@@ -95,11 +96,10 @@ export const useEditor = create<EditorState>((set, get) => ({
   busy: false,
 
   init: async () => {
-    const queue = await api.state();
-    set({ queue });
-    const last = queue.items.at(-1);
-    const rank = queue.next ?? last?.rank;
-    if (rank !== undefined) await get().open(rank);
+    const { rank, state } = await api.pop();
+    set({ queue: state });
+    if (rank !== null) await get().open(rank);
+    else get().say(`done: ${state.accepted} tiles accepted`);
   },
 
   open: async (rank) => {
@@ -126,6 +126,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       });
       const queue = get().queue;
       if (queue) preloadAfter(queue, rank);
+      await get().hold();
     } catch (e) {
       set({ message: String(e) });
     } finally {
@@ -255,17 +256,34 @@ export const useEditor = create<EditorState>((set, get) => ({
     }
   },
 
+  hold: async () => {
+    const tile = get().tile;
+    if (!tile) return;
+    try {
+      await api.hold(tile.rank);
+    } catch (e) {
+      if (!(e instanceof Conflict)) throw e;
+      set({ queue: e.state });
+      get().say(`someone else has tile #${tile.rank} open: what you do here can't be submitted`);
+    }
+  },
+
   submit: async (status) => {
     const { tile, labels, note } = get();
     if (!tile) return;
     set({ busy: true });
     try {
-      const queue = await api.submit(tile.rank, status, labels, note);
-      set({ queue });
-      if (queue.next !== null) await get().open(queue.next);
-      else get().say(`done: ${queue.accepted} tiles accepted`);
+      const { rank, state } = await api.submit(tile.rank, status, labels, note);
+      set({ queue: state });
+      if (rank !== null) await get().open(rank);
+      else get().say(`done: ${state.accepted} tiles accepted`);
     } catch (e) {
-      get().say(String(e));
+      if (e instanceof Conflict) {
+        set({ queue: e.state });
+        get().say(
+          `not saved: tile #${tile.rank} went to someone else while it was left idle; click the tile marked next in the queue`,
+        );
+      } else get().say(String(e));
     } finally {
       set({ busy: false });
     }

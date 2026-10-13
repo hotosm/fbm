@@ -15,17 +15,25 @@ labels in lon/lat, cut to the tile, and whether the tile was accepted or rejecte
 `reviews.jsonl`. A rejected tile does not count: the queue goes on until n tiles are accepted. Restart it any time; it
 carries on where it stopped.
 
+Several people can review at once, each on their own: each editor pops the first tile of the queue that is neither
+reviewed nor held by someone else, and holds it while it is open (the editor renews the hold every minute). A tile popped
+and not submitted, because the tab was closed or the server restarted, goes back into the queue after CLAIM_TTL. Each
+review records who made it (a name the editor asks for once). `--host 0.0.0.0` serves it beyond this machine.
+
 `export` writes a dataset version: the accepted tiles with their corrected labels are the validation split, the rest of
 the old train and validation splits is train, and test is unchanged.
 """
 
 import argparse
+import itertools
 import json
 import logging
 import socket
 import sys
 import threading
+import time
 import webbrowser
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -43,6 +51,11 @@ DIST = ROOT / "create-golden-set" / "dist"
 DATASET = "hub:LundAISociety/hot-building-segmentation@v0.3"
 STATUSES = ("accepted", "rejected")
 PREFETCH = 2  # tiles prepared ahead of the one being reviewed
+CLAIM_TTL = 10 * 60  # s a popped tile stays held without the editor renewing it, then it goes back into the queue
+
+
+class Conflict(Exception):
+    """The tile is held by someone else."""
 
 
 class Session:
@@ -57,6 +70,7 @@ class Session:
         for path in sorted((out / "labels").glob("*.geojson")):
             props = json.loads(path.read_text())["properties"]
             self.status[self.rank_of[props["key"]]] = props["status"]
+        self.claims: dict[int, tuple[str, float]] = {}  # rank -> (reviewer, when the hold runs out); in memory: a restart frees them
         self.cache: dict[int, dict[str, Any]] = {}
         self.pending: dict[int, threading.Event] = {}  # being prefetched; set when done
 
@@ -64,22 +78,58 @@ class Session:
         path = labels_path(self.out, parse_key(self.items[rank]["key"]))
         return json.loads(path.read_text()) if path.exists() else None
 
-    def next_rank(self) -> int | None:
-        """The first tile of the queue not reviewed yet, None once n tiles are accepted (or the queue is used up)."""
-        if sum(s == "accepted" for s in self.status.values()) >= self.n:
-            return None
-        return next((i for i in range(len(self.items)) if i not in self.status), None)
+    def _holder(self, rank: int) -> str | None:
+        """Who holds the tile now, None when nobody does (or the hold ran out)."""
+        claim = self.claims.get(rank)
+        return claim[0] if claim and claim[1] > time.time() else None
 
-    def state(self) -> dict[str, Any]:
+    def _free(self) -> Iterator[int]:
+        """The tiles that are neither reviewed nor held, in queue order."""
+        return (i for i in range(len(self.items)) if i not in self.status and self._holder(i) is None)
+
+    def _done(self) -> bool:
+        return sum(s == "accepted" for s in self.status.values()) >= self.n
+
+    def next_rank(self) -> int | None:
+        """The first tile of the queue nobody has reviewed or holds, None once n tiles are accepted (or the queue is used up)."""
+        return None if self._done() else next(self._free(), None)
+
+    def pop(self, reviewer: str) -> int | None:
+        """The tile `reviewer` works on: the one they hold if they hold one, else the next free one, which they now hold."""
+        with self.lock:
+            mine = [r for r in self.claims if r not in self.status and self._holder(r) == reviewer]
+            if mine:
+                rank = min(mine)
+            elif (rank := self.next_rank()) is None:
+                return None
+            self.claims[rank] = (reviewer, time.time() + CLAIM_TTL)
+            return rank
+
+    def hold(self, rank: int, reviewer: str) -> None:
+        """Renew `reviewer`'s hold on a tile they have open; raises Conflict when someone else holds it."""
+        with self.lock:
+            holder = self._holder(rank)
+            if holder not in (None, reviewer):
+                raise Conflict(rank)
+            if rank not in self.status:
+                self.claims[rank] = (reviewer, time.time() + CLAIM_TTL)
+
+    def state(self, reviewer: str = "") -> dict[str, Any]:
         with self.lock:
             nxt = self.next_rank()
-            last = max([*self.status, nxt if nxt is not None else -1])
-            shown = [{"rank": i, "key": self.items[i]["key"], "stratum": self.items[i]["stratum"], "status": self.status.get(i)} for i in range(last + 1)]
+            held = {r: h for r in self.claims if r not in self.status and (h := self._holder(r)) is not None}
+            last = max([*self.status, *held, nxt if nxt is not None else -1])
+            shown = [
+                {"rank": i, "key": self.items[i]["key"], "stratum": self.items[i]["stratum"], "status": self.status.get(i), "held": None if i not in held else "you" if held[i] == reviewer else "other"}
+                for i in range(last + 1)
+                if i in self.status or i in held or i == nxt
+            ]
             return {
                 "n": self.n,
                 "accepted": sum(s == "accepted" for s in self.status.values()),
                 "rejected": sum(s == "rejected" for s in self.status.values()),
                 "next": nxt,
+                "ahead": [] if self._done() else list(itertools.islice(self._free(), PREFETCH)),  # the tiles popped next, which the editor loads ahead
                 "dataset": self.meta["dataset"],
                 "items": shown,
             }
@@ -89,7 +139,8 @@ class Session:
         if (ready := self.pending.get(rank)) is not None:
             ready.wait(timeout=120)
         payload = self.cache.pop(rank, None) or self._payload(rank)
-        ahead = [i for i in range(rank + 1, len(self.items)) if i not in self.status][:PREFETCH]
+        with self.lock:
+            ahead = [i for i in itertools.islice(self._free(), PREFETCH + 1) if i != rank][:PREFETCH]
         ahead = [i for i in ahead if i not in self.cache and i not in self.pending]
         if ahead:
             self.pending.update({i: threading.Event() for i in ahead})
@@ -111,9 +162,13 @@ class Session:
             finally:
                 self.pending.pop(rank).set()
 
-    def submit(self, rank: int, status: str, features: list[dict[str, Any]], note: str) -> None:
+    def submit(self, rank: int, status: str, features: list[dict[str, Any]], note: str, reviewer: str = "", name: str = "") -> None:
+        """Save the review of a tile; raises Conflict when someone else holds it."""
         if status not in STATUSES:
             raise ValueError(status)
+        with self.lock:
+            if self._holder(rank) not in (None, reviewer):
+                raise Conflict(rank)
         key = parse_key(self.items[rank]["key"])
         geojson = {
             "type": "FeatureCollection",
@@ -123,6 +178,7 @@ class Session:
                 "stratum": self.items[rank]["stratum"],
                 "status": status,
                 "note": note,
+                "reviewer": name or reviewer,
                 "reviewed_at": datetime.now(UTC).isoformat(timespec="seconds"),
                 "dataset": self.meta["dataset"],
             },
@@ -136,15 +192,36 @@ class Session:
             with (self.out / "reviews.jsonl").open("a") as f:
                 f.write(json.dumps({**geojson["properties"], "labels": len(geojson["features"])}) + "\n")
             self.status[rank] = status
+            self.claims.pop(rank, None)
             self.cache.pop(rank, None)
 
 
 def make_app(session: Session) -> Flask:
     app = Flask(__name__)
 
+    def reviewer() -> str:
+        """The editor's id for the person using it (kept in their browser), so each person holds their own tile."""
+        return request.headers.get("X-Reviewer", "")
+
+    @app.errorhandler(Conflict)
+    def conflict(e: Conflict) -> tuple[Response, int]:
+        return jsonify({"error": f"tile #{e.args[0]} is held by someone else", "state": session.state(reviewer())}), 409
+
     @app.get("/api/state")
     def state() -> Response:
-        return jsonify(session.state())
+        return jsonify(session.state(reviewer()))
+
+    @app.post("/api/pop")
+    def pop() -> Response:
+        """The tile this person works on: the one they hold, else the next free one of the queue."""
+        rank = session.pop(reviewer())
+        return jsonify({"rank": rank, "state": session.state(reviewer())})
+
+    @app.post("/api/hold/<int:rank>")
+    def hold(rank: int) -> Response:
+        """Keep the tile this person has open from going back into the queue."""
+        session.hold(rank, reviewer())
+        return jsonify({"ok": True})
 
     @app.get("/api/tile/<int:rank>")
     def tile(rank: int) -> Response:
@@ -177,8 +254,9 @@ def make_app(session: Session) -> Flask:
     @app.post("/api/submit")
     def submit() -> Response:
         p = request.get_json()
-        session.submit(int(p["rank"]), p["status"], p.get("features", []), p.get("note", ""))
-        return jsonify(session.state())
+        session.submit(int(p["rank"]), p["status"], p.get("features", []), p.get("note", ""), reviewer(), p.get("name", ""))
+        rank = session.pop(reviewer())
+        return jsonify({"rank": rank, "state": session.state(reviewer())})
 
     @app.get("/")
     @app.get("/<path:path>")
@@ -229,8 +307,8 @@ def cmd_serve(args: argparse.Namespace) -> None:
     session = Session(args.out, args.n, TileSource(open_dataset(meta["dataset"]), meta["predictions"]))
     app = make_app(session)
     logging.getLogger("werkzeug").setLevel(logging.WARNING)
-    server = make_server("127.0.0.1", args.port if port_free(args.port) else 0, app, threaded=True)
-    url = f"http://127.0.0.1:{server.server_port}"
+    server = make_server(args.host, args.port if port_free(args.port) else 0, app, threaded=True)
+    url = f"http://{'127.0.0.1' if args.host in ('0.0.0.0', '::') else args.host}:{server.server_port}"
     s = session.state()
     print(f"golden set: {s['accepted']}/{args.n} accepted, {s['rejected']} rejected; reviews go to {args.out / 'labels'}", file=sys.stderr)
     if (DIST / "index.html").exists():
@@ -248,7 +326,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
 def cmd_export(args: argparse.Namespace) -> None:
     from golden.export import export
 
-    manifest = export(args.out, args.to or ROOT / "outputs" / f"v{args.version}", args.version)
+    manifest = export(args.out, args.to or ROOT / "outputs" / f"v{args.version}", args.version, args.base)
     print(f"wrote version {manifest['dataset']['version']} ({manifest['dataset']['tiles']} tiles) to {args.to or ROOT / 'outputs' / f'v{args.version}'}")
 
 
@@ -269,6 +347,7 @@ def main() -> None:
 
     p = sub.add_parser("serve", help="open the editor")
     p.add_argument("--n", type=int, required=True, help="tiles to accept into the set")
+    p.add_argument("--host", default="127.0.0.1", help="address to listen on: 0.0.0.0 lets other machines in")
     p.add_argument("--port", type=int, default=8788)
     p.add_argument("--no-browser", action="store_true")
     p.set_defaults(func=cmd_serve)
@@ -276,6 +355,7 @@ def main() -> None:
     p = sub.add_parser("export", help="write the dataset version with the golden set as validation")
     p.add_argument("--version", type=float, required=True, help="the version number of the result, e.g. 0.4")
     p.add_argument("--to", type=Path, help="output folder (default outputs/v<version>)")
+    p.add_argument("--base", help="the version the tiles come from (default: the queue's); it must have the same tiles and images, as v0.0 has for v0.3")
     p.set_defaults(func=cmd_export)
 
     args = parser.parse_args()

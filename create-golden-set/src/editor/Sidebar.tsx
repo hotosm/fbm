@@ -96,7 +96,7 @@ export function Sidebar(): React.JSX.Element {
                           : "text-muted"
                     }
                   >
-                    {it.status ?? "next"}
+                    {it.status ?? (it.held === "you" ? "yours" : it.held === "other" ? "in review" : "next")}
                   </span>
                 </button>
               </li>

@@ -15,14 +15,9 @@ export function loadTile(rank: number): Promise<TilePayload> {
   return preloaded ? preloaded.catch(() => api.tile(rank)) : api.tile(rank);
 }
 
-// the tiles that open after `rank`: the next ones not reviewed yet, from the queue's next when `rank` was reviewed before
+// the tiles that open after `rank`: the ones the server pops next, unless someone else takes them first
 function ahead(queue: QueueState, rank: number): number[] {
-  if (queue.next === null) return [];
-  const reviewed = new Set(queue.items.filter((it) => it.status !== null).map((it) => it.rank));
-  const out: number[] = [];
-  for (let r = reviewed.has(rank) ? queue.next : rank + 1; out.length < AHEAD; r++)
-    if (!reviewed.has(r) && r !== rank) out.push(r);
-  return out;
+  return queue.ahead.filter((r) => r !== rank).slice(0, AHEAD);
 }
 
 function urls(tile: TilePayload): string[] {
