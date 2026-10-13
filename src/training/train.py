@@ -143,7 +143,7 @@ def run_resources(run):
 def teardown(run):
     """delete every resource named <run>*; True only if a successful listing came back empty"""
     if A.runpod: return rp_teardown(run)
-    for attempt in range(8):
+    for _ in range(8):
         ids = run_resources(run)
         if ids == []: return True
         if ids is None: log("  teardown: listing failed (login expired?), retrying"); time.sleep(15); continue
@@ -211,7 +211,7 @@ def rp_pods():
 
 def rp_teardown(run):
     """terminate every pod named <run>; True only if a successful listing came back without it"""
-    for attempt in range(8):
+    for _ in range(8):
         try: pods = [p for p in rp_pods() if p["name"] == run]
         except Exception as e: log(f"  teardown: {e}, retrying"); time.sleep(15); continue
         if not pods: return True
@@ -311,7 +311,6 @@ def run_job(box, keydir, wargs, tok, t0, hours, outdir=None, alive=None):
         if time.time() - last_cost > 300: log(f"--- running {fmt_cost(t0)} ---"); last_cost = time.time()
         if time.time() - t0 > hours * 3600: raise RuntimeError(f"the {hours:.1f} h limit reached")
         time.sleep(20)
-    raise RuntimeError('unreachable')
 
 POD_ENV = "eval \"$(tr '\\0' '\\n' </proc/1/environ | grep -E '^RUNPOD_(POD_ID|API_KEY)=' | sed \"s/^\\([^=]*\\)=\\(.*\\)$/export \\1='\\2'/\")\"; "  # ssh sessions on a pod don't inherit the container's environment
 
