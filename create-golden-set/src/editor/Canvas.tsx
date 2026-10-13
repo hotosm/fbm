@@ -3,6 +3,7 @@
    only read in the pointer handlers, which the render helpers create but do not call */
 import { type PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState } from "react";
 
+import { droneTiles } from "@/core/drone";
 import {
   bbox,
   boxCenter,
@@ -44,27 +45,6 @@ type Gesture =
   | { kind: "vertex"; id: string; ring: number; index: number; rings: Rings; moved: boolean };
 
 const SNAP = Math.PI / 12; // shift snaps a rotation to 15°
-const NEIGHBOUR_ZOOM = 20; // the dimmed neighbours need less detail, and 64 tiles each at z22 would be slow
-
-// the titiler tiles at `zoom` covering z19 tile (x, y), placed in the pixels of a tile `size` wide that is `dx`, `dy` tiles away
-function droneTiles(url: string, zoom: number, x: number, y: number, dx: number, dy: number, size: number) {
-  const f = 2 ** (zoom - 19);
-  const step = size / f;
-  const out = [];
-  for (let j = 0; j < f; j++)
-    for (let i = 0; i < f; i++)
-      out.push({
-        key: `${zoom}/${(x + dx) * f + i}/${(y + dy) * f + j}`,
-        href: url
-          .replace("{z}", String(zoom))
-          .replace("{x}", String((x + dx) * f + i))
-          .replace("{y}", String((y + dy) * f + j)),
-        x: dx * size + i * step,
-        y: dy * size + j * step,
-        size: step,
-      });
-  return out;
-}
 
 export function Canvas(): React.JSX.Element {
   const s = useEditor();
@@ -428,7 +408,6 @@ export function Canvas(): React.JSX.Element {
   const signalText = (l: Label): string =>
     l.signal === null ? "no signal measured" : `model signal ${(l.signal * 100).toFixed(0)}%`;
 
-  const drone = s.showDrone && tile.drone && tile.drone.zoom > 19 ? tile.drone : null;
   const drawing = tool !== "select";
   const preview: Pt[] = cursor ? [...draft, cursor] : [...draft];
 
@@ -479,29 +458,19 @@ export function Canvas(): React.JSX.Element {
           style={{ imageRendering: view.w < 120 ? "pixelated" : "auto" }}
         />
         {/* drawn over the dataset's image, which shows while they load */}
-        {drone &&
-          [[0, 0] as const, ...tile.neighbours].flatMap(([dx, dy]) =>
-            droneTiles(
-              drone.url,
-              dx === 0 && dy === 0 ? drone.zoom : Math.min(drone.zoom, NEIGHBOUR_ZOOM),
-              tx,
-              ty,
-              dx,
-              dy,
-              tile.size,
-            ).map((t) => (
-              <image
-                key={t.key}
-                href={t.href}
-                x={t.x}
-                y={t.y}
-                width={t.size}
-                height={t.size}
-                preserveAspectRatio="none"
-                pointerEvents="none"
-              />
-            )),
-          )}
+        {s.showDrone &&
+          droneTiles(tile).map((t) => (
+            <image
+              key={t.key}
+              href={t.href}
+              x={t.x}
+              y={t.y}
+              width={t.size}
+              height={t.size}
+              preserveAspectRatio="none"
+              pointerEvents="none"
+            />
+          ))}
         {s.showProbability && (
           <image
             href={probabilityUrl(tile.key)}

@@ -4,6 +4,7 @@ import { type Pt, type Rings, translate } from "@/core/geometry";
 import { type Label, type LabelStatus, type Predicted, type QueueState, type TilePayload } from "@/core/types";
 
 import { api } from "./api";
+import { loadTile, preloadAfter } from "./preload";
 
 export type Tool = "select" | "polygon" | "rect";
 
@@ -104,7 +105,7 @@ export const useEditor = create<EditorState>((set, get) => ({
   open: async (rank) => {
     set({ busy: true, message: null });
     try {
-      const tile = await api.tile(rank);
+      const tile = await loadTile(rank);
       set({
         tile,
         labels: tile.labels.map((l) => ({
@@ -123,6 +124,8 @@ export const useEditor = create<EditorState>((set, get) => ({
         view: HOME,
         note: tile.note,
       });
+      const queue = get().queue;
+      if (queue) preloadAfter(queue, rank);
     } catch (e) {
       set({ message: String(e) });
     } finally {

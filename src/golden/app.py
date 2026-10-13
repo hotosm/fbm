@@ -42,6 +42,7 @@ OUT = ROOT / "outputs" / "golden_set_drone"  # the first set, from every project
 DIST = ROOT / "create-golden-set" / "dist"
 DATASET = "hub:LundAISociety/hot-building-segmentation@v0.3"
 STATUSES = ("accepted", "rejected")
+PREFETCH = 2  # tiles prepared ahead of the one being reviewed
 
 
 class Session:
@@ -57,6 +58,7 @@ class Session:
             props = json.loads(path.read_text())["properties"]
             self.status[self.rank_of[props["key"]]] = props["status"]
         self.cache: dict[int, dict[str, Any]] = {}
+        self.pending: dict[int, threading.Event] = {}  # being prefetched; set when done
 
     def saved(self, rank: int) -> dict[str, Any] | None:
         path = labels_path(self.out, parse_key(self.items[rank]["key"]))
@@ -83,10 +85,15 @@ class Session:
             }
 
     def tile(self, rank: int) -> dict[str, Any]:
-        """The tile at `rank` for the editor; the next one is prepared meanwhile, so it opens at once."""
+        """The tile at `rank` for the editor; the next PREFETCH tiles not reviewed yet are prepared meanwhile, so they open at once."""
+        if (ready := self.pending.get(rank)) is not None:
+            ready.wait(timeout=120)
         payload = self.cache.pop(rank, None) or self._payload(rank)
-        if rank + 1 < len(self.items) and rank + 1 not in self.cache:
-            threading.Thread(target=self._prefetch, args=(rank + 1,), daemon=True).start()
+        ahead = [i for i in range(rank + 1, len(self.items)) if i not in self.status][:PREFETCH]
+        ahead = [i for i in ahead if i not in self.cache and i not in self.pending]
+        if ahead:
+            self.pending.update({i: threading.Event() for i in ahead})
+            threading.Thread(target=self._prefetch, args=(ahead,), daemon=True).start()
         return payload
 
     def _payload(self, rank: int) -> dict[str, Any]:
@@ -95,11 +102,14 @@ class Session:
         payload = self.source.payload(parse_key(item["key"]), saved)
         return {**payload, "rank": rank, "stratum": item["stratum"], "status": self.status.get(rank), "note": (saved or {}).get("properties", {}).get("note", "")}
 
-    def _prefetch(self, rank: int) -> None:
-        try:
-            self.cache[rank] = self._payload(rank)
-        except Exception as e:  # noqa: BLE001  # the request for it will fail with the error itself
-            print(f"prefetching tile {rank} failed: {e}", file=sys.stderr)
+    def _prefetch(self, ranks: list[int]) -> None:
+        for rank in ranks:  # in order, so the nearest is ready first
+            try:
+                self.cache[rank] = self._payload(rank)
+            except Exception as e:  # noqa: BLE001  # the request for it will fail with the error itself
+                print(f"prefetching tile {rank} failed: {e}", file=sys.stderr)
+            finally:
+                self.pending.pop(rank).set()
 
     def submit(self, rank: int, status: str, features: list[dict[str, Any]], note: str) -> None:
         if status not in STATUSES:
