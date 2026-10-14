@@ -137,7 +137,7 @@ error: make predictions for the dataset version first (`make-predictions`). A st
 In order:
 
 - `mexico_hurricane_filter`: drops every tile of the Mexico hurricane projects (the 18 "MEXICO ACAPULCO RECOVERY FROM HURRICANE
-  OTIS" projects, 2,331 tiles of v0.0), the lowest scoring projects of the dataset. It picks tiles by project, so it runs first. The
+  OTIS" projects, 2,331 tiles of v0.0) and of project 22810 (8 tiles). It picks tiles by project, so it runs first. The
   validation split is copied without any step, so its tiles of these projects stay.
 - `nested`: removes small labels that lie inside a larger one (slivers, stray clicks).
 - `align_shift`: measures the whole-pixel translation (within ±6 m) of a tile's labels that maximises IoU against the
@@ -186,20 +186,21 @@ where the labels end, and the loss ignores pixels outside the tiles. Validation 
 gives a share (`--sharp-share`, 0.5) of the samples sharper images of the tiles:
 
 ```bash
-uv run build-context --dataset outputs/v0.2-no-mexico-hurricane --out outputs/context    # z20 imagery of the drone projects' train tiles
-uv run train-hot LundAISociety/hot-building-segmentation --revision v0.2 --context outputs/context   # --local only: a pod cannot read this folder
+uv run build-context --dataset outputs/v0.2-filtered --out outputs/context                                  # z20 imagery of the drone projects' train tiles
+uv run build-context --dataset outputs/v0.2-filtered --splits validation test --out outputs/context-rest   # and of the other splits
+uv run train-hot LundAISociety/hot-building-segmentation --revision v0.2 --context outputs/context,outputs/context-rest   # --local only: a pod cannot read these folders
 ```
 
-To look at what a batch holds, `uv run viewer-augment outputs/v0.2-no-mexico-hurricane --context outputs/context` opens a page with
+To look at what a batch holds, `uv run viewer-augment outputs/v0.2-filtered --context outputs/context,outputs/context-rest` opens a page with
 random tiles, each as stored, from the sharper imagery and as several random windows, with the targets drawn over every image
 (hold `h` to hide them, `c` to see a window before the colour changes that the GPU makes, and the caption says whose colours or which look it got).
 
-**Project weights.** `src/training/project_weights.json` scales the interior, border and vector loss of a sample by its project.
-`uv run project-weights <metrics files of several models> --manifest <manifest.json>` makes it from `score-predictions` output:
-the instance score (PQ) of a project, the mean over the models of its matched buildings' F1 times IoU, pulled towards the mean for
-projects with few buildings, runs through a ramp from 0.10 to 0.30. Below, the interior keeps at least 0.5 and the border and the
-vector at least 0.2. A low score can also be a model that fails on the imagery, which is why the models differ in kind. The launcher
-ships the file and passes `--project-weights`.
+**What it trains on.** All of it: `--train-split` is `train+validation+test`, so no tile is held out, and the validation loss and
+metrics that are logged are those of tiles it trains on (`--val-split` still picks them). A window may cross from one split into
+another. Which projects count for less is in `src/training/project_weights.json`: the loss of a sample, all three outputs, is
+multiplied by the weight of its project (Myanmar 18571, 18618, 18604, 29112 and 16871 by 1/4, 16698, 34854 and 29081 by 1/3, 16722
+and 29145 by 1/5), and a project that is not named counts in full. The launcher ships the file and passes `--project-weights`.
+The Mexico hurricane projects and project 22810 are left out of the dataset by the pipeline (`mexico_hurricane_filter`).
 
 ## Viewer (`src/viewer`)
 

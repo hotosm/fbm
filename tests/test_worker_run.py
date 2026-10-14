@@ -29,7 +29,7 @@ def setup(tmp_path):
     def make(**changes) -> tuple[Config, Networks, RunLog]:
         settings = {
             "dataset": str(tmp_path / "data"), "work": tmp_path / "work", "out": out, "img_size": SIZE, "batch_size": 4, "procs": 2,
-            "device": "cpu", "epochs": 2, "pq_tiles": 4,
+            "device": "cpu", "epochs": 2, "pq_tiles": 4, "train_split": "train",
         }  # fmt: skip
         cfg = Config(**{**settings, **changes})
         seed_everything(0)
@@ -109,7 +109,7 @@ def test_a_run_with_project_weights_and_a_context_trains_on_both(setup):
     rows = [(3, TILE[0] + i, TILE[1], solid((10 * i, 100, 200), SHARP), []) for i in range(8)]  # the sharp images of the tiles
     write_tiles(out.parent / "context", "train", rows)
     weights = out.parent / "weights.json"
-    weights.write_text(json.dumps({"projects": {"3": {"weights": {"interior": 0.8, "border": 0.3, "vector": 0.3}}}}))
+    weights.write_text(json.dumps({"projects": {"3": {"name": "n", "weight": 0.3}}}))
     cfg, nets, log = make(project_weights=weights, context=str(out.parent / "context"), sharp_share=1.0, epochs=1, max_angle=40.0)
     train(cfg, log, nets, *splits(cfg))
     assert json.loads((out / "loss_history.json").read_text())["train_loss"][0] > 0 and (out / "metrics.json").exists()

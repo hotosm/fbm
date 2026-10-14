@@ -31,8 +31,10 @@ class Config:
     run_id: str = option("run", "the name of the run on the hub")
     out_repo: str | None = option(None, "hub repo (created private) that gets runs/<run-id>/ at the end")
     revision: str | None = option(None, "dataset tag or commit")
-    train_split: str = option("train", "the split to train on")
-    val_split: str = option("validation", "the split to validate on")
+    train_split: str = option("train+validation+test", "the splits to train on, joined with + (all of them: nothing is held out)")
+    val_split: str = option(
+        "validation", "the split whose loss and metrics are logged; it is in the training data unless --train-split leaves it out"
+    )
     seed: int = option(0, "the weights, the shuffling and the augmentation draws; the GPU kernels are still not deterministic")
     epochs: int = option(15, "epochs")
     batch_size: int = option(32, "samples per step")
@@ -43,8 +45,10 @@ class Config:
     pq_tiles: int = option(2000, "validation tiles that get a panoptic quality, which is CPU work; 0 = all")
     border_radius: float = option(2.0, "px; the border target falls from 1 on the outline to 0 this far away, on both sides")
     interior_margin: float = option(1.0, "px; the interior target stops this far inside the outline")
-    context: str | None = option(None, "dataset of sharper images of the tiles (build-context): a folder or a hub repo")
-    project_weights: Path | None = option(None, "json file of loss weights per project (project-weights)")
+    context: str | None = option(
+        None, "dataset of sharper images of the tiles (build-context): a folder or a hub repo; several, joined with a comma"
+    )
+    project_weights: Path | None = option(None, "json file of loss weights per project (project_weights.json)")
     shift: float = option(0.25, "tiles; how far the window of a training image may be moved against its tile, in x and in y")
     min_side: float = option(0.84, "tiles; the smallest window, a crop (0.84 is a crop of 70% of the area)")
     max_side: float = option(1.5, "tiles; the largest window, zooming out")

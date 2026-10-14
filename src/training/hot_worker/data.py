@@ -16,7 +16,7 @@ import shapely
 import torch
 import torch.nn.functional as F
 from datasets import Dataset as HFDataset
-from datasets import Image, load_dataset
+from datasets import Image, concatenate_datasets, load_dataset
 from torch import Tensor
 from torch.utils.data import DataLoader, Dataset
 
@@ -222,11 +222,13 @@ def load_split(cfg: Config, split: str) -> Tiles:
 
 
 def load_windowed(cfg: Config, split: str) -> WindowedTiles:
-    """The split for training: windows of cfg.shift, cfg.min_side, cfg.max_side and cfg.max_angle, with the loss weights of
+    """The split for training (`split` may join several with +, as `train+validation`): windows of cfg.shift, cfg.min_side, cfg.max_side and cfg.max_angle, with the loss weights of
     cfg.project_weights and the sharp images of cfg.context, when they are given."""
     ds = _load(cfg, cfg.dataset, split, cfg.revision)
     weights = load_project_weights(cfg.project_weights) if cfg.project_weights else {}
-    context = Context(_load(cfg, cfg.context, "train", None)) if cfg.context else None
+    context = (
+        Context(concatenate_datasets([_load(cfg, source, "train", None) for source in cfg.context.split(",")])) if cfg.context else None
+    )
     ranges = Ranges(shift=cfg.shift, min_side=cfg.min_side, max_side=cfg.max_side, max_angle=cfg.max_angle, mirror=cfg.mirror)
     return WindowedTiles(ds, _indices(ds, cfg), cfg, ranges, weights, context)
 

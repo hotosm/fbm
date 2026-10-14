@@ -97,7 +97,7 @@ def card(tiles: WindowedTiles, i: int, windows: int, rng: np.random.Generator) -
         dx, dy = window.cx - (x + 0.5), window.cy - (y + 0.5)
         views.append(view(f"window: moved {dx:+.2f}, {dy:+.2f} · {describe(window, sample.sharp)}", sample, window=True))
     weights = tiles.weights.get(project, (1.0, 1.0, 1.0))
-    return Card(f"{project}/{x}/{y}", f"loss weights interior {weights[0]:.2f} · border {weights[1]:.2f} · vector {weights[2]:.2f}", views)
+    return Card(f"{project}/{x}/{y}", f"loss weight {weights[0]:.2f}", views)
 
 
 def colour_windows(cards: list[Card], augment: Augment) -> None:

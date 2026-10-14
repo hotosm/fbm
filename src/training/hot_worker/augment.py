@@ -68,7 +68,8 @@ class Augment:
 
     STYLE_SHARE = 0.3  # of the samples are given the colour and light of another image of the batch
     STYLE_AMOUNT = (0.3, 0.9)  # how far, drawn evenly
-    STYLE_BETA = (0.002, 0.005)  # how many of the lowest frequencies (a share of the side), drawn evenly for a batch: the colour and light, not the layout
+    # how many of the lowest frequencies (a share of the side) are swapped, drawn evenly for a batch: the colour and light, not the layout
+    STYLE_BETA = (0.002, 0.005)
     LOOK_SHARE = 0.5  # of the samples are graded with a look
     LOOK_STRENGTH = (0.3, 1.0)
 

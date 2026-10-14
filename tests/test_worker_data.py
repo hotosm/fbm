@@ -177,9 +177,9 @@ def test_the_sharp_images_come_from_the_context_where_it_has_them(tmp_path):
 def test_a_sample_takes_the_weights_of_its_project(tmp_path):
     write_split(tmp_path / "data", "train", tiles=2, project_id=7)
     weights = tmp_path / "weights.json"
-    weights.write_text(json.dumps({"projects": {"7": {"weights": {"interior": 0.9, "border": 0.5, "vector": 0.4}}}}))
+    weights.write_text(json.dumps({"projects": {"7": {"name": "n", "weight": 0.25}}}))
     sample = load_windowed(make_config(tmp_path, project_weights=weights), "train").sample(0, np.random.default_rng(0))
-    assert np.allclose(sample.weights, [0.9, 0.5, 0.4])
+    assert np.allclose(sample.weights, [0.25, 0.25, 0.25])
     neutral = load_windowed(make_config(tmp_path), "train").sample(0, np.random.default_rng(0))
     assert np.allclose(neutral.weights, [1, 1, 1])
 
@@ -225,3 +225,23 @@ def test_the_vectors_point_to_the_building_in_a_window_that_is_turned_or_mirrore
         pixel = (int(centre + dy), int(centre + dx))
         wanted = np.array([-dx, -dy]) / math.hypot(dx, dy)
         assert vectors[:, pixel[0], pixel[1]] @ wanted > 0.9, (degrees, mirror, dx, dy)
+
+
+def test_the_training_split_can_join_the_splits_and_a_window_then_sees_across_them(tmp_path):
+    x, y = TILE
+    write_tiles(tmp_path / "data", "train", [(1, x, y, solid((200, 0, 0)), [])])
+    write_tiles(tmp_path / "data", "validation", [(1, x + 1, y, solid((0, 200, 0)), [])])
+    write_tiles(tmp_path / "data", "test", [(1, x + 2, y, solid((0, 0, 200)), [])])
+    tiles = load_windowed(make_config(tmp_path), "train+validation+test")
+    assert len(tiles) == 3
+    assert load_windowed(make_config(tmp_path), "train").render(1, Window(x + 1.0, y + 0.5, 1.0), sharp=False).valid.mean() < 0.6
+    assert tiles.render(1, Window(x + 1.0, y + 0.5, 1.0), sharp=False).valid.min() == 1  # the next tile is of another split, and is there
+
+
+def test_several_context_folders_are_one_context(tmp_path):
+    x, y = TILE
+    write_tiles(tmp_path / "data", "train", [(1, x + i, y, solid((200, 0, 0)), []) for i in range(2)])
+    write_tiles(tmp_path / "first", "train", [(1, x, y, solid((0, 200, 0), SHARP), [])])
+    write_tiles(tmp_path / "second", "train", [(1, x + 1, y, solid((0, 200, 0), SHARP), [])])
+    tiles = load_windowed(make_config(tmp_path, context=f"{tmp_path / 'first'},{tmp_path / 'second'}"), "train")
+    assert tiles.context is not None and set(tiles.context.rows) == {(1, x, y), (1, x + 1, y)}

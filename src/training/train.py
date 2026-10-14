@@ -43,7 +43,7 @@ ap = argparse.ArgumentParser(description="train the asymmetric segmenter on an H
 ap.add_argument("dataset", nargs="?", help="HF dataset link or id in the pipeline.layout format (project_id, tile_x, tile_y, image, labels)")
 ap.add_argument("--out-repo", default=os.environ.get("OUT_REPO"), help="HF repo for the results (created private); results land in runs/<run>/. env OUT_REPO")
 ap.add_argument("--revision", help="dataset tag / commit to train on, e.g. v1 (default: the main branch)")
-ap.add_argument("--train-split", default="train"); ap.add_argument("--val-split", default="validation")
+ap.add_argument("--train-split", default="train+validation+test", help="the splits to train on, joined with +"); ap.add_argument("--val-split", default="validation")
 ap.add_argument("--max-hours", type=float, default=8, help="hard limit on the pod's lifetime: the worker stops itself ~25 min before, the watchdog deletes the pod at it (+30 min grace)")
 ap.add_argument("--local", action="store_true", help="run the worker on this machine instead of a pod: same job directory, arguments and log, nothing billed; the device defaults to mps on a Mac. --out-repo is optional then (results stay in outputs/local/<run>/job/out)")
 ap.add_argument("--gpu", default="NVIDIA GeForce RTX 4090,NVIDIA GeForce RTX 3090,NVIDIA RTX A5000,NVIDIA RTX A6000,NVIDIA A40,NVIDIA L40S", help="RunPod GPU type ids, comma separated, tried in this order"); ap.add_argument("--cloud", default="COMMUNITY", choices=["SECURE", "COMMUNITY"], help="RunPod cloud; community is about 2.5x cheaper, secure steadier. a pod that is slow or disappears is replaced and the job resumes from its last finished epoch")
@@ -89,7 +89,7 @@ def preflight_hf(ds, token):
         _, b = hf_get(f"https://datasets-server.huggingface.co/info?dataset={ds}&config={cfg}", token); cols = set(json.loads(b)["dataset_info"]["features"])
         want = ["project_id", "tile_x", "tile_y", "image", "labels"]  # pipeline.layout.SCHEMA
         if [c for c in want if c not in cols]: die(f"dataset columns {sorted(cols)} lack {[c for c in want if c not in cols]}: not the pipeline.layout format")
-        if A.train_split not in have: die(f"no '{A.train_split}' split (has {sorted(have)}); set --train-split")
+        if missing := [s for s in A.train_split.split("+") if s not in have]: die(f"no {missing} split (has {sorted(have)}); set --train-split")
         if A.val_split not in have: die(f"no '{A.val_split}' split (has {sorted(have)}); set --val-split")
         log(f"HF: columns ok, splits {sorted(have)}")
     except SystemExit: raise

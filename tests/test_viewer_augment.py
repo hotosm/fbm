@@ -31,7 +31,7 @@ def test_a_card_has_the_stored_tile_the_sharp_one_and_the_windows(tmp_path):
         "window",
         "window",
     ]
-    assert with_sharp.key == f"1/{TILE[0] + 1}/{TILE[1]}" and "loss weights" in with_sharp.title
+    assert with_sharp.key == f"1/{TILE[0] + 1}/{TILE[1]}" and "loss weight" in with_sharp.title
     assert all(v.image[:2] == b"\xff\xd8" and v.targets[:4] == b"\x89PNG" for v in with_sharp.views)
     without = card(tiles, 5, windows=1, rng=np.random.default_rng(0))  # a tile the context does not have
     assert len(without.views) == 2

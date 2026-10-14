@@ -2,7 +2,7 @@
 
 Two things can be given besides the logits and the targets. `valid` (B, 1, H, W) is 1 where the target is known and 0 where
 it is not (outside the tiles of a window, see `windows`): those pixels count for nothing. `weights` (B, 3) scales the
-interior, border and vector loss of each sample: a project whose labels are loose counts less (see `project_weights`).
+interior, border and vector loss of each sample: a project that is over-represented counts less (see `weights`).
 Without them every pixel and sample counts the same.
 """
 
