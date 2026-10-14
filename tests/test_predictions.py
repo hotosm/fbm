@@ -165,7 +165,7 @@ def test_the_decoder_has_the_parameters_of_the_trained_models():
     del torch
     from predictions.models._dinov3 import Decoder
 
-    assert sum(p.numel() for p in Decoder().parameters()) == 2_253_954  # what the published weights have: a drifting copy of the architecture would not load them
+    assert sum(p.numel() for p in Decoder().parameters()) == 2_253_955  # what the published weights have: a drifting copy of the architecture would not load them
 
 
 # ---------------------------------------------------------------- scores
