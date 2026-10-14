@@ -65,3 +65,63 @@ def test_augment_keeps_shapes_and_the_range_of_the_image():
     out_x, out_y = augment(x, y)
     assert out_x.shape == x.shape and out_y.shape == y.shape
     assert torch.isfinite(out_x).all()
+
+
+def reference_soft(logits: torch.Tensor, target: torch.Tensor, smooth: float = 1.0) -> torch.Tensor:
+    """The loss of an interior or border map as it was written before weights and masks, the formula of dinov3-hot's run.py."""
+    prob = torch.sigmoid(logits)
+    bce = torch.nn.functional.binary_cross_entropy_with_logits(logits, target)
+    return bce + 1 - (2 * (prob * target).sum((0, 2, 3)) + smooth) / (prob.sum((0, 2, 3)) + target.sum((0, 2, 3)) + smooth)
+
+
+def test_without_weights_and_mask_the_loss_is_the_original_one():
+    torch.manual_seed(0)
+    logits, target = torch.randn(3, 4, 16, 16), torch.rand(3, 4, 16, 16)
+    loss = Loss()
+    assert torch.allclose(loss.soft(logits[:, 0:1], target[:, 0:1]), reference_soft(logits[:, 0:1], target[:, 0:1]), atol=1e-6)
+    ones = torch.ones(3, 3), torch.ones(3, 1, 16, 16)
+    assert torch.allclose(loss(logits, target), loss(logits, target, *ones), atol=1e-5)  # a weight of 1 and a mask of 1 change nothing
+
+
+def test_a_sample_with_weight_zero_counts_for_nothing():
+    torch.manual_seed(0)
+    logits, target = torch.randn(2, 4, 16, 16), torch.rand(2, 4, 16, 16)
+    weights = torch.tensor([[1.0, 1.0, 1.0], [0.0, 0.0, 0.0]])
+    changed = logits.clone()
+    changed[1] += 5  # whatever the model says about the second sample
+    loss = Loss()
+    assert torch.allclose(loss(logits, target, weights), loss(changed, target, weights))
+    assert loss(logits, target, torch.zeros(2, 3)) == 0
+
+
+def test_a_lower_weight_lowers_the_loss_of_that_output_only():
+    torch.manual_seed(0)
+    logits, target = torch.randn(2, 4, 16, 16), torch.rand(2, 4, 16, 16)
+    loss = Loss()
+    plain = loss.parts(logits, target)
+    half_border = loss.parts(logits, target, torch.tensor([[1.0, 0.5, 1.0]] * 2))
+    assert half_border[0] == plain[0] and half_border[2] == plain[2] and half_border[1] < plain[1]
+
+
+def test_pixels_that_are_not_valid_count_for_nothing():
+    torch.manual_seed(0)
+    logits, target = torch.randn(2, 4, 16, 16), torch.rand(2, 4, 16, 16)
+    valid = torch.ones(2, 1, 16, 16)
+    valid[:, :, :, 8:] = 0  # the right half is not known
+    changed = logits.clone()
+    changed[..., 8:] += 5
+    loss = Loss()
+    assert torch.allclose(loss(logits, target, valid=valid), loss(changed, target, valid=valid))
+    assert loss(logits, target, valid=torch.zeros(2, 1, 16, 16)) == 0  # and a batch with nothing known is not a NaN
+
+
+def test_the_mask_is_flipped_with_the_image():
+    x = torch.zeros(1, 3, 33, 33)
+    pattern = torch.zeros(33, 33)
+    pattern[:10, :20] = 1
+    x[0, 0], y = pattern, torch.zeros(1, 5, 33, 33)
+    y[0, 4] = pattern
+    for symmetry in D4:
+        matrix = torch.tensor(symmetry, dtype=torch.float32).unsqueeze(0)
+        warped_x, warped_y = warp(x, y, torch.ones(1), torch.zeros(1, 2), matrix)
+        assert warped_y.shape == (1, 5, 33, 33) and torch.equal(warped_x[0, 0].round(), warped_y[0, 4])

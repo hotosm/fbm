@@ -22,6 +22,7 @@ import numpy as np
 import shapely
 from shapely import wkb
 from shapely.affinity import affine_transform
+from shapely.geometry.base import BaseGeometry
 
 Z = 19  # z19 slippy-map tiles, as in pipeline.tile
 EPS_PX = 1e-3  # a ring segment within this of the tile border is the cut, not an outline
@@ -51,14 +52,14 @@ def pixel_polygons(labels: Sequence[Label] | None, tile_xy: TileXY, size: int) -
         -west * size / (east - west),
         north * size / (north - south),
     ]
-    polygons: list[shapely.Polygon] = []
-    for label in labels or []:
-        geometry = affine_transform(wkb.loads(label["geometry"]), to_pixels)
-        geometry = geometry if geometry.is_valid else geometry.buffer(0)
-        for part in shapely.get_parts(geometry):
-            if part.geom_type == "Polygon" and not part.is_empty and part.area > 0:
-                polygons.append(shapely.Polygon(part.exterior))
-    return polygons
+    return [polygon for label in labels or [] for polygon in filled_polygons(affine_transform(wkb.loads(label["geometry"]), to_pixels))]
+
+
+def filled_polygons(geometry: BaseGeometry) -> list[shapely.Polygon]:
+    """The polygons of a geometry without their holes: a building is its outer ring."""
+    geometry = geometry if geometry.is_valid else geometry.buffer(0)
+    parts = shapely.get_parts(geometry)
+    return [shapely.Polygon(part.exterior) for part in parts if part.geom_type == "Polygon" and not part.is_empty and part.area > 0]
 
 
 def _window(bounds: tuple[float, float, float, float], margin: int, size: int) -> tuple[slice, slice] | None:
@@ -103,21 +104,35 @@ def _point_to_centre(
     vector[1][window] = np.where(write, dy / norm, vector[1][window])
 
 
-def rasterise(
-    labels: Sequence[Label] | None,
-    tile_xy: TileXY,
+def rasterise(labels: Sequence[Label] | None, tile_xy: TileXY, size: int, border_radius: float, interior_margin: float) -> np.ndarray:
+    """The target maps of a tile: (4, size, size) uint8, interior, border and the two vector maps, as 0..255."""
+    return rasterise_polygons(pixel_polygons(labels, tile_xy, size), size, border_radius, interior_margin)
+
+
+def edge_of_image(size: int) -> BaseGeometry:
+    """Where the image ends, as a thin strip: an outline there is where the labels were cut, not where a building ends."""
+    return shapely.box(0, 0, size, size).exterior.buffer(EPS_PX)
+
+
+def rasterise_polygons(
+    buildings: Sequence[shapely.Polygon],
     size: int,
     border_radius: float,
     interior_margin: float,
+    cut: BaseGeometry | None = None,
 ) -> np.ndarray:
-    """The target maps of a tile: (4, size, size) uint8, interior, border and the two vector maps, as 0..255."""
-    cut = shapely.box(0, 0, size, size).exterior.buffer(EPS_PX)
+    """The target maps of buildings given as polygons in pixels: (4, size, size) uint8, interior, border and the two vector maps.
+
+    `cut` is where an outline does not count, because the labels were cut there and the building goes on: the edge of
+    the image, unless it is given.
+    """
+    cut = edge_of_image(size) if cut is None else cut
     interior = np.zeros((size, size), np.float32)
     border = np.zeros((size, size), np.float32)
     depth = np.zeros((size, size), np.float32)  # how deep the pixel is in the building its vector belongs to
     vector = np.zeros((2, size, size), np.float32)
     margin = int(np.ceil(border_radius)) + 1  # beyond this a building cannot change the border
-    for building in pixel_polygons(labels, tile_xy, size):
+    for building in buildings:
         window = _window(building.bounds, margin, size)
         if window is None:
             continue

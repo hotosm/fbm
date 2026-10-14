@@ -1,17 +1,32 @@
+import json
+
 import cv2
 import numpy as np
 import pytest
 import torch
 from hot_worker.config import Config
 from hot_worker.data import (
+    SHARP,
     STORE,
     Tiles,
+    WindowedTiles,
     decode_image,
     load_split,
+    load_windowed,
     make_loader,
     upsample,
 )
-from worker_data import SIZE, jpeg, write_split
+from hot_worker.windows import Window
+from worker_data import (
+    SIZE,
+    TILE,
+    clipped_labels,
+    jpeg,
+    label_box,
+    solid,
+    write_split,
+    write_tiles,
+)
 
 
 def make_config(tmp_path, **changes) -> Config:
@@ -86,3 +101,98 @@ def test_the_same_seed_shuffles_the_same_way(tmp_path):
         return torch.cat([images.flatten(1)[:, :8] for images, _ in make_loader(tiles, cfg, shuffle=True, seed=seed)])
 
     assert torch.equal(first_images(1), first_images(1)) and not torch.equal(first_images(1), first_images(2))
+
+
+PLAIN = {"shift": 0.0, "min_side": 1.0, "max_side": 1.0, "max_angle": 0.0}  # the window is the tile
+
+
+def test_the_window_that_is_the_tile_gives_the_targets_of_the_tile(tmp_path):
+    write_split(tmp_path / "data", "train", tiles=3)
+    cfg = make_config(tmp_path, **PLAIN)
+    windowed, plain = load_windowed(cfg, "train"), load_split(cfg, "train")
+    sample = windowed.sample(1, np.random.default_rng(0))
+    expected = plain[1][1].numpy().astype(int)
+    assert sample.image.shape == (SIZE, SIZE, 3) and sample.targets.shape == (4, SIZE, SIZE) and (sample.valid == 1).all()
+    different = np.abs(sample.targets.astype(int) - expected)
+    assert different.max() <= 12 and (different > 0).mean() < 0.01  # the same maps, up to the rounding of the map projection
+
+
+def test_a_batch_of_windows_has_an_image_targets_a_mask_and_weights(tmp_path):
+    write_split(tmp_path / "data", "train", tiles=6)
+    cfg = make_config(tmp_path, batch_size=2)
+    images, targets, valid, weights = next(iter(make_loader(load_windowed(cfg, "train"), cfg, shuffle=True)))
+    assert images.shape == (2, SIZE, SIZE, 3) and images.dtype == torch.uint8
+    assert targets.shape == (2, 4, SIZE, SIZE) and valid.shape == (2, SIZE, SIZE) and weights.shape == (2, 3)
+
+
+def test_a_building_cut_by_the_border_of_two_tiles_is_whole_in_a_window_over_both(tmp_path):
+    x, y = TILE
+    pieces = clipped_labels(40, 20, 90, 44, anchor=(x, y), tiles=[(x, y), (x + 1, y)])  # 24 px of it in the first tile, 26 in the second
+    colors = {(x, y): solid((200, 0, 0)), (x + 1, y): solid((0, 200, 0))}
+    write_tiles(tmp_path / "data", "train", [(1, tx, ty, colors[(tx, ty)], [pieces[(tx, ty)]]) for tx, ty in colors])
+    cfg = make_config(tmp_path)
+    tiles = load_windowed(cfg, "train")
+    sample = tiles.render(1, Window(x + 1.0, y + 0.5, 1.0), sharp=False)  # over the seam: pixel column 32 is the border of the tiles
+    interior, border = sample.targets[0], sample.targets[1]
+    assert (sample.valid == 1).all()
+    assert (interior[32, 12:54] == 255).all()  # one building across the seam, not two
+    assert border[32, 30:35].max() == 0  # and no outline on the seam
+    assert border[32, 8] > 0 and border[32, 57] > 0  # but at its real ends (8 and 58 px)
+    assert sample.image[10, 4, 0] > 150 and sample.image[10, 60, 1] > 150  # red on the left, green on the right
+
+
+def test_a_tile_of_another_split_is_not_looked_at(tmp_path):
+    x, y = TILE
+    write_tiles(tmp_path / "data", "train", [(1, x, y, solid((200, 0, 0)), [label_box(4, 4, 28, 28, (x, y))])])
+    write_tiles(tmp_path / "data", "validation", [(1, x + 1, y, solid((0, 200, 0)), [label_box(4, 4, 28, 28, (x + 1, y))])])
+    tiles = load_windowed(make_config(tmp_path), "train")
+    sample = tiles.render(1, Window(x + 1.0, y + 0.5, 1.0), sharp=False)  # half of it is over the validation tile
+    assert abs(sample.valid.mean() - 0.5) < 0.02 and sample.image[:, SIZE // 2 :].max() == 0
+
+
+def test_a_tile_of_another_project_is_not_looked_at(tmp_path):
+    x, y = TILE
+    write_tiles(
+        tmp_path / "data",
+        "train",
+        [(1, x, y, solid((200, 0, 0)), []), (2, x + 1, y, solid((0, 200, 0)), [])],
+    )
+    sample = load_windowed(make_config(tmp_path), "train").render(1, Window(x + 1.0, y + 0.5, 1.0), sharp=False)
+    assert abs(sample.valid.mean() - 0.5) < 0.02
+
+
+def test_the_sharp_images_come_from_the_context_where_it_has_them(tmp_path):
+    x, y = TILE
+    write_tiles(tmp_path / "data", "train", [(1, x, y, solid((200, 0, 0)), []), (1, x + 1, y, solid((200, 0, 0)), [])])
+    write_tiles(tmp_path / "context", "train", [(1, x, y, solid((0, 200, 0), SHARP), [])])  # only the first tile is in the context
+    cfg = make_config(tmp_path, context=str(tmp_path / "context"))
+    tiles = load_windowed(cfg, "train")
+    window = Window(x + 1.0, y + 0.5, 1.0)
+    sharp, plain = tiles.render(1, window, sharp=True), tiles.render(1, window, sharp=False)
+    assert sharp.image[10, 4, 1] > 150 and sharp.image[10, 4, 0] < 60  # green from the context on the left
+    assert sharp.image[10, 60, 0] > 150  # and the stored red where the context has nothing
+    assert plain.image[10, 4, 0] > 150 and plain.image[10, 4, 1] < 60  # the stored image when it is not asked for
+
+
+def test_a_sample_takes_the_weights_of_its_project(tmp_path):
+    write_split(tmp_path / "data", "train", tiles=2, project_id=7)
+    weights = tmp_path / "weights.json"
+    weights.write_text(json.dumps({"projects": {"7": {"weights": {"interior": 0.9, "border": 0.5, "vector": 0.4}}}}))
+    sample = load_windowed(make_config(tmp_path, project_weights=weights), "train").sample(0, np.random.default_rng(0))
+    assert np.allclose(sample.weights, [0.9, 0.5, 0.4])
+    neutral = load_windowed(make_config(tmp_path), "train").sample(0, np.random.default_rng(0))
+    assert np.allclose(neutral.weights, [1, 1, 1])
+
+
+def test_the_same_generator_gives_the_same_sample_and_another_a_different_one(tmp_path):
+    write_split(tmp_path / "data", "train", tiles=5)
+    tiles = load_windowed(make_config(tmp_path), "train")
+    first, again, other = (tiles.sample(2, np.random.default_rng(seed)) for seed in (1, 1, 2))
+    assert all(np.array_equal(a, b) for a, b in zip(first, again, strict=True))
+    assert not np.array_equal(first.targets, other.targets)
+
+
+def test_each_process_has_its_own_generator(tmp_path):
+    write_split(tmp_path / "data", "train", tiles=2)
+    tiles = load_windowed(make_config(tmp_path), "train")
+    assert isinstance(tiles, WindowedTiles) and tiles.rng() is tiles.rng()

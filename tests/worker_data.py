@@ -1,7 +1,10 @@
 """Synthetic tiles for the tests of the training worker: labels, a dataset in the pipeline.layout format, and a ViT stand-in."""
 
+import itertools
+from collections.abc import Sequence
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import cv2
 import numpy as np
@@ -17,18 +20,44 @@ from torch import nn
 
 SIZE = 64  # px of the target maps in the tests
 TILE = (300000, 200000)
+_ids = itertools.count(1)
+
+type Label = dict[str, Any]
+type Tile = tuple[int, int, list[Label]]  # tile_x, tile_y, its labels
+
+IMAGE = pa.struct([("bytes", pa.binary()), ("path", pa.string())])
+LABEL = pa.struct([("osm_id", pa.int64()), ("geometry", pa.binary()), ("is_clipped", pa.bool_())])
 
 
-def label_box(x0: float, y0: float, x1: float, y1: float, tile: tuple[int, int] = TILE) -> dict[str, bytes]:
-    """A rectangle given in pixels of a SIZE x SIZE tile image (y down), as a label: WKB in lon/lat."""
-    west, east = tile_lon(tile[0]), tile_lon(tile[0] + 1)
-    north, south = tile_lat(tile[1]), tile_lat(tile[1] + 1)
+def tile_polygon(x0: float, y0: float, x1: float, y1: float, tile: tuple[int, int]) -> shapely.Polygon:
+    """A rectangle given in pixels of a SIZE x SIZE image of `tile` (y down; it may reach into the next tiles), in lon/lat."""
 
-    def lonlat(x: float, y: float) -> tuple[float, float]:
-        return west + x / SIZE * (east - west), north + y / SIZE * (south - north)
+    def lonlat(px: float, py: float) -> tuple[float, float]:
+        return tile_lon(tile[0] + px / SIZE), tile_lat(tile[1] + py / SIZE)
 
-    box = shapely.Polygon([lonlat(x0, y0), lonlat(x1, y0), lonlat(x1, y1), lonlat(x0, y1)])
-    return {"geometry": wkb.dumps(box)}
+    return shapely.Polygon([lonlat(x0, y0), lonlat(x1, y0), lonlat(x1, y1), lonlat(x0, y1)])
+
+
+def label_box(x0: float, y0: float, x1: float, y1: float, tile: tuple[int, int] = TILE, osm_id: int | None = None) -> Label:
+    """A rectangle given in pixels of the tile image, as a label of that tile: WKB in lon/lat."""
+    return {
+        "osm_id": next(_ids) if osm_id is None else osm_id,
+        "geometry": wkb.dumps(tile_polygon(x0, y0, x1, y1, tile)),
+        "is_clipped": False,
+    }
+
+
+def clipped_labels(
+    x0: float, y0: float, x1: float, y1: float, anchor: tuple[int, int], tiles: Sequence[tuple[int, int]]
+) -> dict[tuple[int, int], Label]:
+    """One building given in the pixels of the `anchor` tile, as the pieces that each of `tiles` holds, the way the dataset cuts them."""
+    building, osm_id = tile_polygon(x0, y0, x1, y1, anchor), next(_ids)
+    pieces = {}
+    for x, y in tiles:
+        piece = shapely.intersection(building, tile_polygon(0, 0, SIZE, SIZE, (x, y)))
+        if not piece.is_empty and piece.area > 0:
+            pieces[(x, y)] = {"osm_id": osm_id, "geometry": wkb.dumps(piece), "is_clipped": True}
+    return pieces
 
 
 def jpeg(seed: int, size: int = 256) -> bytes:
@@ -37,23 +66,35 @@ def jpeg(seed: int, size: int = 256) -> bytes:
     return cv2.imencode(".jpg", image)[1].tobytes()
 
 
-def write_split(folder: Path, split: str, tiles: int, project_id: int = 1) -> None:
-    """A split of `tiles` tiles in a row, each with two buildings, as tiles/<split>-00000.parquet."""
+def solid(color: tuple[int, int, int], size: int = 256) -> bytes:
+    """A tile image of one colour (RGB), as a JPEG."""
+    image = np.empty((size, size, 3), np.uint8)
+    image[:] = color[::-1]  # OpenCV writes BGR
+    return cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 100])[1].tobytes()
+
+
+def write_tiles(folder: Path, name: str, rows: Sequence[tuple[int, int, int, bytes, list[Label]]]) -> None:
+    """tiles/<name>.parquet with (project_id, tile_x, tile_y, image, labels) rows, which is how the dataset is laid out."""
     folder.mkdir(parents=True, exist_ok=True)
-    image = pa.struct([("bytes", pa.binary()), ("path", pa.string())])
-    label = pa.struct([("geometry", pa.binary())])
-    rows = {"project_id": [], "tile_x": [], "tile_y": [], "image": [], "labels": []}
+    table = pa.table(
+        {
+            "project_id": pa.array([r[0] for r in rows], pa.int32()),
+            "tile_x": pa.array([r[1] for r in rows], pa.int32()),
+            "tile_y": pa.array([r[2] for r in rows], pa.int32()),
+            "image": pa.array([{"bytes": r[3], "path": None} for r in rows], IMAGE),
+            "labels": pa.array([r[4] for r in rows], pa.list_(LABEL)),
+        }
+    )
+    pq.write_table(table, folder / f"{name}-00000.parquet")
+
+
+def write_split(folder: Path, split: str, tiles: int, project_id: int = 1) -> None:
+    """A split of `tiles` tiles in a row, each with two buildings."""
+    rows = []
     for i in range(tiles):
         x, y = TILE[0] + i, TILE[1]
-        rows["project_id"].append(project_id)
-        rows["tile_x"].append(x)
-        rows["tile_y"].append(y)
-        rows["image"].append({"bytes": jpeg(i), "path": None})
-        rows["labels"].append([label_box(4, 4, 28, 28, (x, y)), label_box(36, 36, 60, 60, (x, y))])
-    schema = pa.schema(
-        [("project_id", pa.int32()), ("tile_x", pa.int32()), ("tile_y", pa.int32()), ("image", image), ("labels", pa.list_(label))]
-    )
-    pq.write_table(pa.table(rows, schema=schema), folder / f"{split}-00000.parquet")
+        rows.append((project_id, x, y, jpeg(i), [label_box(4, 4, 28, 28, (x, y)), label_box(36, 36, 60, 60, (x, y))]))
+    write_tiles(folder, split, rows)
 
 
 class FakeVit(nn.Module):

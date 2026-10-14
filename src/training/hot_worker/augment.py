@@ -1,7 +1,8 @@
 """GPU augmentation of a batch in [0, 1].
 
-The geometry (a crop and one of the 8 symmetries) changes the image and the targets together. The colour and noise only
-change the image. The sampling of the colour ops follows kornia's ColorJitter, in plain torch.
+The geometry (one of the 8 symmetries of the square) changes the image and the targets together. The colour and noise only
+change the image. The sampling of the colour ops follows kornia's ColorJitter, in plain torch. Crops, zooming out, shifts and
+turns by any angle are made before, from the map around the tile (`windows`).
 """
 
 import torch
@@ -13,7 +14,8 @@ D4 = [[[c * (-1 if flip else 1), -s], [s * (-1 if flip else 1), c]] for flip in 
 
 
 def warp(x: Tensor, y: Tensor, scale: Tensor, offset: Tensor, symmetry: Tensor) -> tuple[Tensor, Tensor]:
-    """Sample a window of the images `x` (B, 3, S, S) and the targets `y` (B, 4, S, S) onto an S x S grid.
+    """Sample a window of the images `x` (B, 3, S, S) and the targets `y` (B, 4 or more, S, S) onto an S x S grid.
+    Channels after the fourth, such as a mask, are sampled like the others and not turned.
 
     scale (B,): the window's side as a share of the image's; offset (B, 2): its centre in [-1, 1]; symmetry (B, 2, 2): one
     of D4. The image is sampled bilinear, the soft targets nearest, as kornia does for masks.
@@ -29,7 +31,7 @@ def warp(x: Tensor, y: Tensor, scale: Tensor, offset: Tensor, symmetry: Tensor) 
     sym = symmetry
     turned_x = sym[:, 0, 0].view(batch, 1, 1) * vx + sym[:, 1, 0].view(batch, 1, 1) * vy
     turned_y = sym[:, 0, 1].view(batch, 1, 1) * vx + sym[:, 1, 1].view(batch, 1, 1) * vy
-    return x, torch.cat([y[:, :2], torch.stack([(turned_x + 1) / 2, (turned_y + 1) / 2], 1)], 1)
+    return x, torch.cat([y[:, :2], torch.stack([(turned_x + 1) / 2, (turned_y + 1) / 2], 1), y[:, 4:]], 1)
 
 
 def gray(x: Tensor) -> Tensor:
@@ -83,12 +85,10 @@ class Augment:
         self._ops = [(torch.compile(op) if compiled else op, identity) for op, identity in ops]
 
         def geometry(x: Tensor, y: Tensor) -> tuple[Tensor, Tensor]:
-            """RandomResizedCrop(scale .7-1, ratio 1) at a random position, and a random symmetry."""
+            """A random symmetry of the square for each sample."""
             batch = len(x)
-            side = torch.empty(batch, device=device).uniform_(0.7, 1.0).sqrt()  # the window's side, from a share of the area
-            offset = (torch.rand(batch, 2, device=device) * 2 - 1) * (1 - side).unsqueeze(1)
             symmetry = d4[torch.randint(0, len(D4), (batch,), device=device)]
-            return warp(x, y, side, offset, symmetry)
+            return warp(x, y, torch.ones(batch, device=device), torch.zeros(batch, 2, device=device), symmetry)
 
         self.geometry = torch.compile(geometry) if compiled else geometry
 

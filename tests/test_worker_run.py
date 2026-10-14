@@ -4,11 +4,11 @@ import pytest
 import torch
 from hot_worker.cli import train
 from hot_worker.config import Config
-from hot_worker.data import load_split
+from hot_worker.data import SHARP, load_split, load_windowed
 from hot_worker.model import Decoder, Networks
 from hot_worker.runlog import RunLog
 from hot_worker.trainer import SlowHost, Trainer, seed_everything
-from worker_data import SIZE, FakeVit, write_split
+from worker_data import SIZE, TILE, FakeVit, solid, write_split, write_tiles
 
 EXPECTED_FILES = {
     "dinov3_decoder_last.pt", "dinov3_decoder_best.pt", "epoch1.pt", "epoch2.pt", "metrics.json", "loss_history.json", "resume.pt", "pq_sweep.json", "perf.jsonl",
@@ -16,7 +16,7 @@ EXPECTED_FILES = {
 
 
 def splits(cfg: Config):
-    return load_split(cfg, cfg.train_split), load_split(cfg, cfg.val_split)
+    return load_windowed(cfg, cfg.train_split), load_split(cfg, cfg.val_split)
 
 
 @pytest.fixture
@@ -91,12 +91,25 @@ def test_the_trainer_reports_its_loss_as_a_float(setup):
     make, _ = setup
     cfg, nets, log = make()
     from hot_worker.augment import Augment
-    from hot_worker.data import load_split
+    from hot_worker.data import load_split, load_windowed
     from hot_worker.loss import Loss
     from hot_worker.validate import Validator
 
-    train_tiles, val_tiles = load_split(cfg, "train"), load_split(cfg, "validation")
+    train_tiles, val_tiles = load_windowed(cfg, "train"), load_split(cfg, "validation")
     loss = Loss()
     trainer = Trainer(cfg, nets, loss, Augment(nets.device, compiled=False), Validator(cfg, nets, loss, log), train_tiles, val_tiles, log)
     stats = trainer._train_epoch(0, 0)
     assert stats.steps == 2 and stats.seen == 8 and stats.loss > 0 and stats.samples_per_s > 0
+
+
+def test_a_run_with_project_weights_and_a_context_trains_on_both(setup):
+    make, out = setup
+    data = out.parent / "data"
+    write_split(data, "train", tiles=8, project_id=3)
+    rows = [(3, TILE[0] + i, TILE[1], solid((10 * i, 100, 200), SHARP), []) for i in range(8)]  # the sharp images of the tiles
+    write_tiles(out.parent / "context", "train", rows)
+    weights = out.parent / "weights.json"
+    weights.write_text(json.dumps({"projects": {"3": {"weights": {"interior": 0.8, "border": 0.3, "vector": 0.3}}}}))
+    cfg, nets, log = make(project_weights=weights, context=str(out.parent / "context"), sharp_share=1.0, epochs=1, max_angle=40.0)
+    train(cfg, log, nets, *splits(cfg))
+    assert json.loads((out / "loss_history.json").read_text())["train_loss"][0] > 0 and (out / "metrics.json").exists()

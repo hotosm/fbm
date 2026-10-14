@@ -14,7 +14,7 @@ from torch.utils.data import DataLoader
 from .augment import Augment
 from .checkpoint import History, load_resume, save_epoch, write_json
 from .config import Config
-from .data import Tiles, make_loader, upsample
+from .data import Tiles, WindowedTiles, make_loader, upsample
 from .hardware import gpu_stats, host_stats
 from .loss import Loss
 from .metrics import NAMES
@@ -44,8 +44,13 @@ class EpochStats:
         return self.seen / self.seconds
 
 
+type Batch = tuple[
+    Tensor, Tensor, Tensor, Tensor
+]  # images (B, S, S, 3) uint8, targets (B, 4, S, S) uint8, valid (B, S, S) uint8, weights (B, 3)
+
+
 @dataclass
-class Window:
+class LogWindow:
     """The steps since the last log line."""
 
     start: float
@@ -61,7 +66,7 @@ def seed_everything(seed: int) -> None:
 
 class Trainer:
     def __init__(
-        self, cfg: Config, nets: Networks, loss: Loss, augment: Augment, validator: Validator, train: Tiles, val: Tiles, log: RunLog
+        self, cfg: Config, nets: Networks, loss: Loss, augment: Augment, validator: Validator, train: WindowedTiles, val: Tiles, log: RunLog
     ) -> None:
         self.cfg = cfg
         self.nets = nets
@@ -121,20 +126,20 @@ class Trainer:
         self.log(f"resumed after epoch {first}")
         return first, history, min(history.val_loss)
 
-    def _new_loader(self) -> DataLoader[tuple[Tensor, Tensor]]:
+    def _new_loader(self) -> DataLoader[Batch]:
         """The training loader, built once per run: its workers and its shuffling go on from epoch to epoch."""
         return make_loader(self.train, self.cfg, shuffle=True, seed=self._seed)
 
-    def _timed_batches(self) -> Iterator[tuple[Tensor, Tensor, float]]:
+    def _timed_batches(self) -> Iterator[tuple[Batch, float]]:
         """The batches of one epoch with the seconds the training waited for each."""
         iterator = iter(self._loader)
         while True:
             waiting = time.time()
             try:
-                images, targets = next(iterator)
+                batch = next(iterator)
             except StopIteration:
                 return
-            yield images, targets, time.time() - waiting
+            yield batch, time.time() - waiting
 
     def _train_epoch(self, epoch: int, first_epoch: int) -> EpochStats:
         self.nets.decoder.train()
@@ -143,12 +148,12 @@ class Trainer:
         total = torch.zeros((), device=self.device)
         steps = seen = 0
         loader_wait = 0.0
-        window = Window(started)
+        window = LogWindow(started)
         try:
-            for images, targets, waited in self._timed_batches():
-                loss, batch = self._step(images, targets)
+            for batch, waited in self._timed_batches():
+                loss, size = self._step(batch)
                 steps += 1
-                seen += batch
+                seen += size
                 total += loss.detach()
                 loader_wait += waited
                 window.loader_wait += waited
@@ -156,7 +161,7 @@ class Trainer:
                     self.optimizer.step()
                     self.optimizer.zero_grad(set_to_none=True)
                 if steps % STEPS_PER_WINDOW == 0:
-                    self._report_window(epoch, first_epoch, steps, seen, started, window, loss, batch)
+                    self._report_window(epoch, first_epoch, steps, seen, started, window, loss, size)
         except RuntimeError as error:  # a loader worker died (once, in a segfault, at the end of an epoch on a rented machine): end the epoch early, do not lose the run
             if "DataLoader worker" not in str(error) or steps == 0:
                 raise
@@ -168,17 +173,18 @@ class Trainer:
             torch.cuda.synchronize()
         return EpochStats((total / max(steps, 1)).item(), time.time() - started, steps, seen, loader_wait)
 
-    def _step(self, images: Tensor, targets: Tensor) -> tuple[Tensor, int]:
+    def _step(self, batch: Batch) -> tuple[Tensor, int]:
         """Forward and backward of one batch; returns the loss and the batch size."""
-        target = targets.to(self.device, non_blocking=True).float() / 255
-        x, target = self.augment(upsample(images.to(self.device, non_blocking=True), self.cfg.img_size), target)
+        images, targets, valid, weights = (t.to(self.device, non_blocking=True) for t in batch)
+        # the mask goes through the augmentation as a fifth target, so it is flipped with the others
+        x, y = self.augment(upsample(images, self.cfg.img_size), torch.cat([targets.float() / 255, valid.unsqueeze(1).float()], 1))
         logits = self.nets.logits(normalise(x))
-        loss = self.loss(logits.float(), target)
+        loss = self.loss(logits.float(), y[:, :4], weights, y[:, 4:5])
         (loss / self.cfg.grad_accum).backward()
-        return loss, len(target)
+        return loss, len(images)
 
     def _report_window(
-        self, epoch: int, first_epoch: int, steps: int, seen: int, started: float, window: Window, loss: Tensor, batch: int
+        self, epoch: int, first_epoch: int, steps: int, seen: int, started: float, window: LogWindow, loss: Tensor, batch: int
     ) -> None:
         """Log the last STEPS_PER_WINDOW steps, and give up on a machine that is too slow."""
         value = loss.item()  # waits for the GPU, so the window includes all of its work

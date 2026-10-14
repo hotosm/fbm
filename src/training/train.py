@@ -178,11 +178,13 @@ class Box:
 def fmt_cost(t0): return f"${(time.time() - t0) / 3600 * A.price:.2f} ({(time.time() - t0) / 60:.0f} min)"
 
 def pack_job() -> bytes:
-    """The worker as a tar to unpack into the job directory: train_worker.py, hot_worker/ and the watershed behind the panoptic quality."""
+    """The worker as a tar to unpack into the job directory: train_worker.py, hot_worker/, the watershed behind the panoptic quality
+    and the loss weights of the projects."""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tar:
         tar.add(HERE / "train_worker.py", arcname="train_worker.py")
         tar.add(HERE.parent / "inference" / "postprocess_vector.py", arcname="postprocess_vector.py")
+        tar.add(HERE / "project_weights.json", arcname="project_weights.json")
         for f in sorted((HERE / "hot_worker").glob("*.py")): tar.add(f, arcname=f"hot_worker/{f.name}")
     return buf.getvalue()
 
@@ -380,7 +382,7 @@ def main() -> None:
     run = f"{PREFIX}{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)[:3]}"
     tok = "<token>" if A.dry_run else hf_token()
     # worker arguments: what we know + whatever the user passed that we don't parse (epochs, lr, ...)
-    def wargs_for(hours: float) -> list[str]: return [ds, "--work", "work", "--out", "out", "--run-id", run, *(["--out-repo", A.out_repo] if A.out_repo else []), "--train-split", A.train_split, "--val-split", A.val_split, "--max-minutes", str(int(hours * 60 - 25)), *(["--revision", A.revision] if A.revision else []), *EXTRA]
+    def wargs_for(hours: float) -> list[str]: return [ds, "--work", "work", "--out", "out", "--run-id", run, *(["--out-repo", A.out_repo] if A.out_repo else []), "--project-weights", "project_weights.json", "--train-split", A.train_split, "--val-split", A.val_split, "--max-minutes", str(int(hours * 60 - 25)), *(["--revision", A.revision] if A.revision else []), *EXTRA]
     parse_args(wargs_for(A.max_hours))  # the worker's own parser: a flag it does not know stops the launcher here, not on the pod after billing has started
     if not A.dry_run: preflight_hf(ds, tok)
     if A.local: run_local(run, wargs_for(A.max_hours), tok)

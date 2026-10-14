@@ -1,10 +1,18 @@
-"""The tiles of a split: images and target maps, made in loader processes."""
+"""The tiles of a split: images and target maps, made in loader processes.
+
+The validation split is read tile by tile (`Tiles`). The training split is read through windows (`WindowedTiles`): each sample
+is a view of the map around a tile that is shifted, zoomed and rotated at random, made from that tile and its neighbours.
+"""
 
 import faulthandler
-from collections.abc import Sequence
+import os
+from collections.abc import Iterable, Sequence
+from itertools import chain
+from typing import Any, NamedTuple
 
 import cv2
 import numpy as np
+import shapely
 import torch
 import torch.nn.functional as F
 from datasets import Dataset as HFDataset
@@ -13,25 +21,59 @@ from torch import Tensor
 from torch.utils.data import DataLoader, Dataset
 
 from .config import Config
-from .targets import Label, TileXY, rasterise
+from .targets import (
+    EPS_PX,
+    Label,
+    TileXY,
+    edge_of_image,
+    filled_polygons,
+    rasterise,
+    rasterise_polygons,
+)
+from .weights import NEUTRAL, Weights, load_project_weights
+from .windows import (
+    Ranges,
+    Window,
+    draw_window,
+    join_pieces,
+    label_geometries,
+    render_image,
+    seen_pixels,
+    seen_region,
+    to_pixels,
+)
 
 STORE = 256  # tiles are kept at this size, the native one, and scaled up on the GPU: a quarter of the bytes through the loader
+SHARP = 512  # the size of the tiles of the context: the same z19 tile from imagery twice as sharp
 COLUMNS = ("tile_x", "tile_y", "image", "labels")
 
+type Key = tuple[int, int, int]  # project_id, tile_x, tile_y
 
-def decode_image(data: bytes) -> np.ndarray:
-    """A JPEG or PNG -> (STORE, STORE, 3) uint8 RGB."""
+
+def decode_image(data: bytes, size: int = STORE) -> np.ndarray:
+    """A JPEG or PNG -> (size, size, 3) uint8 RGB."""
     decoded = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if decoded is None:
         raise ValueError("a tile image could not be decoded")
     image = cv2.cvtColor(decoded, cv2.COLOR_BGR2RGB)
-    if image.shape[:2] != (STORE, STORE):
-        image = cv2.resize(image, (STORE, STORE), interpolation=cv2.INTER_LINEAR)
+    if image.shape[:2] != (size, size):
+        image = cv2.resize(image, (size, size), interpolation=cv2.INTER_LINEAR)
     return image
 
 
+def _load(cfg: Config, source: str, split: str, revision: str | None) -> HFDataset:
+    ds = load_dataset(source, split=split, revision=revision, cache_dir=str(cfg.work / "hf"))
+    return ds.cast_column("image", Image(decode=False))
+
+
+def _keys(ds: HFDataset, rows: Iterable[int]) -> list[Key]:
+    """(project_id, tile_x, tile_y) of the rows."""
+    columns = ds.select_columns(["project_id", "tile_x", "tile_y"])[[int(i) for i in rows]]
+    return list(zip(columns["project_id"], columns["tile_x"], columns["tile_y"], strict=True))
+
+
 class Tiles(Dataset[tuple[Tensor, Tensor]]):
-    """One split. A sample is the image (STORE, STORE, 3) uint8 and its target maps (4, S, S) uint8, both made on the fly."""
+    """One split, tile by tile. A sample is the image (STORE, STORE, 3) uint8 and its target maps (4, S, S) uint8, both made on the fly."""
 
     def __init__(self, ds: HFDataset, indices: np.ndarray, cfg: Config) -> None:
         self.ds, self.indices, self.cfg = ds, indices, cfg
@@ -44,11 +86,7 @@ class Tiles(Dataset[tuple[Tensor, Tensor]]):
         row = self.ds[int(self.indices[i])]
         image = decode_image(row["image"]["bytes"])
         targets = rasterise(
-            row["labels"],
-            (row["tile_x"], row["tile_y"]),
-            self.cfg.img_size,
-            self.cfg.border_radius,
-            self.cfg.interior_margin,
+            row["labels"], (row["tile_x"], row["tile_y"]), self.cfg.img_size, self.cfg.border_radius, self.cfg.interior_margin
         )
         return torch.from_numpy(image), torch.from_numpy(targets)
 
@@ -58,13 +96,120 @@ class Tiles(Dataset[tuple[Tensor, Tensor]]):
         return [(labels, (x, y)) for labels, x, y in zip(rows["labels"], rows["tile_x"], rows["tile_y"], strict=True)]
 
 
-def load_split(cfg: Config, split: str) -> Tiles:
-    ds = load_dataset(cfg.dataset, split=split, revision=cfg.revision, cache_dir=str(cfg.work / "hf"))
+class Context:
+    """The tiles of a dataset again, from imagery twice as sharp (`build-context`): a SHARP x SHARP image for a key."""
+
+    def __init__(self, ds: HFDataset) -> None:
+        self.ds = ds
+        self.rows = {key: row for row, key in enumerate(_keys(ds, range(len(ds))))}
+
+    def image(self, key: Key) -> np.ndarray | None:
+        """The sharp image of a tile, or None when the project's imagery is no sharper than the tile."""
+        row = self.rows.get(key)
+        return None if row is None else decode_image(self.ds[row]["image"]["bytes"], SHARP)
+
+
+class Sample(NamedTuple):
+    image: np.ndarray  # (S, S, 3) uint8
+    targets: np.ndarray  # (4, S, S) uint8
+    valid: np.ndarray  # (S, S) uint8, 1 where the window sees a tile
+    weights: np.ndarray  # (3,) float32, the project's loss weights
+
+
+class WindowedTiles(Dataset[tuple[Tensor, Tensor, Tensor, Tensor]]):
+    """One split as windows. A sample is a view of the map around a tile, drawn at random: shifted, zoomed in or out and
+    rotated (`windows.Ranges`), made from the tile and its neighbours of the same project and split. Its image and targets are
+    (S, S, 3) and (4, S, S) uint8, `valid` (S, S) tells where the window sees a tile, and `weights` (3,) is the project's."""
+
+    def __init__(
+        self,
+        ds: HFDataset,
+        indices: np.ndarray,
+        cfg: Config,
+        ranges: Ranges,
+        weights: dict[int, Weights],
+        context: Context | None,
+    ) -> None:
+        self.ds, self.indices, self.cfg, self.ranges, self.weights, self.context = ds, indices, cfg, ranges, weights, context
+        self.keys = _keys(ds, indices)
+        self.row_of = {key: int(row) for key, row in zip(self.keys, indices, strict=True)}  # the tiles a window may look at: this split's
+        self._rng: np.random.Generator | None = None
+        self._rng_pid = -1
+
+    def __len__(self) -> int:
+        return len(self.indices)
+
+    def __getitem__(self, i: int) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+        sample = self.sample(i, self.rng())
+        return (
+            torch.from_numpy(sample.image),
+            torch.from_numpy(sample.targets),
+            torch.from_numpy(sample.valid),
+            torch.from_numpy(sample.weights),
+        )
+
+    def rng(self) -> np.random.Generator:
+        """A generator of this process. A loader worker is forked, so each one makes its own, from the seed torch gave it."""
+        if self._rng is None or self._rng_pid != os.getpid():
+            self._rng, self._rng_pid = np.random.default_rng(torch.initial_seed()), os.getpid()
+        return self._rng
+
+    def sample(self, i: int, rng: np.random.Generator) -> Sample:
+        """Sample i: a window drawn around the tile, from the sharp images or not, rendered."""
+        project, x, y = self.keys[i]
+        reach = self.ranges.reach
+        nearby = {
+            (tx, ty) for ty in range(y - reach, y + reach + 1) for tx in range(x - reach, x + reach + 1) if (project, tx, ty) in self.row_of
+        }
+        window = draw_window(rng, self.ranges, (x, y), nearby, self.cfg.img_size)
+        sharp = self.context is not None and rng.random() < self.cfg.sharp_share
+        return self.render(project, window, sharp)
+
+    def render(self, project: int, window: Window, sharp: bool) -> Sample:
+        """What `window` sees of the project: the tiles of this split under it, as an image and as targets."""
+        size = self.cfg.img_size
+        seen = {tile for tile in window.tiles() if (project, *tile) in self.row_of}
+        rows = {tile: self.ds[self.row_of[(project, *tile)]] for tile in seen}
+        images = {tile: self._image(project, tile, row, sharp) for tile, row in rows.items()}
+        image = render_image(window, images, size, SHARP if sharp else STORE)
+
+        buildings = join_pieces(chain.from_iterable(label_geometries(row["labels"]) for row in rows.values()))
+        polygons = [polygon for building in buildings for polygon in filled_polygons(to_pixels(building, window, size))]
+        # an outline on the edge of the image or on the edge of what the window sees is where the labels end, not the building
+        cut = shapely.union_all([edge_of_image(size), seen_region(window, seen, size).boundary.buffer(EPS_PX)])
+        targets = rasterise_polygons(polygons, size, self.cfg.border_radius, self.cfg.interior_margin, cut)
+        weights = np.array(self.weights.get(project, NEUTRAL), np.float32)
+        return Sample(image, targets, seen_pixels(window, seen, size).astype(np.uint8), weights)
+
+    def _image(self, project: int, tile: TileXY, row: dict[str, Any], sharp: bool) -> np.ndarray:
+        image = decode_image(row["image"]["bytes"])
+        if not sharp:
+            return image
+        assert self.context is not None
+        sharper = self.context.image((project, *tile))
+        return sharper if sharper is not None else cv2.resize(image, (SHARP, SHARP), interpolation=cv2.INTER_LINEAR)
+
+
+def _indices(ds: HFDataset, cfg: Config) -> np.ndarray:
     missing = [c for c in COLUMNS if c not in ds.column_names]
     if missing:
         raise ValueError(f"columns {missing} not in the dataset (it has {ds.column_names}): not the pipeline.layout format")
-    count = min(len(ds), cfg.limit) if cfg.limit else len(ds)
-    return Tiles(ds.cast_column("image", Image(decode=False)), np.arange(count), cfg)
+    return np.arange(min(len(ds), cfg.limit) if cfg.limit else len(ds))
+
+
+def load_split(cfg: Config, split: str) -> Tiles:
+    ds = _load(cfg, cfg.dataset, split, cfg.revision)
+    return Tiles(ds, _indices(ds, cfg), cfg)
+
+
+def load_windowed(cfg: Config, split: str) -> WindowedTiles:
+    """The split for training: windows of cfg.shift, cfg.min_side, cfg.max_side and cfg.max_angle, with the loss weights of
+    cfg.project_weights and the sharp images of cfg.context, when they are given."""
+    ds = _load(cfg, cfg.dataset, split, cfg.revision)
+    weights = load_project_weights(cfg.project_weights) if cfg.project_weights else {}
+    context = Context(_load(cfg, cfg.context, "train", None)) if cfg.context else None
+    ranges = Ranges(shift=cfg.shift, min_side=cfg.min_side, max_side=cfg.max_side, max_angle=cfg.max_angle)
+    return WindowedTiles(ds, _indices(ds, cfg), cfg, ranges, weights, context)
 
 
 def _init_worker(_: int) -> None:
@@ -73,7 +218,7 @@ def _init_worker(_: int) -> None:
     cv2.setNumThreads(1)
 
 
-def make_loader(tiles: Tiles, cfg: Config, shuffle: bool, seed: int | None = None) -> DataLoader[tuple[Tensor, Tensor]]:
+def make_loader(tiles: Dataset[Any], cfg: Config, shuffle: bool, seed: int | None = None) -> DataLoader[Any]:
     """Batches of cfg.batch_size. The training loader drops the ragged tail, so the compiled graph keeps one shape."""
     generator = torch.Generator().manual_seed(cfg.seed if seed is None else seed)  # the shuffling order and the workers' seeds
     return DataLoader(
@@ -92,6 +237,6 @@ def make_loader(tiles: Tiles, cfg: Config, shuffle: bool, seed: int | None = Non
 
 
 def upsample(images: Tensor, size: int) -> Tensor:
-    """(B, STORE, STORE, 3) uint8 on the device -> (B, 3, size, size) float in [0, 1], bilinear like cv2.INTER_LINEAR."""
+    """(B, H, W, 3) uint8 on the device -> (B, 3, size, size) float in [0, 1], bilinear like cv2.INTER_LINEAR."""
     x = images.permute(0, 3, 1, 2).float() / 255
     return x if x.shape[-1] == size else F.interpolate(x, size=(size, size), mode="bilinear", align_corners=False)

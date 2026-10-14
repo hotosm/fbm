@@ -33,6 +33,13 @@ class Config:
     pq_tiles: int = 2000  # validation tiles that get a panoptic quality, which is CPU work; 0 = all
     border_radius: float = 2.0  # px; the border target falls from 1 on the outline to 0 this far away, on both sides
     interior_margin: float = 1.0  # px; the interior target stops this far inside the outline
+    context: str | None = None  # dataset of sharper images of the tiles (`build-context`), a folder or a hub repo
+    project_weights: Path | None = None  # json file of loss weights per project (`project-weights`)
+    shift: float = 0.25  # tiles; how far the window of a training image may be moved against its tile, in x and in y
+    min_side: float = 0.84  # tiles; the smallest window, a crop (0.84 is a crop of 70% of the area)
+    max_side: float = 1.5  # tiles; the largest window, zooming out
+    max_angle: float = 30.0  # degrees; how far the window may be turned either way (the flips and quarter turns come on top)
+    sharp_share: float = 0.5  # share of the training images taken from the sharper images of the context, where it has them
     lambda_interior: float = 1.0
     lambda_border: float = 2.0
     lambda_vector: float = 4.0
@@ -45,6 +52,10 @@ class Config:
     def __post_init__(self) -> None:
         if self.img_size % PATCH:
             raise ValueError(f"img-size must be divisible by the patch size {PATCH}")
+        if not 0 < self.min_side <= 1 <= self.max_side:
+            raise ValueError("the window sides must satisfy 0 < min-side <= 1 <= max-side")
+        if not 0 <= self.max_angle < 45 or self.shift < 0 or not 0 <= self.sharp_share <= 1:
+            raise ValueError("max-angle must be in [0, 45), shift at least 0 and sharp-share in [0, 1]")
 
     @property
     def torch_device(self) -> "torch.device":
@@ -107,6 +118,19 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
         type=float,
         default=d.interior_margin,
         help="px; the interior target stops this far inside the outline",
+    )
+    p.add_argument("--context", default=d.context, help="dataset of sharper images of the tiles (build-context): a folder or a hub repo")
+    p.add_argument(
+        "--project-weights", type=Path, default=d.project_weights, help="json file of loss weights per project (project-weights)"
+    )
+    p.add_argument(
+        "--shift", type=float, default=d.shift, help="tiles; how far the window of a training image may be moved against its tile"
+    )
+    p.add_argument("--min-side", type=float, default=d.min_side, help="tiles; the smallest window (a crop)")
+    p.add_argument("--max-side", type=float, default=d.max_side, help="tiles; the largest window (zooming out)")
+    p.add_argument("--max-angle", type=float, default=d.max_angle, help="degrees; how far the window may be turned either way")
+    p.add_argument(
+        "--sharp-share", type=float, default=d.sharp_share, help="share of the training images taken from the context's sharper images"
     )
     p.add_argument("--lambda-interior", type=float, default=d.lambda_interior)
     p.add_argument("--lambda-border", type=float, default=d.lambda_border)

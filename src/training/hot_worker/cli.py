@@ -9,7 +9,7 @@ import torch
 from .augment import Augment
 from .checkpoint import push_to_hub, write_json
 from .config import Config, parse_args
-from .data import Tiles, load_split
+from .data import Tiles, WindowedTiles, load_split, load_windowed
 from .hardware import system_info
 from .loss import Loss
 from .model import Networks
@@ -28,13 +28,13 @@ def run(cfg: Config, log: RunLog) -> None:
     write_json(cfg.out / "config.json", asdict(cfg))
     write_json(cfg.out / "system.json", system_info(cfg, device))
     train_tiles, val_tiles = (
-        load_split(cfg, cfg.train_split),
+        load_windowed(cfg, cfg.train_split),
         load_split(cfg, cfg.val_split),
     )  # before the ViT: a wrong dataset fails at once
     train(cfg, log, Networks.load(cfg, device), train_tiles, val_tiles)
 
 
-def train(cfg: Config, log: RunLog, nets: Networks, train_tiles: Tiles, val_tiles: Tiles) -> None:
+def train(cfg: Config, log: RunLog, nets: Networks, train_tiles: WindowedTiles, val_tiles: Tiles) -> None:
     """Train `nets` on the dataset of `cfg`, sweep the watershed with the best epoch, and push the results."""
     loss = Loss(cfg.lambda_interior, cfg.lambda_border, cfg.lambda_vector).to(nets.device)
     validator = Validator(cfg, nets, loss, log)
