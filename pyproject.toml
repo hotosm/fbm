@@ -40,11 +40,22 @@ dev = [
     "pytest>=8.0",
     "ruff>=0.17.0",
     "tqdm>=4.70.1",
+    {include-group = "train"},
+]
+# what src/training/hot_worker imports; the pod installs its own copy (the PEP 723 header of train_worker.py)
+train = [
+    "datasets>=4.0",
+    "torch>=2.8",
+    "transformers>=4.56",
 ]
 
 
 [tool.pyright]
 include = ["src", "tests", "scripts", "map-inspector/tools"]
-exclude = ["scripts/export_onnx.py", "src/training/train_worker.py"]  # import torch and transformers, which only those scripts need (the worker installs its own on the VM)
+exclude = ["scripts/export_onnx.py"]  # imports onnx and onnxscript, which only that script needs
+extraPaths = ["src/training", "src/inference"]  # the pod has hot_worker/ and postprocess_vector.py next to train_worker.py, and imports them as top-level modules
 venvPath = "."
 venv = ".venv"
+
+[tool.pytest.ini_options]
+pythonpath = ["src/training", "src/inference"]  # as on the pod, see tool.pyright

@@ -1,0 +1,164 @@
+"""The validation pass, and the sweep over the watershed settings after training."""
+
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import replace
+from typing import Any
+
+import numpy as np
+import torch
+from postprocess_vector import DEFAULT, TUNABLE
+from torch import Tensor
+
+from .config import Config
+from .data import Tiles, make_loader, upsample
+from .hardware import memory_limit
+from .loss import Loss
+from .metrics import NAMES, PanopticPool, PixelMetrics, shared_array, summary
+from .model import OUTPUTS, Networks, normalise
+from .runlog import RunLog
+
+type Batch = tuple[Tensor, Tensor]  # images (B, 256, 256, 3) uint8 and targets (B, 4, S, S) uint8
+type Metrics = dict[str, Any]  # what metrics.json holds: IoU and F1 per output, loss_parts, timing, panoptic
+type Thresholds = dict[str, float]  # the watershed settings that the sweep moves
+type Score = dict[str, float]  # the panoptic quality: pq, sq, rq, tp, fp, fn, tiles
+
+SWEEP_ROUNDS = 2
+SWEEP_STEPS = (-0.2, -0.1, -0.05, 0.05, 0.1, 0.2)
+MIN_GAIN = 1e-4  # panoptic quality that a change has to add to be kept
+
+
+def moved(value: float, step: float) -> float:
+    """A setting moved by `step`: a count by a share of itself, a probability by an amount, kept within [.05, .95]."""
+    if isinstance(value, int):
+        return max(1, round(value * (1 + 2 * step)))
+    return round(min(max(value + step, 0.05), 0.95), 3)
+
+
+def tune(score: Callable[[Thresholds], Score], start: Thresholds, log: RunLog) -> tuple[Thresholds, Score, list[dict[str, Any]]]:
+    """Coordinate descent: move one setting at a time and keep the move if the panoptic quality gains more than MIN_GAIN.
+
+    Returns the best settings and their score, and every setting tried with its score.
+    """
+    current = dict(start)
+    best = score(current)
+    log(f"sweep: start PQ {best['pq']:.4f} at {current}")
+    trail: list[dict[str, Any]] = [{"th": dict(current), **best}]
+    for _ in range(SWEEP_ROUNDS):
+        changed = False
+        for name in start:  # in the order of the start, which is the order of TUNABLE
+            for step in SWEEP_STEPS:
+                value = moved(current[name], step)
+                if value == current[name]:
+                    continue
+                result = score({**current, name: value})
+                trail.append({"th": {**current, name: value}, **result})
+                if result["pq"] > best["pq"] + MIN_GAIN:
+                    best, current, changed = result, {**current, name: value}, True
+                    log(f"sweep: {name}={value} -> PQ {result['pq']:.4f}")
+        if not changed:
+            break
+    return current, best, trail
+
+
+class Validator:
+    def __init__(self, cfg: Config, nets: Networks, loss: Loss, log: RunLog) -> None:
+        self.cfg = cfg
+        self.nets = nets
+        self.loss = loss
+        self.log = log
+        self._cache: dict[int, list[Batch]] = {}  # by the id of the split
+        self._cached_bytes = 0
+        self._maps: np.ndarray | None = None
+
+    def batches(self, tiles: Tiles) -> Iterator[Batch]:
+        """The batches of a split in order. A validation split is the same every epoch, so its decoded batches (about 1 MB
+        each) are kept in RAM after the first pass, if they fit comfortably in the container."""
+        if id(tiles) in self._cache:
+            yield from self._cache[id(tiles)]
+            return
+        kept: list[Batch] = []
+        size = 0
+        for images, targets in make_loader(tiles, self.cfg, shuffle=False):
+            kept.append((images, targets))
+            size += images.numel() + targets.numel()
+            yield images, targets
+        if self._cached_bytes + size < memory_limit() * 0.25:
+            self._cache[id(tiles)] = kept
+            self._cached_bytes += size
+
+    def logits(self, images: Tensor) -> Tensor:
+        """Float32 logits of a batch. A short last batch is padded with copies of its first tile and cut again, so the
+        compiled graphs see one shape and do not recompile."""
+        count, batch = len(images), self.cfg.batch_size
+        if count < batch:
+            images = torch.cat([images, images[:1].expand(batch - count, *images.shape[1:])])
+        x = normalise(upsample(images.to(self.nets.device), self.cfg.img_size))
+        return self.nets.logits(x)[:count].float()
+
+    @torch.no_grad()
+    def run(self, tiles: Tiles) -> tuple[float, Metrics]:
+        """The mean loss over the split, and its metrics: pixel IoU and F1, the loss parts, the timing and the panoptic quality."""
+        started = time.time()
+        self.nets.decoder.eval()
+        pq_tiles = self._pq_tile_count(tiles)
+        if self._maps is None or len(self._maps) != pq_tiles:
+            self._maps = shared_array(np.float32, (pq_tiles, OUTPUTS, self.cfg.img_size, self.cfg.img_size))
+        pixels = PixelMetrics()
+        loss_sum, parts_sum, seen = 0.0, torch.zeros(3), 0
+        pending = []
+        # the panoptic quality of a batch runs on the CPUs while the GPU does the next batch
+        with PanopticPool(self._maps, self.cfg.procs) as pool:
+            for images, targets in self.batches(tiles):
+                target = targets.to(self.nets.device).float() / 255
+                logits = self.logits(images)
+                scored = min(len(target), pq_tiles - seen)
+                if scored > 0:  # the batches follow the split in order, so this one starts at tile `seen`
+                    self._maps[seen : seen + scored] = torch.sigmoid(logits[:scored]).cpu().numpy()
+                    jobs = [(seen + i, labels, xy, DEFAULT) for i, (labels, xy) in enumerate(tiles.labels_of(seen, scored))]
+                    pending.append(pool.submit(jobs))
+                parts = self.loss.parts(logits, target)
+                loss_sum += self.loss.weighted(parts).item() * len(target)
+                parts_sum += parts.cpu() * len(target)
+                pixels.update(logits, target)
+                seen += len(target)
+            waiting = time.time()
+            counts = np.sum([np.sum(result.get(), 0) for result in pending], 0) if pending else np.zeros(4)
+            pq_wait = time.time() - waiting  # what is left of the panoptic quality after the last batch
+        self.log(f"validation: {seen} tiles in {time.time() - started:.0f}s, of which {pq_wait:.0f}s waiting for the panoptic quality")
+        metrics: Metrics = pixels.result()
+        metrics["loss_parts"] = dict(zip(NAMES, (parts_sum / seen).tolist(), strict=True))  # before the weights
+        metrics["timing"] = {"val_s": round(time.time() - started, 1), "pq_s": round(pq_wait, 1)}
+        metrics["panoptic"] = summary(counts, pq_tiles)
+        return loss_sum / seen, metrics
+
+    @torch.no_grad()
+    def sweep(self, tiles: Tiles) -> tuple[Thresholds, Score, list[dict[str, Any]]]:
+        """Tune the watershed settings on the validation tiles, to see how much panoptic quality the defaults cost.
+
+        The maps of the model are kept as uint8. The winner is optimistic: it is picked on the tiles it is scored on.
+        """
+        self.nets.decoder.eval()
+        self._maps = None  # the float maps of the validation pass are 4 times the size of the uint8 ones below
+        count = self._pq_tile_count(tiles)
+        maps = shared_array(np.uint8, (count, OUTPUTS, self.cfg.img_size, self.cfg.img_size))
+        done = 0
+        for images, targets in self.batches(tiles):
+            take = min(len(targets), count - done)
+            if take <= 0:
+                break
+            maps[done : done + take] = np.rint(torch.sigmoid(self.logits(images)[:take]).cpu().numpy() * 255)
+            done += take
+        labelled = tiles.labels_of(0, count)
+        with PanopticPool(maps, self.cfg.procs) as pool:
+
+            def score(thresholds: Thresholds) -> Score:
+                settings = replace(DEFAULT, **thresholds)
+                jobs = [(i, labels, xy, settings) for i, (labels, xy) in enumerate(labelled)]
+                return summary(np.sum(pool.map(jobs), 0), count)
+
+            return tune(score, {name: getattr(DEFAULT, name) for name in TUNABLE}, self.log)
+
+    def _pq_tile_count(self, tiles: Tiles) -> int:
+        """The tiles that get a panoptic quality: the first cfg.pq_tiles of the split, or all of them."""
+        return min(len(tiles), self.cfg.pq_tiles or len(tiles))

@@ -1,0 +1,70 @@
+import numpy as np
+import torch
+from hot_worker.metrics import (
+    PanopticPool,
+    PixelMetrics,
+    match_buildings,
+    shared_array,
+    summary,
+)
+from hot_worker.targets import rasterise
+from postprocess_vector import DEFAULT
+from worker_data import SIZE, TILE, label_box
+
+LABELS = [label_box(4, 4, 28, 28), label_box(36, 36, 60, 60)]
+
+
+def probabilities(labels: list[dict[str, bytes]]) -> np.ndarray:
+    """The target maps as float probabilities: what a perfect model predicts."""
+    return rasterise(labels, TILE, SIZE, 2.0, 1.0).astype(np.float32) / 255
+
+
+def test_a_perfect_prediction_matches_every_building():
+    tp, fp, fn, iou_sum = match_buildings(probabilities(LABELS), LABELS, TILE, DEFAULT)
+    assert (tp, fp, fn) == (2, 0, 0)
+    assert iou_sum / tp > 0.8
+
+
+def test_a_missing_prediction_is_a_false_negative_and_an_extra_one_a_false_positive():
+    tp, fp, fn, _ = match_buildings(probabilities(LABELS[:1]), LABELS, TILE, DEFAULT)
+    assert (tp, fp, fn) == (1, 0, 1)
+    tp, fp, fn, _ = match_buildings(probabilities(LABELS), LABELS[:1], TILE, DEFAULT)
+    assert (tp, fp, fn) == (1, 1, 0)
+
+
+def test_summary_is_segmentation_quality_times_recognition_quality():
+    result = summary(np.array([8, 2, 2, 6.0]), tiles=5)
+    assert result["sq"] == 0.75 and result["rq"] == 8 / 10
+    assert abs(result["pq"] - 0.6) < 1e-9
+    assert (result["tp"], result["fp"], result["fn"], result["tiles"]) == (8, 2, 2, 5)
+    assert summary(np.zeros(4), tiles=0)["pq"] == 0
+
+
+def test_pixel_metrics_of_a_perfect_and_of_an_empty_prediction():
+    target = torch.from_numpy(rasterise(LABELS, TILE, SIZE, 2.0, 1.0)).float().unsqueeze(0) / 255
+    perfect = (target - 0.5) * 40  # sigmoid(logits) ~ target
+    metrics = PixelMetrics()
+    metrics.update(perfect, target)
+    result = metrics.result()
+    assert all(result[name]["iou"] > 0.99 for name in ("interior", "border", "vector"))
+    empty = PixelMetrics()
+    empty.update(torch.full_like(target, -20.0), target)
+    assert empty.result()["interior"]["iou"] == 0
+
+
+def test_the_pool_scores_tiles_from_shared_memory():
+    maps = shared_array(np.float32, (3, 4, SIZE, SIZE))
+    maps[:] = probabilities(LABELS)
+    with PanopticPool(maps, procs=2) as pool:
+        jobs = [(i, LABELS, TILE, DEFAULT) for i in range(3)]
+        counts = np.sum(pool.submit(jobs).get(), 0)
+        assert (counts[0], counts[1], counts[2]) == (6, 0, 0)
+        assert (np.sum(pool.map(jobs), 0) == counts).all()
+
+
+def test_the_pool_reads_uint8_maps_as_probabilities():
+    maps = shared_array(np.uint8, (1, 4, SIZE, SIZE))
+    maps[:] = rasterise(LABELS, TILE, SIZE, 2.0, 1.0)
+    with PanopticPool(maps, procs=1) as pool:
+        (tp, fp, fn, _) = pool.map([(0, LABELS, TILE, DEFAULT)])[0]
+    assert (tp, fp, fn) == (2, 0, 0)

@@ -153,7 +153,7 @@ uv run run-pipeline --dataset build/v0 --out build/v0.2    # v0.2 is built from 
 ## Training and predictions
 
 ```bash
-uv run train-hot LundAISociety/hot-building-segmentation --revision v0.2 --runpod --seed 0
+uv run train-hot LundAISociety/hot-building-segmentation --revision v0.2 --seed 0
 uv run --with torch --with transformers make-predictions by-dataset --weights <decoder.pt> \
     --id <id> --label "<name>" --trained-on v0.2
 uv run score-predictions outputs/predictions/* --labels v0.2

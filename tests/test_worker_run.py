@@ -1,0 +1,102 @@
+import json
+
+import pytest
+import torch
+from hot_worker.cli import train
+from hot_worker.config import Config
+from hot_worker.data import load_split
+from hot_worker.model import Decoder, Networks
+from hot_worker.runlog import RunLog
+from hot_worker.trainer import SlowHost, Trainer, seed_everything
+from worker_data import SIZE, FakeVit, write_split
+
+EXPECTED_FILES = {
+    "dinov3_decoder_last.pt", "dinov3_decoder_best.pt", "epoch1.pt", "epoch2.pt", "metrics.json", "loss_history.json", "resume.pt", "pq_sweep.json", "perf.jsonl",
+}  # fmt: skip
+
+
+def splits(cfg: Config):
+    return load_split(cfg, cfg.train_split), load_split(cfg, cfg.val_split)
+
+
+@pytest.fixture
+def setup(tmp_path):
+    write_split(tmp_path / "data", "train", tiles=8)
+    write_split(tmp_path / "data", "validation", tiles=4)
+    out = tmp_path / "out"
+    out.mkdir()
+
+    def make(**changes) -> tuple[Config, Networks, RunLog]:
+        settings = {
+            "dataset": str(tmp_path / "data"), "work": tmp_path / "work", "out": out, "img_size": SIZE, "batch_size": 4, "procs": 2,
+            "device": "cpu", "epochs": 2, "pq_tiles": 4,
+        }  # fmt: skip
+        cfg = Config(**{**settings, **changes})
+        seed_everything(0)
+        nets = Networks(cfg, torch.device("cpu"), FakeVit(cfg.grid), Decoder(), compiled=False)
+        return cfg, nets, RunLog(out)
+
+    return make, out
+
+
+def test_a_run_writes_its_files_and_the_metrics_of_the_best_epoch(setup):
+    make, out = setup
+    cfg, nets, log = make()
+    train(cfg, log, nets, *splits(cfg))
+    assert {p.name for p in out.iterdir()} == EXPECTED_FILES
+    history = json.loads((out / "loss_history.json").read_text())
+    assert len(history["train_loss"]) == len(history["val_loss"]) == 2 and all(v > 0 for v in history["train_loss"])
+    metrics = json.loads((out / "metrics.json").read_text())
+    assert metrics["epoch"] in (1, 2) and metrics["val_loss"] == min(history["val_loss"])
+    assert {"interior", "border", "vector", "loss_parts", "timing", "panoptic", "panoptic_tuned"} <= metrics.keys()
+    assert {"thresholds", "pq"} <= metrics["panoptic_tuned"].keys()
+    kinds = {json.loads(line)["kind"] for line in (out / "perf.jsonl").read_text().splitlines()}
+    assert {"epoch", "sweep"} <= kinds
+
+
+def test_a_run_learns_something(setup):
+    make, out = setup
+    cfg, nets, log = make(epochs=4, lr=3e-3)
+    train(cfg, log, nets, *splits(cfg))
+    history = json.loads((out / "loss_history.json").read_text())
+    assert history["train_loss"][-1] < history["train_loss"][0]
+
+
+def test_a_run_can_be_resumed_where_it_stopped(setup):
+    make, out = setup
+    cfg, nets, log = make(epochs=1)
+    train(cfg, log, nets, *splits(cfg))
+    cfg, nets, log = make(epochs=2, resume=True)
+    train(cfg, log, nets, *splits(cfg))
+    assert len(json.loads((out / "loss_history.json").read_text())["val_loss"]) == 2 and (out / "epoch2.pt").exists()
+
+
+def test_a_machine_that_is_too_slow_is_given_up_on(setup):
+    make, _ = setup
+    cfg, nets, log = make(min_sps=1e9, batch_size=1, epochs=1)  # 150 steps of one tile each are needed to judge the speed
+    write_split(cfg.out.parent / "data", "train", tiles=160)
+    with pytest.raises(SlowHost):
+        train(cfg, log, nets, *splits(cfg))
+
+
+def test_the_weights_are_those_of_the_decoder(setup):
+    make, out = setup
+    cfg, nets, log = make(epochs=1)
+    train(cfg, log, nets, *splits(cfg))
+    saved = torch.load(out / "dinov3_decoder_last.pt")
+    assert saved.keys() == Decoder().state_dict().keys()
+
+
+def test_the_trainer_reports_its_loss_as_a_float(setup):
+    make, _ = setup
+    cfg, nets, log = make()
+    from hot_worker.augment import Augment
+    from hot_worker.data import load_split
+    from hot_worker.loss import Loss
+    from hot_worker.validate import Validator
+
+    train_tiles, val_tiles = load_split(cfg, "train"), load_split(cfg, "validation")
+    loss = Loss()
+    trainer = Trainer(cfg, nets, loss, Augment(nets.device, compiled=False), Validator(cfg, nets, loss, log), train_tiles, val_tiles, log)
+    stats = trainer._train_epoch(0, 0)
+    assert stats.steps == 2 and stats.seen == 8 and stats.loss > 0 and stats.samples_per_s > 0
