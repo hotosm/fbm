@@ -267,9 +267,9 @@ def my_ip():
 def fmt_cost(t0): return f"${(time.time() - t0) / 3600 * A.price:.2f} ({(time.time() - t0) / 60:.0f} min)"
 
 def run_local(run, wargs, tok):
-    """the same job as on the VM (a job/ directory with the worker and postprocess.py, the arguments, run.log, out/), run here with uv instead of over ssh"""
+    """the same job as on the VM (a job/ directory with the worker and postprocess_vector.py, the arguments, run.log, out/), run here with uv instead of over ssh"""
     job = OUTPUTS / "local" / run / "job"; job.mkdir(parents=True)
-    for f in (HERE / "train_worker.py", HERE.parent / "inference" / "postprocess.py"): shutil.copy(f, job)
+    for f in (HERE / "train_worker.py", HERE.parent / "inference" / "postprocess_vector.py"): shutil.copy(f, job)
     if "--device" not in EXTRA and sys.platform == "darwin": wargs = [*wargs, "--device", "mps"]
     cmd = [*(["caffeinate", "-i"] if sys.platform == "darwin" else []), "uv", "run", "--python", "3.12", "train_worker.py", *wargs]  # caffeinate: no idle sleep while it trains
     log(f"run {run} locally in {job}: {shlex.join(cmd)}")
@@ -290,7 +290,7 @@ def run_job(box, keydir, wargs, tok, t0, hours, outdir=None, alive=None):
               f"uv run --python 3.12 train_worker.py {shlex.join(wargs)} > run.log 2>&1\necho $? > exit_code\n")
     (Path(keydir) / "run.sh").write_text(run_sh)
     r = box.ssh("mkdir -p ~/job"); assert r.returncode == 0, f"mkdir on the machine failed: {r.stderr[-200:]}"
-    for f in (HERE / "train_worker.py", HERE.parent / "inference" / "postprocess.py", Path(keydir) / "run.sh"): assert box.put(f, "job/").returncode == 0, "scp failed"  # postprocess.py is the watershed behind the panoptic quality
+    for f in (HERE / "train_worker.py", HERE.parent / "inference" / "postprocess_vector.py", Path(keydir) / "run.sh"): assert box.put(f, "job/").returncode == 0, "scp failed"  # postprocess.py is the watershed behind the panoptic quality
     # the token goes over ssh into a 0600 file, not into custom-data (that is readable from the instance metadata service and stored in the VM's ARM model)
     r = box.ssh("umask 077; cat > ~/job/.env", input=f"HF_TOKEN={tok}\nHF_HUB_DISABLE_TELEMETRY=1\n"); assert r.returncode == 0, f"writing .env failed ({r.returncode}): {r.stderr[-200:]}"
     r = box.ssh("(cd ~/job && exec setsid nohup bash run.sh) > /dev/null 2>&1 < /dev/null &")  # the redirect is on the whole backgrounded list, or ssh waits for it to end

@@ -12,13 +12,13 @@
 # torchvision = [{ index = "pytorch-cu128", marker = "sys_platform == 'linux'" }]
 # ///
 # runs ON the GPU VM (shipped and started by train.py, which also tears the VM down): trains the fixed asymmetric building segmenter on any HF dataset
-# model + loss are LundAISociety's (branch lundai/feat/asymmetric-loss, run.py): frozen DINOv3-ViT-S taps blocks 2/5/8/11 -> trainable decoder -> 3 logits
-# (interior seeds, building perimeter, contact dams) trained with the asymmetric 3-channel BCE+Dice loss on soft border/contact targets, constant-lr AdamW, defaults of train_asymmetric_contact.sh
-# speed: every CPU job happens once, up front. images and the 3 target channels are computed from the `labels` geometry into uint8 memmaps on local disk (JPEGs are decoded
+# model is LundAISociety's (branch lundai/feat/asymmetric-loss, run.py): frozen DINOv3-ViT-S taps blocks 2/5/8/11 -> trainable decoder -> 4 logits (interior seeds, building perimeter, and the x and y
+# of the vector towards the building's centre), BCE+Dice on the soft interior and border targets and squared error on the vector, constant-lr AdamW
+# speed: every CPU job happens once, up front. images and the 4 target channels are computed from the `labels` geometry into uint8 memmaps on local disk (JPEGs are decoded
 # on the GPU with nvJPEG), then training is GPU only: augmentation on the GPU, bf16, torch.compile, SDPA (flash) attention
 # the encoder is frozen but sees different pixels every step (augmentation), so it runs in the loop
 # deviation from run.py, on purpose: it builds targets AFTER augmenting (per-instance erosion on the augmented mask, on the CPU). here they are built once, then crop/flip
-# is applied to the 3 target channels, so a crop with scale s makes the perimeter 1/sqrt(s) (<=1.2x) px wide instead of 1 px. also: no gold-benchmark eval (needs polymetrics + the
+# is applied to the 4 target channels, so a crop with scale s makes the perimeter 1/sqrt(s) (<=1.2x) px wide instead of 1 px. also: no gold-benchmark eval (needs polymetrics + the
 # benchmark geojson), val loss + per-channel IoU/F1 at 0.5 instead; the noise strength and colour-jitter split are kornia approximations of the albumentations ones
 import argparse
 import json
@@ -32,6 +32,7 @@ import time
 import traceback
 import multiprocessing
 from multiprocessing import Pool
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -39,6 +40,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from postprocess_vector import TUNABLE, Settings, instance_map  # next to this file, on the machine that trains
 
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
 VIT, LAYERS, DIM, REGISTERS = "facebook/dinov3-vits16-pretrain-lvd1689m", (2, 5, 8, 11), 384, 4  # gated: the HF token must have accepted the licence
@@ -48,17 +50,14 @@ p.add_argument("dataset"); p.add_argument("--work", default="work"); p.add_argum
 p.add_argument("--run-id", default="run"); p.add_argument("--out-repo", help="HF repo (created private) that gets runs/<run-id>/ at the end")
 p.add_argument("--revision", help="dataset tag / commit")
 p.add_argument("--border-radius", type=float, default=2., help="px; the border target is 1 on the outline and falls linearly to 0 at this distance, on both sides")
-p.add_argument("--interior-margin", type=float, default=1., help="px; the interior target stops this far inside the outline"); p.add_argument("--contact-reach", type=float, default=2., help="px; the contact target falls linearly from 1 on the midline between two buildings to 0 at this distance from it")
-p.add_argument("--contact-tail", type=float, default=.25, help="target value at the reach, decaying over another reach beyond it (0 = no tail)")
-p.add_argument("--contact-max-gap", type=float, default=3.5, help="px; the contact target fades out linearly as the gap between the two buildings grows to this (0.14 of the peak at 3 px)")
+p.add_argument("--interior-margin", type=float, default=1., help="px; the interior target stops this far inside the outline")
 p.add_argument("--train-split", default="train"); p.add_argument("--val-split", default="validation"); p.add_argument("--val-frac", type=float, default=0.02, help="held out of train if there is no val split")
 p.add_argument("--seed", type=int, default=0, help="seeds the weights, the shuffling and the augmentation draws; the same seed on another dataset revision starts the same way (cudnn autotuning still makes the gpu kernels non-deterministic)")
 p.add_argument("--epochs", type=int, default=15); p.add_argument("--batch-size", type=int, default=32); p.add_argument("--grad-accum", type=int, default=1, help="batches per optimizer step, for a machine that fits less than --batch-size at once (the optimizer sees batch-size x grad-accum)"); p.add_argument("--lr", type=float, default=5e-4)
 p.add_argument("--img-size", type=int, default=512); p.add_argument("--limit", type=int, default=0, help="first N rows per split (smoke test)")
 p.add_argument("--pq-tiles", type=int, default=2000, help="panoptic quality is computed on the first N validation tiles (0 = all); the watershed is CPU work")
-p.add_argument("--pq-thresh", nargs="*", default=[], metavar="NAME=VALUE", help="override thresholds of postprocess.py for the panoptic quality, e.g. CONTACT_THRESH=0.3 INTERIOR_THRESH=0.5")
-p.add_argument("--lambda-interior", type=float, default=1.0); p.add_argument("--lambda-border", type=float, default=2.0); p.add_argument("--lambda-contact", type=float, default=4.0, help="the weight of the third output, whichever --third makes it")
-p.add_argument("--third", choices=["contact", "vector"], default="contact", help="what the outputs after interior and border are: the contact dams, or two channels, x and y of the unit vector towards the building's centre (its point farthest from the outline). postprocess.py turns each into instances")
+p.add_argument("--pq-thresh", nargs="*", default=[], metavar="NAME=VALUE", help="override settings of postprocess_vector.py for the panoptic quality, e.g. footprint_interior=0.3 flow_min_px=10")
+p.add_argument("--lambda-interior", type=float, default=1.0); p.add_argument("--lambda-border", type=float, default=2.0); p.add_argument("--lambda-vector", type=float, default=4.0, help="the weight of the vector loss")
 p.add_argument("--max-minutes", type=float, default=0, help="stop (and still save/push) after the epoch that would cross this; 0 = no limit")
 p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
 p.add_argument("--procs", type=int, default=os.cpu_count())
@@ -133,9 +132,10 @@ class Decoder(nn.Module):
         if s.image_skips: y = s.merge2(torch.cat([y, e1], 1))
         return s.head(s.final_up(y, (H, W)))
 
-class Soft3ChLoss(nn.Module):
-    def __init__(s, li=1., lb=2., lc=4., smooth=1., third="contact"):
-        super().__init__(); s.li, s.lb, s.lc, s.smooth, s.third = li, lb, lc, smooth, third
+class Loss(nn.Module):
+    """Soft BCE + dice for the interior and the border, squared error for the vector; `parts` are the three before the lambdas."""
+    def __init__(s, li=1., lb=2., lv=4., smooth=1.):
+        super().__init__(); s.li, s.lb, s.lv, s.smooth = li, lb, lv, smooth
     def soft(s, lg, t):  # t is a soft target (a tent: 1 on the outline, falling linearly to 0), so a prediction that is close still scores: BCE and dice on the soft values.
         # no pos_weight: it moves the BCE optimum for a target t from p = t to p = wt / (wt + 1 - t), which bends the tent (t = .5 -> .78 at w = 3.5); the sparsity is left to dice
         pr = torch.sigmoid(lg); bce = F.binary_cross_entropy_with_logits(lg, t)
@@ -143,10 +143,9 @@ class Soft3ChLoss(nn.Module):
     def vector(s, lg, t):  # squared error of the predicted unit vector, where there is one (outside buildings the target is 0)
         v, p = t * 2 - 1, torch.sigmoid(lg) * 2 - 1; inside = (v.square().sum(1, keepdim=True) > .25).float()
         return ((p - v).square().sum(1, keepdim=True) * inside).sum() / inside.sum().clamp(min=1)
-    def parts(s, lg, t):  # the three losses (interior, border, third) before the lambdas, to see their magnitudes
-        third = s.vector(lg[:, 2:4], t[:, 2:4]) if s.third == "vector" else s.soft(lg[:, 2:3], t[:, 2:3])
-        return torch.cat([s.soft(lg[:, 0:1], t[:, 0:1]).reshape(1), s.soft(lg[:, 1:2], t[:, 1:2]).reshape(1), third.reshape(1)])
-    def forward(s, lg, t): return (s.parts(lg, t) * torch.tensor([s.li, s.lb, s.lc], device=lg.device)).sum()
+    def parts(s, lg, t):
+        return torch.cat([s.soft(lg[:, 0:1], t[:, 0:1]).reshape(1), s.soft(lg[:, 1:2], t[:, 1:2]).reshape(1), s.vector(lg[:, 2:4], t[:, 2:4]).reshape(1)])
+    def forward(s, lg, t): return (s.parts(lg, t) * torch.tensor([s.li, s.lb, s.lv], device=lg.device)).sum()
 
 def load_vit():
     from transformers import AutoModel
@@ -161,13 +160,12 @@ Z = 19  # z19 slippy-map tiles, as pipeline.tile
 def tile_lon(x): return x / 2**Z * 360 - 180
 def tile_lat(y): return math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * y / 2**Z))))
 
-# ---- targets: the three channels of run.py (interior seeds, perimeter, contact dams), but from the exact distance of every pixel centre to the building outlines instead of
+# ---- targets: the interior seeds and perimeter of run.py, but from the exact distance of every pixel centre to the building outlines instead of
 # from a rasterised instance mask. run.py fills polygons at int32 pixel coordinates (up to 1 px off) and erodes/dilates on the pixel grid, which can close a thin gap between two
 # buildings and shifts every outline; here the vectors are used as they are, in pixel units of the S x S image:
 #   border   = soft: 1 on the outline, falling linearly to 0 at --border-radius px, on both sides (run.py: the 1 px ring inside that an erosion removes, binary)
 #   interior = inside a building, at least --interior-margin px from the outline
-#   contact  = soft: 1 on the midline between the outlines of two buildings (the shared wall if they touch), linearly down to 0 at --contact-reach px from it, plus a tail
-#              (--contact-tail at the reach, decaying over another reach), all faded out as the gap between the two buildings widens to --contact-max-gap px (run.py: binary, the border dilated once where two buildings dilated twice overlap)
+#   vector   = the unit vector from each building pixel towards the pixel of its building that is farthest from the outline, stored as (v + 1) / 2, 0.5 outside buildings
 # the outline of a piece the tile border cut leaves out the cut itself (run.py: erosion treats the image edge as foreground), exterior rings only, as in run.py
 EPS_PX = 1e-3  # a ring segment within this of the tile border is the cut, not an outline
 def pixel_polygons(labels, tile_xy):  # the buildings of a tile as polygons in pixels of the S x S image (y down), holes filled
@@ -185,12 +183,11 @@ def pixel_polygons(labels, tile_xy):  # the buildings of a tile as polygons in p
 def rasterise(labels, tile_xy):
     import shapely
     cut = shapely.box(0, 0, S, S).exterior.buffer(EPS_PX)
-    br, im, reach, gap, tail = A.border_radius, A.interior_margin, A.contact_reach, A.contact_max_gap, A.contact_tail
+    br, im = A.border_radius, A.interior_margin
     interior, border = np.zeros((S, S), np.float32), np.zeros((S, S), np.float32)
-    d1, d2 = np.full((S, S), np.inf, np.float32), np.full((S, S), np.inf, np.float32)  # distance to the outline of the nearest and the second nearest building
-    depth, vec = np.zeros((S, S), np.float32), np.zeros((2, S, S), np.float32)  # --third vector: of the building the pixel is deepest in (depth: its distance to the outline over the building's greatest)
+    depth, vec = np.zeros((S, S), np.float32), np.zeros((2, S, S), np.float32)  # the vector of the building the pixel is deepest in (depth: its distance to the outline over the building's greatest)
     for q in pixel_polygons(labels, tile_xy):
-        x_lo, y_lo, x_hi, y_hi = q.bounds; m = int(np.ceil(max(br, gap))) + 1  # beyond this a building can't change the border or the contact target
+        x_lo, y_lo, x_hi, y_hi = q.bounds; m = int(np.ceil(br)) + 1  # beyond this a building can't change the border
         c0, c1, r0, r1 = max(int(x_lo) - m, 0), min(int(x_hi) + m + 1, S), max(int(y_lo) - m, 0), min(int(y_hi) + m + 1, S)
         if c0 >= c1 or r0 >= r1: continue
         xs, ys = np.meshgrid(np.arange(c0, c1) + .5, np.arange(r0, r1) + .5); pts = shapely.points(xs.ravel(), ys.ravel())
@@ -199,9 +196,8 @@ def rasterise(labels, tile_xy):
         sl = (slice(r0, r1), slice(c0, c1)); sh = xs.shape
         tb, ii = np.clip(1 - d / br, 0, 1).reshape(sh), (inside & (d >= im)).reshape(sh)  # tent on the outline, both sides
         border[sl] = np.maximum(border[sl], tb); interior[sl] = np.maximum(interior[sl], ii)
-        dn = d.reshape(sh).astype(np.float32); a, b = d1[sl], d2[sl]
-        d1[sl], d2[sl] = np.minimum(a, dn), np.where(dn < a, a, np.minimum(b, dn))
-        if A.third == "vector" and inside.any() and np.isfinite(d[inside]).any():
+        dn = d.reshape(sh).astype(np.float32)
+        if inside.any() and np.isfinite(d[inside]).any():
             inner = inside.reshape(sh) & np.isfinite(dn); peak = dn[inner].max()
             if peak > 0:
                 dep = np.where(inner, dn / peak, 0).astype(np.float32); take = dep > depth[sl]  # a pixel inside two buildings goes to the one it is deeper in
@@ -210,27 +206,14 @@ def rasterise(labels, tile_xy):
                 vx, vy = cx - xs, cy - ys; nrm = np.hypot(vx, vy); nrm[nrm == 0] = 1
                 vec[0][sl] = np.where(take & inner, vx / nrm, vec[0][sl]); vec[1][sl] = np.where(take & inner, vy / nrm, vec[1][sl])
     interior *= border < 1
-    # contact: w = d1 + d2 is the width of the gap between the two nearest buildings at this pixel (0 for a shared wall, where d1 = d2 = the offset from the wall), m the offset from the
-    # midline between their outlines. the target peaks on the midline, falls linearly with m to 0 at `reach` and then decays as a tail; a wide gap fades it out, linearly to 0 at `gap`
-    with np.errstate(invalid="ignore"):  # pixels with fewer than two buildings nearby have inf here
-        w, mid = d1 + d2, np.abs(d1 - d2) / 2
-        contact = np.clip(1 - w / gap, 0, 1) * np.maximum(np.clip(1 - mid / reach, 0, 1), tail * np.exp(-(mid - reach) / reach))
-    contact = np.where(np.isfinite(w), np.clip(contact, 0, 1), 0)
-    third = [contact] if A.third == "contact" else [(vec[0] + 1) / 2, (vec[1] + 1) / 2]  # vectors stored as (v + 1) / 2: 0.5 = no vector
-    return np.rint(np.stack([interior, border, *third]) * 255).astype(np.uint8)  # soft targets as 0..255
+    return np.rint(np.stack([interior, border, (vec[0] + 1) / 2, (vec[1] + 1) / 2]) * 255).astype(np.uint8)  # soft targets as 0..255
 
-NCH = 4 if A.third == "vector" else 3  # outputs of the decoder
-WHOLE = ("FLOW_MIN_PX", "FLOW_STEPS")  # thresholds that are counts, not probabilities
-NAMES = ("interior", "border", A.third)  # what the metrics call the outputs (the two vector channels are one)
+OUTPUTS = 4  # maps the decoder predicts: interior, border, and the x and y of the vector
+NAMES = ("interior", "border", "vector")  # what the metrics call the outputs (the two vector channels are one)
 
-# ---- panoptic quality: the watershed of src/inference/postprocess.py (shipped next to this file) turns the 3 predicted maps into instances, which are matched to the label polygons
+# ---- panoptic quality: the watershed of src/inference/postprocess_vector.py (shipped next to this file) turns the predicted maps into instances, which are matched to the label polygons
 # (exact, not rasterised) at IoU > 0.5. recorded next to the pixel metrics, never used to pick the best epoch
-SWEEP = {  # defaults of postprocess.py for each kind of third output, the sweep's starting point
-    "contact": {"INTERIOR_THRESH": .55, "CONTACT_THRESH": .35, "FOOTPRINT_INTERIOR": .28, "FOOTPRINT_BORDER": .30, "FOOTPRINT_CONTACT": .20},
-    "vector": {"FOOTPRINT_INTERIOR": .28, "FOOTPRINT_BORDER": .30, "FLOW_MIN_PX": 12, "FLOW_STEPS": 60},
-}[A.third]
-TH = {k: float(v) for k, v in (kv.split("=") for kv in A.pq_thresh)}  # overrides of the thresholds of postprocess.py, from --pq-thresh
-assert set(TH) <= set(SWEEP), f"unknown thresholds {set(TH) - set(SWEEP)}; known: {sorted(SWEEP)}"
+START = Settings.from_pairs(A.pq_thresh)  # the settings the panoptic quality and the sweep start from: the defaults, with the overrides of --pq-thresh
 def pq_summary(acc, tiles):
     tp, fp, fn, iou_sum = acc; sq, rq = iou_sum / max(tp, 1), tp / max(tp + .5 * fp + .5 * fn, 1e-9)
     return {"pq": sq * rq, "sq": sq, "rq": rq, "tp": int(tp), "fp": int(fp), "fn": int(fn), "tiles": tiles}
@@ -240,11 +223,7 @@ def pq_job(a):
     import shapely
     from rasterio.features import shapes
     from shapely.strtree import STRtree
-    import postprocess
-    from postprocess import instance_map
-    postprocess.THIRD = A.third
-    for k, v in th.items(): setattr(postprocess, k, int(v) if k in WHOLE else v)
-    inst = instance_map(prob[0], prob[1], prob[2:4] if A.third == "vector" else prob[2]); parts = {}
+    inst = instance_map(prob[0], prob[1], prob[2:4], replace(START, **th)); parts = {}
     for g, v in shapes(inst, mask=inst > 0): parts.setdefault(int(v), []).append(shapely.geometry.shape(g))
     pred, gt = [shapely.union_all(v) for v in parts.values()], pixel_polygons(labels, tile_xy)
     tree, used, tp, iou_sum = STRtree(gt), set(), 0, 0.
@@ -265,7 +244,7 @@ def decode_cpu(b):  # any format; tiffs through rasterio like scripts/asym_infer
     a = a.astype(np.uint8)
     return a if a.shape[:2] == (STORE, STORE) else cv2.resize(a, (STORE, STORE), interpolation=cv2.INTER_LINEAR)
 
-class Tiles(torch.utils.data.Dataset):  # one split; a sample is the tile image (STORE x STORE x 3 uint8) and its 3 target maps (3 x S x S uint8), both made on the fly in the loader workers
+class Tiles(torch.utils.data.Dataset):  # one split; a sample is the tile image (STORE x STORE x 3 uint8) and its 4 target maps (4 x S x S uint8), both made on the fly in the loader workers
     def __init__(s, ds, idx): s.ds, s.idx = ds, idx; s.rows = ds.select_columns(["tile_x", "tile_y", "labels"])  # rows: the labels of a tile, for the panoptic quality
     def __len__(s): return len(s.idx)
     def __getitem__(s, i):
@@ -315,9 +294,8 @@ def make_aug():
         r = d4[torch.randint(0, 8, (B,), device=dev)]; m = r * f.view(B, 1, 1)
         grid = F.affine_grid(torch.cat([m, c.unsqueeze(2)], 2), (B, 1, S, S), align_corners=False)
         x, y = F.grid_sample(x, grid, mode="bilinear", padding_mode="border", align_corners=False), F.grid_sample(y, grid, mode="nearest", padding_mode="border", align_corners=False)
-        if NCH == 4:  # a vector sampled from the source points the source's way: turn it by the inverse (the transpose) of the symmetry. the scale doesn't change a unit vector
-            vx, vy = y[:, 2] * 2 - 1, y[:, 3] * 2 - 1; R = lambda i, j: r[:, i, j].view(B, 1, 1)
-            y = torch.cat([y[:, :2], torch.stack([(R(0, 0) * vx + R(1, 0) * vy + 1) / 2, (R(0, 1) * vx + R(1, 1) * vy + 1) / 2], 1)], 1)
+        vx, vy = y[:, 2] * 2 - 1, y[:, 3] * 2 - 1; R = lambda i, j: r[:, i, j].view(B, 1, 1)  # a vector sampled from the source points the source's way: turn it by the inverse (the transpose) of the symmetry. the scale doesn't change a unit vector
+        y = torch.cat([y[:, :2], torch.stack([(R(0, 0) * vx + R(1, 0) * vy + 1) / 2, (R(0, 1) * vx + R(1, 1) * vy + 1) / 2], 1)], 1)
         return x, y
     ops = {"b": (torch.compile(col_brightness), 1.), "c": (torch.compile(col_contrast), 1.), "s": (torch.compile(col_saturation), 1.), "h": (torch.compile(col_hue), 0.)}
     crop_d4 = torch.compile(crop_d4)
@@ -373,22 +351,21 @@ def eval_forward(img):  # logits (float32) and the normalised input of a batch, 
 @torch.no_grad()
 def validate(dec, vit, c):  # batches of --batch-size, not larger: a 64-tile eager batch at 512 px thrashed the memory of a Mac and gains nothing elsewhere
     global SHARED
-    dec.eval(); crit_sum, n, inter, union, sp, st = 0., 0, torch.zeros(3), torch.zeros(3), torch.zeros(3), torch.zeros(3)  # interior, border, third
+    dec.eval(); crit_sum, n, inter, union, sp, st = 0., 0, torch.zeros(3), torch.zeros(3), torch.zeros(3), torch.zeros(3)  # interior, border, vector
     parts_sum = torch.zeros(3)
     pq_n = min(len(c.idx), A.pq_tiles or len(c.idx)); t_val = time.time()
-    if getattr(validate, "probs", None) is None or len(validate.probs) != pq_n: validate.probs = shared_array("f", np.float32, (pq_n, NCH, S, S))
+    if getattr(validate, "probs", None) is None or len(validate.probs) != pq_n: validate.probs = shared_array("f", np.float32, (pq_n, OUTPUTS, S, S))
     SHARED = validate.probs; pool = Pool(A.procs); jobs = []  # the panoptic quality of a batch runs on the CPU workers while the GPU does the next one
     for img, tgt in batches(c):
         t = tgt.to(dev).float() / 255; lg, _ = eval_forward(img); k = min(len(t), pq_n - n)
         if k > 0:  # batches follow c.idx in order, so this batch is c.idx[n:n+len(t)]
             rows = c.rows[[int(i) for i in c.idx[n:n + k]]]; SHARED[n:n + k] = torch.sigmoid(lg[:k]).cpu().numpy()
-            jobs.append(pool.map_async(pq_job_shared, [(n + j, lab, (tx, ty), TH) for j, (lab, tx, ty) in enumerate(zip(rows["labels"], rows["tile_x"], rows["tile_y"]))], chunksize=4))
+            jobs.append(pool.map_async(pq_job_shared, [(n + j, lab, (tx, ty), {}) for j, (lab, tx, ty) in enumerate(zip(rows["labels"], rows["tile_x"], rows["tile_y"]))], chunksize=4))
         crit_sum += crit(lg, t).item() * len(t); parts_sum += crit.parts(lg, t).cpu() * len(t); n += len(t)
         pr, tb = (lg[:, :3] > 0).float(), (t[:, :3] > .5).float()  # sigmoid > .5; soft targets count where they are > .5
-        if NCH == 4:  # the vectors: "iou" is the share of building pixels whose predicted vector is within 45 degrees of the target, "f1" its mean cosine
-            v, q = t[:, 2:4] * 2 - 1, torch.sigmoid(lg[:, 2:4]) * 2 - 1; inside = v.square().sum(1) > .25
-            cos = (v * q).sum(1) / q.square().sum(1).sqrt().clamp(min=1e-6)
-            pr[:, 2], tb[:, 2] = ((cos > .7071) & inside).float(), inside.float()
+        v, q = t[:, 2:4] * 2 - 1, torch.sigmoid(lg[:, 2:4]) * 2 - 1; inside = v.square().sum(1) > .25  # the vectors: "iou" is the share of building pixels whose predicted vector is within 45 degrees of the target, "f1" its mean cosine
+        cos = (v * q).sum(1) / q.square().sum(1).sqrt().clamp(min=1e-6)
+        pr[:, 2], tb[:, 2] = ((cos > .7071) & inside).float(), inside.float()
         inter += (pr * tb).sum((0, 2, 3)).cpu(); union += ((pr + tb) > 0).float().sum((0, 2, 3)).cpu(); sp += pr.sum((0, 2, 3)).cpu(); st += tb.sum((0, 2, 3)).cpu()
     t1 = time.time(); pq_acc = np.sum([np.sum(j.get(), 0) for j in jobs], 0) if jobs else np.zeros(4); t_pq = time.time() - t1  # the wait for the workers after the last batch
     pool.close(); log(f"validation: {n} tiles in {time.time() - t_val:.0f}s, of which {t_pq:.0f}s waiting for the panoptic quality"); iou, f1 = inter / union.clamp(min=1), 2 * inter / (sp + st).clamp(min=1)
@@ -403,7 +380,7 @@ def sweep(dec, vit, c):
     """after training: coordinate descent over the postprocess thresholds on the validation tiles (the best checkpoint's probabilities, kept as uint8), to see how much of the PQ the
     thresholds, which were tuned for v1's maps, are costing. the winner is optimistic: it is picked on the same tiles it is scored on"""
     global SHARED
-    dec.eval(); n = min(len(c.idx), A.pq_tiles or len(c.idx)); probs = SHARED = shared_array("B", np.uint8, (n, NCH, S, S)); got = 0
+    dec.eval(); n = min(len(c.idx), A.pq_tiles or len(c.idx)); probs = SHARED = shared_array("B", np.uint8, (n, OUTPUTS, S, S)); got = 0
     for img, tgt in batches(c):
         k = min(len(tgt), n - got)
         if k <= 0: break
@@ -412,13 +389,12 @@ def sweep(dec, vit, c):
     rows = c.rows[[int(i) for i in c.idx[:n]]]; meta = list(zip(rows["labels"], zip(rows["tile_x"], rows["tile_y"])))
     with Pool(A.procs) as pool:
         def score(th): return pq_summary(np.sum(pool.map(pq_job_shared, [(i, *m, th) for i, m in enumerate(meta)], chunksize=4), 0), n)
-        cur = {**SWEEP, **TH}; best = score(cur); log(f"sweep: start PQ {best['pq']:.4f} at {cur}"); trail = [{"th": dict(cur), **best}]
+        cur = {k: getattr(START, k) for k in TUNABLE}; best = score(cur); log(f"sweep: start PQ {best['pq']:.4f} at {cur}"); trail = [{"th": dict(cur), **best}]
         for rnd in range(2):
             moved = False
-            for name in SWEEP:
+            for name in TUNABLE:
                 for d in (-.2, -.1, -.05, .05, .1, .2):
-                    whole = name in WHOLE  # counts, not probabilities: moved by a share of themselves
-                    v = max(1, round(cur[name] * (1 + 2 * d))) if whole else round(min(max(cur[name] + d, .05), .95), 3)
+                    v = max(1, round(cur[name] * (1 + 2 * d))) if isinstance(cur[name], int) else round(min(max(cur[name] + d, .05), .95), 3)
                     if v == cur[name]: continue
                     r = score({**cur, name: v}); trail.append({"th": {**cur, name: v}, **r})
                     if r["pq"] > best["pq"] + 1e-4: best, cur, moved = r, {**cur, name: v}, True; log(f"sweep: {name}={v} -> PQ {r['pq']:.4f}")
@@ -505,8 +481,8 @@ def main():
         log(f"no '{A.val_split}' split ({str(e)[:80]}); holding out {A.val_frac:.0%} of train")
         perm = np.random.RandomState(0).permutation(len(tr)); k = max(1, int(len(tr) * A.val_frac)); va, tr.idx = Tiles(tr.ds, np.sort(perm[:k])), perm[k:]
     vit = load_vit()
-    dec = Decoder(out=NCH, image_skips=not A.no_image_skips).to(dev)  # NCHW: channels_last was 20% slower for this decoder (its 16-64 channel convs)
-    crit = Soft3ChLoss(A.lambda_interior, A.lambda_border, A.lambda_contact, third=A.third).to(dev)
+    dec = Decoder(out=OUTPUTS, image_skips=not A.no_image_skips).to(dev)  # NCHW: channels_last was 20% slower for this decoder (its 16-64 channel convs)
+    crit = Loss(A.lambda_interior, A.lambda_border, A.lambda_vector).to(dev)
     opt = torch.optim.AdamW(dec.parameters(), lr=A.lr, weight_decay=1e-4, fused=dev.type == "cuda")
     enc, cdec = torch.compile(vit), torch.compile(dec); ENC, CDEC = enc, cdec  # eval_forward uses them too, on padded batches
     aug = make_aug()

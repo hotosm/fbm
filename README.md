@@ -153,16 +153,16 @@ uv run run-pipeline --dataset build/v0 --out build/v0.2    # v0.2 is built from 
 ## Training and predictions
 
 ```bash
-uv run train-hot LundAISociety/hot-building-segmentation --revision v0.2 --runpod --seed 0 --third vector
-uv run --with torch --with transformers make-predictions by-dataset --weights <decoder.pt> --third vector \
+uv run train-hot LundAISociety/hot-building-segmentation --revision v0.2 --runpod --seed 0
+uv run --with torch --with transformers make-predictions by-dataset --weights <decoder.pt> \
     --id <id> --label "<name>" --trained-on v0.2
 uv run score-predictions outputs/predictions/* --labels v0.2
 ```
 
-`--third` is what the decoder predicts after interior and perimeter: `contact` (dams between touching buildings, as in
-v0.0 and v0.1) or `vector` (the unit vector towards the building centre, which `inference/postprocess.py` follows to
-split buildings, as in Cellpose). Models and predictions are on the hub:
-[models](https://huggingface.co/LundAISociety/dinov3-building-segmenter-by-dataset),
+The decoder predicts the interior, the perimeter and, for every building pixel, the unit vector towards the building's
+centre. `inference/postprocess_vector.py` follows the vectors to split buildings, as in Cellpose; `--threshold
+footprint_interior=0.38` changes its settings. `--watershed-version` (default `vector`) picks the decoder. The v0.0 and v0.1 models predict contact dams instead
+and run with `--watershed-version contact` (`inference/postprocess.py`). Models and predictions are on the hub: [models](https://huggingface.co/LundAISociety/dinov3-building-segmenter-by-dataset),
 [predictions and scores](https://huggingface.co/datasets/LundAISociety/hot-building-predictions).
 
 Realign then moves single buildings further (`pipeline.label_shift`): a label that, where the tile shift put it, matches no

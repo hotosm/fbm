@@ -10,7 +10,7 @@ import inference.postprocess as postprocess
 from inference.model import MODEL_REVISION
 from predictions.model import Instances, Prediction, PredictionModel, register
 from predictions.models._common import fetch, git_commit
-from predictions.models.by_dataset import _THRESHOLDS
+from predictions.models.watersheds import Contact
 
 REPO = "LundAISociety/dinov3-asymmetric-building-segmenter"  # the same repo as the pipeline's model, pinned by inference.model.MODEL_REVISION
 
@@ -90,6 +90,6 @@ class Asymmetric(PredictionModel):
             "repo": REPO,
             "revision": MODEL_REVISION,
             "description": "DINOv3 ViT-S/16 + decoder trained with the relaxed asymmetric loss",
-            "postprocess": json.dumps({"file": "src/inference/postprocess.py", "commit": git_commit(Path(postprocess.__file__)), "repo": "lundaisociety/dataset-hot", "thresholds": {k: getattr(postprocess, k) for k in _THRESHOLDS}}),
+            "postprocess": json.dumps({"file": "src/inference/postprocess.py", "commit": git_commit(Path(postprocess.__file__)), "repo": "lundaisociety/dataset-hot", "thresholds": Contact().settings()}),
             "score": "mean interior probability inside the instance",
         }
