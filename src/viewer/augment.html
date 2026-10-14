@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Training windows</title>
+<style>
+  :root { --bg:#f6f6f4; --panel:#fff; --fg:#1d1d1b; --muted:#6b6b66; --line:#ddd; --size:min(23vw, 340px); }
+  @media (prefers-color-scheme: dark) { :root { --bg:#161615; --panel:#1f1f1d; --fg:#ececea; --muted:#9a9a94; --line:#333; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:13px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
+  header { position:sticky; top:0; z-index:10; background:var(--panel); border-bottom:1px solid var(--line); padding:10px 16px; display:flex; flex-wrap:wrap; gap:6px 16px; align-items:center; }
+  h1 { font-size:15px; margin:0; }
+  .muted { color:var(--muted); }
+  kbd { border:1px solid var(--line); border-radius:3px; padding:0 3px; font-size:11px; }
+  main { padding:12px 16px 40px; display:flex; flex-direction:column; gap:14px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px; }
+  .views { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+  figure { margin:0; width:var(--size); }
+  .view { position:relative; width:100%; aspect-ratio:1; background:#000; }
+  .view img { position:absolute; inset:0; width:100%; height:100%; }
+  body.no-targets .view img.targets { display:none; }
+  figcaption { font-size:11px; color:var(--muted); margin-top:2px; }
+  .sw { display:inline-block; width:10px; height:10px; border-radius:2px; vertical-align:-1px; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title"></h1>
+  <span class="muted"><span class="sw" style="background:#00c800"></span> interior · <span class="sw" style="background:#f00"></span> border ·
+    <span class="sw" style="background:#00005a"></span> not seen · hold <kbd>h</kbd> to hide the targets</span>
+</header>
+<main id="list"></main>
+<script>
+const esc = v => String(v ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+(async () => {
+  const r = await (await fetch("/api/cards")).json();
+  document.getElementById("title").textContent = r.title;
+  r.cards.forEach((c, i) => {
+    const el = document.createElement("div");
+    el.className = "card";
+    el.innerHTML = `<div><b>${i + 1} / ${r.cards.length}</b> <span class="muted">${esc(c.key)} · ${esc(c.title)}</span></div>
+      <div class="views">${c.views.map((caption, j) => `<figure><div class="view">
+        <img src="/api/image/${i}/${j}" loading="lazy"><img class="targets" src="/api/targets/${i}/${j}" loading="lazy"></div>
+        <figcaption>${esc(caption)}</figcaption></figure>`).join("")}</div>`;
+    document.getElementById("list").append(el);
+  });
+})();
+document.addEventListener("keydown", e => { if (e.key === "h") document.body.classList.add("no-targets"); });
+document.addEventListener("keyup", e => { if (e.key === "h") document.body.classList.remove("no-targets"); });
+</script>
+</body>
+</html>

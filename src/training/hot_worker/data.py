@@ -114,6 +114,7 @@ class Sample(NamedTuple):
     targets: np.ndarray  # (4, S, S) uint8
     valid: np.ndarray  # (S, S) uint8, 1 where the window sees a tile
     weights: np.ndarray  # (3,) float32, the project's loss weights
+    sharp: bool  # whether the image is from the context
 
 
 class WindowedTiles(Dataset[tuple[Tensor, Tensor, Tensor, Tensor]]):
@@ -161,14 +162,18 @@ class WindowedTiles(Dataset[tuple[Tensor, Tensor, Tensor, Tensor]]):
 
     def sample(self, i: int, rng: np.random.Generator) -> Sample:
         """Sample i: a window drawn around the tile, from the sharp images or not, rendered."""
+        project, window, sharp = self.draw(i, rng)
+        return self.render(project, window, sharp)
+
+    def draw(self, i: int, rng: np.random.Generator) -> tuple[int, Window, bool]:
+        """The project of sample i, the window drawn around its tile, and whether to use the sharp images."""
         project, x, y = self.keys[i]
         reach = self.ranges.reach
         nearby = {
             (tx, ty) for ty in range(y - reach, y + reach + 1) for tx in range(x - reach, x + reach + 1) if (project, tx, ty) in self.row_of
         }
         window = draw_window(rng, self.ranges, (x, y), nearby, self.cfg.img_size)
-        sharp = self.context is not None and rng.random() < self.cfg.sharp_share
-        return self.render(project, window, sharp)
+        return project, window, self.context is not None and rng.random() < self.cfg.sharp_share
 
     def render(self, project: int, window: Window, sharp: bool) -> Sample:
         """What `window` sees of the project: the tiles of this split under it, as an image and as targets."""
@@ -179,7 +184,7 @@ class WindowedTiles(Dataset[tuple[Tensor, Tensor, Tensor, Tensor]]):
         image = render_image(window, images, size, per_tile)
         targets = self._targets(window, rows)
         weights = np.array(self.weights.get(project, NEUTRAL), np.float32)
-        return Sample(image, targets, seen_pixels(window, seen, size).astype(np.uint8), weights)
+        return Sample(image, targets, seen_pixels(window, seen, size).astype(np.uint8), weights, per_tile == SHARP)
 
     def _targets(self, window: Window, rows: dict[TileXY, dict[str, Any]]) -> np.ndarray:
         """The target maps of the window, from the labels of the tiles in `rows`, which are the tiles it sees."""

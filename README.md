@@ -188,6 +188,10 @@ uv run build-context --dataset outputs/v0.2-no-mexico-hurricane --out outputs/co
 uv run train-hot LundAISociety/hot-building-segmentation --revision v0.2 --context outputs/context   # --local only: a pod cannot read this folder
 ```
 
+To look at what a batch holds, `uv run viewer-augment outputs/v0.2-no-mexico-hurricane --context outputs/context` opens a page with
+random tiles, each as stored, from the sharper imagery and as several random windows, with the targets drawn over every image
+(hold `h` to hide them).
+
 **Project weights.** `src/training/project_weights.json` scales the interior, border and vector loss of a sample by its project.
 `uv run project-weights <metrics files of several models> --manifest <manifest.json>` makes it from `score-predictions` output:
 the instance score (PQ) of a project, the mean over the models of its matched buildings' F1 times IoU, pulled towards the mean for
