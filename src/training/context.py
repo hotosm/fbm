@@ -197,7 +197,36 @@ def build(
         }
         log.info("%s: %d of %d tiles at z%d in %.0f s", label, kept, len(tiles), project_zoom, time.time() - started)
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
+    write_card(out, manifest)
     return manifest
+
+
+def write_card(out: Path, manifest: dict[str, Any]) -> None:
+    """README.md: what the folder is, for the day it is uploaded to the hub."""
+    projects = manifest["projects"]
+    lines = [
+        "---",
+        "license:",
+        "- cc-by-4.0",
+        "- odbl",
+        "task_categories:",
+        "- image-segmentation",
+        "pretty_name: HOT Building Segmentation, sharper tiles",
+        "---",
+        "",
+        "# Sharper images of the HOT building tiles",
+        "",
+        f"For each tile of the {', '.join(manifest['splits'])} split of a version of `LundAISociety/hot-building-segmentation` whose project was flown by",
+        f"drone, the same z19 tile from the project's imagery at z{manifest['zoom']} (twice as sharp), as one 512 px JPEG, made by `build-context`.",
+        "A tile that the imagery does not reach is not here. Training reads it with `--context` and looks tiles up by their key.",
+        "",
+        "- `tiles/train-<project_id>.parquet`: `project_id`, `tile_x`, `tile_y` and `image`.",
+        "- `manifest.json`: the zoom, and for each project its imagery, its metres per pixel and its tile count.",
+        "",
+        f"{len(projects)} projects, {sum(p['tiles'] for p in projects.values()):,} tiles.",
+        "",
+    ]
+    (out / "README.md").write_text("\n".join(lines))
 
 
 def main() -> None:

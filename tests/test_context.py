@@ -248,3 +248,10 @@ def test_a_run_for_some_projects_keeps_what_the_manifest_says_of_the_others(tmp_
     assert set(manifest["projects"]) == {"1", "2"}
     with pytest.raises(ValueError, match="use another folder"):
         build(ds, tmp_path / "out", ["train"], 21, 2, None, fake_fetch())
+
+
+def test_the_folder_has_a_card_that_says_what_it_holds(tmp_path, monkeypatch):
+    monkeypatch.setattr(context, "native_resolution", lambda cog: 0.15)
+    build(dataset_with_two_projects(tmp_path), tmp_path / "out", ["train"], 20, 2, None, fake_fetch())
+    card = (tmp_path / "out" / "README.md").read_text()
+    assert card.startswith("---") and "2 projects, 3 tiles" in card and "z20" in card
