@@ -102,7 +102,7 @@ def test_the_trainer_reports_its_loss_as_a_float(setup):
     assert stats.steps == 2 and stats.seen == 8 and stats.loss > 0 and stats.samples_per_s > 0
 
 
-def test_a_run_with_project_weights_and_a_context_trains_on_both(setup):
+def test_a_run_with_project_weights_and_a_context_trains_on_both(setup, capfd):
     make, out = setup
     data = out.parent / "data"
     write_split(data, "train", tiles=8, project_id=3)
@@ -113,3 +113,6 @@ def test_a_run_with_project_weights_and_a_context_trains_on_both(setup):
     cfg, nets, log = make(project_weights=weights, context=str(out.parent / "context"), sharp_share=1.0, epochs=1, max_angle=40.0)
     train(cfg, log, nets, *splits(cfg))
     assert json.loads((out / "loss_history.json").read_text())["train_loss"][0] > 0 and (out / "metrics.json").exists()
+    printed = capfd.readouterr().out
+    assert "sharp images: 8 of 8 training tiles have one (100.0%)" in printed
+    assert "project weights: 1 projects count for less (8 of 8 tiles)" in printed

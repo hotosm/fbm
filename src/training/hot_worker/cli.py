@@ -44,6 +44,7 @@ def train(cfg: Config, log: RunLog, nets: Networks, train_tiles: WindowedTiles, 
     )
     parameters = sum(p.numel() for p in nets.decoder.parameters())
     log(f"training: {len(train_tiles)} train / {len(val_tiles)} val, params {parameters / 1e6:.2f}M")
+    log_inputs(cfg, log, train_tiles)
     trainer.fit()
     try:
         trainer.sweep_best()
@@ -51,6 +52,23 @@ def train(cfg: Config, log: RunLog, nets: Networks, train_tiles: WindowedTiles, 
         traceback.print_exc()
         log("sweep failed, continuing to the push")
     push_to_hub(cfg, log)
+
+
+def log_inputs(cfg: Config, log: RunLog, train_tiles: WindowedTiles) -> None:
+    """Say what the training data is made of, so that the log shows that the sharp images and the weights were found."""
+    total = len(train_tiles)
+    if train_tiles.context is None:
+        log("sharp images: none (no --context)")
+    else:
+        sharp = sum(key in train_tiles.context.rows for key in train_tiles.keys)
+        log(
+            f"sharp images: {sharp} of {total} training tiles have one ({sharp / total:.1%}); a window takes them in {cfg.sharp_share:.0%} of the cases"
+        )
+    weighted = {project: w[0] for project, w in train_tiles.weights.items()}
+    tiles = sum(1 for project, _, _ in train_tiles.keys if project in weighted)
+    log(
+        f"project weights: {len(weighted)} projects count for less ({tiles} of {total} tiles); weights {sorted(set(round(w, 2) for w in weighted.values()))}"
+    )
 
 
 def main() -> None:

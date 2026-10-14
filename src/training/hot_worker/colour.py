@@ -20,7 +20,7 @@ import torch.nn.functional as F
 from torch import Tensor
 
 LUT_SIZE = 17  # points per side of the colour cube
-MAX_RATIO = 1.45  # the amplitude of a frequency of the style swap changes by no more than this factor, up or down (40% at the widest amount)
+MAX_RATIO = 1.45  # no frequency of the style swap changes in amplitude by more than this factor, up or down (40% at the widest amount)
 
 
 @dataclass(frozen=True)
