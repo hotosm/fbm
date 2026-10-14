@@ -79,3 +79,12 @@ def test_the_config_can_be_read_without_torch():
 
     code = "import sys; sys.path[:0] = ['src/training']; from hot_worker.config import parse_args; parse_args(['d']); assert 'torch' not in sys.modules"
     assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0
+
+
+def test_every_flag_has_a_help_and_the_help_can_be_printed(capsys):
+    from dataclasses import fields
+
+    assert all("help" in f.metadata for f in fields(Config))
+    with pytest.raises(SystemExit) as stop:
+        parse_args(["--help"])
+    assert stop.value.code == 0 and "--max-angle" in capsys.readouterr().out

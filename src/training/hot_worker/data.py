@@ -130,7 +130,12 @@ class WindowedTiles(Dataset[tuple[Tensor, Tensor, Tensor, Tensor]]):
         weights: dict[int, Weights],
         context: Context | None,
     ) -> None:
-        self.ds, self.indices, self.cfg, self.ranges, self.weights, self.context = ds, indices, cfg, ranges, weights, context
+        self.ds = ds
+        self.indices = indices
+        self.cfg = cfg
+        self.ranges = ranges
+        self.weights = weights
+        self.context = context
         self.keys = _keys(ds, indices)
         self.row_of = {key: int(row) for key, row in zip(self.keys, indices, strict=True)}  # the tiles a window may look at: this split's
         self._rng: np.random.Generator | None = None
@@ -172,14 +177,18 @@ class WindowedTiles(Dataset[tuple[Tensor, Tensor, Tensor, Tensor]]):
         rows = {tile: self.ds[self.row_of[(project, *tile)]] for tile in seen}
         images, per_tile = self._images(project, rows, sharp)
         image = render_image(window, images, size, per_tile)
+        targets = self._targets(window, rows)
+        weights = np.array(self.weights.get(project, NEUTRAL), np.float32)
+        return Sample(image, targets, seen_pixels(window, seen, size).astype(np.uint8), weights)
 
+    def _targets(self, window: Window, rows: dict[TileXY, dict[str, Any]]) -> np.ndarray:
+        """The target maps of the window, from the labels of the tiles in `rows`, which are the tiles it sees."""
+        size = self.cfg.img_size
         buildings = join_pieces(chain.from_iterable(label_geometries(row["labels"], tile) for tile, row in rows.items()))
         polygons = [polygon for building in buildings for polygon in filled_polygons(to_pixels(building, window, size))]
         # an outline on the edge of the image or on the edge of what the window sees is where the labels end, not the building
-        cut = shapely.union_all([edge_of_image(size), seen_region(window, seen, size).boundary.buffer(EPS_PX)])
-        targets = rasterise_polygons(polygons, size, self.cfg.border_radius, self.cfg.interior_margin, cut)
-        weights = np.array(self.weights.get(project, NEUTRAL), np.float32)
-        return Sample(image, targets, seen_pixels(window, seen, size).astype(np.uint8), weights)
+        cut = shapely.union_all([edge_of_image(size), seen_region(window, rows.keys(), size).boundary.buffer(EPS_PX)])
+        return rasterise_polygons(polygons, size, self.cfg.border_radius, self.cfg.interior_margin, cut)
 
     def _images(self, project: int, rows: dict[TileXY, dict[str, Any]], sharp: bool) -> tuple[dict[TileXY, np.ndarray], int]:
         """The images of the tiles in `rows` and their size. With `sharp`, the sharp images of the context, and for a tile that
