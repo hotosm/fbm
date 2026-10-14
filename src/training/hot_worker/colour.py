@@ -20,6 +20,7 @@ import torch.nn.functional as F
 from torch import Tensor
 
 LUT_SIZE = 17  # points per side of the colour cube
+MAX_RATIO = 1.3  # the amplitude of a frequency of the style swap changes by no more than this factor, up or down
 
 
 @dataclass(frozen=True)
@@ -98,11 +99,21 @@ def apply_luts(x: Tensor, luts: Tensor, strength: Tensor) -> Tensor:
     return x + strength.view(-1, 1, 1, 1) * (graded - x)
 
 
+def fill_black(x: Tensor, black: Tensor) -> Tensor:
+    """`x` (B, 3, H, W) with its black pixels (`black`, (B, 1, H, W) bool) given the average colour of the others, per image: where
+    there is no imagery there is no colour, and black pulls the average brightness of the spectrum down."""
+    keep = (~black).float()
+    mean = (x * keep).sum((2, 3), keepdim=True) / keep.sum((2, 3), keepdim=True).clamp(min=1)
+    return torch.where(black, mean, x)
+
+
 def fourier_style(x: Tensor, reference: Tensor, beta: float, amount: Tensor) -> Tensor:
     """The colour and light of `reference` in `x`, both (B, 3, H, W) in [0, 1].
 
     The low frequencies of the amplitude spectrum of `x`, a square of the lowest `beta` of them (a share of the side), are
-    moved towards those of `reference` by `amount` (B,), 0 to 1; its phase and its other frequencies stay.
+    moved towards those of `reference` by `amount` (B,), 0 to 1; its phase and its other frequencies stay. No frequency is made
+    more than MAX_RATIO times larger or smaller than it was, so a reference that is very different (much brighter, another
+    colour altogether) still changes the image only by a moderate amount.
     """
     spectrum, other = torch.fft.fft2(x), torch.fft.fft2(reference)
     amplitude, phase = torch.fft.fftshift(spectrum.abs(), dim=(-2, -1)), spectrum.angle()
@@ -111,5 +122,7 @@ def fourier_style(x: Tensor, reference: Tensor, beta: float, amount: Tensor) -> 
     reach = max(1, math.floor(beta * min(height, width)))
     rows, cols = slice(height // 2 - reach, height // 2 + reach + 1), slice(width // 2 - reach, width // 2 + reach + 1)
     amount = amount.view(-1, 1, 1, 1)
-    amplitude[..., rows, cols] = (1 - amount) * amplitude[..., rows, cols] + amount * wanted[..., rows, cols]
+    own = amplitude[..., rows, cols]
+    wanted = own * (wanted[..., rows, cols] / own.clamp(min=1e-6)).clamp(1 / MAX_RATIO, MAX_RATIO)
+    amplitude[..., rows, cols] = (1 - amount) * own + amount * wanted
     return torch.fft.ifft2(torch.fft.ifftshift(amplitude, dim=(-2, -1)) * torch.exp(1j * phase)).real.clamp(0, 1)

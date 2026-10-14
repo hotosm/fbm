@@ -4,8 +4,10 @@ from hot_worker.augment import Augment
 from hot_worker.colour import (
     LOOKS,
     LUT_SIZE,
+    MAX_RATIO,
     Look,
     apply_luts,
+    fill_black,
     fourier_style,
     grade,
     identity_grid,
@@ -22,13 +24,21 @@ def picture(color: tuple[float, float, float], size: int = 32, seed: int = 0) ->
 
 
 def test_a_style_swap_gives_the_colour_of_the_other_image_and_keeps_the_structure():
-    x, reference = picture((0.2, 0.6, 0.2)), picture((0.8, 0.5, 0.2), seed=1)
+    x, reference = picture((0.45, 0.5, 0.4)), picture((0.55, 0.45, 0.45), seed=1)  # within MAX_RATIO of each other
     out = fourier_style(x, reference, beta=0.1, amount=torch.ones(1))
-    assert torch.allclose(out.mean((2, 3)), reference.mean((2, 3)), atol=0.03)  # the average colour is the other image's
-    assert not torch.allclose(out.mean((2, 3)), x.mean((2, 3)), atol=0.1)
+    assert torch.allclose(out.mean((2, 3)), reference.mean((2, 3)), atol=0.02)  # the average colour is the other image's
+    assert not torch.allclose(out.mean((2, 3)), x.mean((2, 3)), atol=0.04)
     # the edges stay: the image's own high frequencies are what is left once the colour is taken away
     detail = lambda t: t - t.mean((2, 3), keepdim=True)  # noqa: E731
     assert torch.corrcoef(torch.stack([detail(out).flatten(), detail(x).flatten()]))[0, 1] > 0.9
+
+
+def test_a_style_swap_cannot_change_an_image_by_more_than_the_cap():
+    x = picture((0.2, 0.3, 0.25))
+    for reference in (picture((0.9, 0.9, 0.9), seed=1), picture((0.01, 0.01, 0.01), seed=2)):  # far brighter, far darker
+        out = fourier_style(x, reference, beta=0.1, amount=torch.ones(1))
+        ratio = out.mean((2, 3)) / x.mean((2, 3))
+        assert ((ratio < MAX_RATIO + 0.03) & (ratio > 1 / MAX_RATIO - 0.03)).all(), ratio
 
 
 def test_a_style_swap_of_amount_zero_or_with_itself_changes_nothing():
@@ -38,9 +48,36 @@ def test_a_style_swap_of_amount_zero_or_with_itself_changes_nothing():
 
 
 def test_half_the_amount_is_half_way_between_the_colours():
-    x, reference = picture((0.2, 0.6, 0.2)), picture((0.8, 0.4, 0.2), seed=1)
+    x, reference = picture((0.5, 0.5, 0.4)), picture((0.6, 0.45, 0.45), seed=1)
     half = fourier_style(x, reference, 0.1, torch.full((1,), 0.5)).mean((2, 3))
-    assert torch.allclose(half, (x.mean((2, 3)) + reference.mean((2, 3))) / 2, atol=0.03)
+    assert torch.allclose(half, (x.mean((2, 3)) + reference.mean((2, 3))) / 2, atol=0.02)
+
+
+def test_black_pixels_are_filled_with_the_colour_of_the_rest_before_the_spectrum_is_taken():
+    x = picture((0.6, 0.4, 0.2))
+    x[:, :, :, 16:] = 0  # half of it has no imagery
+    black = x.amax(1, keepdim=True) <= 2 / 255
+    filled = fill_black(x, black)
+    assert torch.equal(filled[:, :, :, :16], x[:, :, :, :16])  # the imagery is untouched
+    assert torch.allclose(filled[:, :, :, 16:], x[:, :, :, :16].mean((2, 3), keepdim=True).expand(-1, -1, 32, 16), atol=1e-6)
+    assert torch.equal(
+        fill_black(torch.zeros(1, 3, 8, 8), torch.ones(1, 1, 8, 8, dtype=torch.bool)), torch.zeros(1, 3, 8, 8)
+    )  # nothing to average
+
+
+def test_an_image_that_is_half_black_is_not_made_brighter_or_darker_by_a_style_swap_of_a_full_one():
+    class Always(Augment):
+        STYLE_SHARE, LOOK_SHARE = 1.0, 0.0
+
+    torch.manual_seed(0)
+    half = picture((0.5, 0.45, 0.4))
+    half[:, :, :, 16:] = 0
+    full = picture((0.5, 0.45, 0.4), seed=3)
+    batch = torch.cat([half, full])
+    out, _ = Always(torch.device("cpu"), compiled=False).apply(batch)
+    seen_before, seen_after = half[:, :, :, :16].mean(), out[0:1, :, :, :16].mean()
+    assert abs(seen_after / seen_before - 1) < 0.15  # the colours of the imagery, not 2x because black was averaged in
+    assert (out[0:1, :, :, 16:] == 0).all()
 
 
 def test_the_identity_cube_leaves_an_image_as_it_is():

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor
 
-from .colour import LOOKS, apply_luts, fourier_style, lut_of
+from .colour import LOOKS, apply_luts, fill_black, fourier_style, lut_of
 
 
 def gray(x: Tensor) -> Tensor:
@@ -114,7 +114,8 @@ class Augment:
             styled, torch.empty(batch, device=self.device).uniform_(*self.STYLE_AMOUNT), torch.zeros(batch, device=self.device)
         )
         other = torch.randperm(batch, device=self.device)  # the batch holds tiles of other projects: their colours are other environments
-        x = fourier_style(x, x[other], random.uniform(*self.STYLE_BETA), amount)
+        filled = fill_black(x, black)  # the colours are those of the imagery: black is no colour
+        x = fourier_style(filled, filled[other], random.uniform(*self.STYLE_BETA), amount)
 
         graded = torch.rand(batch, device=self.device) < self.LOOK_SHARE
         look = torch.randint(0, len(self.look_names), (batch,), device=self.device)
