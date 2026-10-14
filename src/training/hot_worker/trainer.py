@@ -176,10 +176,9 @@ class Trainer:
     def _step(self, batch: Batch) -> tuple[Tensor, int]:
         """Forward and backward of one batch; returns the loss and the batch size."""
         images, targets, valid, weights = (t.to(self.device, non_blocking=True) for t in batch)
-        # the mask goes through the augmentation as a fifth target, so it is flipped with the others
-        x, y = self.augment(upsample(images, self.cfg.img_size), torch.cat([targets.float() / 255, valid.unsqueeze(1).float()], 1))
+        x = self.augment(upsample(images, self.cfg.img_size))
         logits = self.nets.logits(normalise(x))
-        loss = self.loss(logits.float(), y[:, :4], weights, y[:, 4:5])
+        loss = self.loss(logits.float(), targets.float() / 255, weights, valid.unsqueeze(1).float())
         (loss / self.cfg.grad_accum).backward()
         return loss, len(images)
 

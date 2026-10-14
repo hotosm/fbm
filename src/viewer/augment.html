@@ -20,6 +20,7 @@
   .view { position:relative; width:100%; aspect-ratio:1; background:#000; }
   .view img { position:absolute; inset:0; width:100%; height:100%; }
   body.no-targets .view img.targets { display:none; }
+  body.plain .view img.coloured { display:none; }
   figcaption { font-size:11px; color:var(--muted); margin-top:2px; }
   .sw { display:inline-block; width:10px; height:10px; border-radius:2px; vertical-align:-1px; }
 </style>
@@ -28,7 +29,7 @@
 <header>
   <h1 id="title"></h1>
   <span class="muted"><span class="sw" style="background:#00c800"></span> interior · <span class="sw" style="background:#f00"></span> border ·
-    <span class="sw" style="background:#00005a"></span> not seen · hold <kbd>h</kbd> to hide the targets</span>
+    <span class="sw" style="background:#00005a"></span> not seen · hold <kbd>h</kbd> to hide the targets · <kbd>c</kbd> to see a window before its colour and noise</span>
 </header>
 <main id="list"></main>
 <script>
@@ -40,14 +41,15 @@ const esc = v => String(v ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "
     const el = document.createElement("div");
     el.className = "card";
     el.innerHTML = `<div><b>${i + 1} / ${r.cards.length}</b> <span class="muted">${esc(c.key)} · ${esc(c.title)}</span></div>
-      <div class="views">${c.views.map((caption, j) => `<figure><div class="view">
-        <img src="/api/image/${i}/${j}" loading="lazy"><img class="targets" src="/api/targets/${i}/${j}" loading="lazy"></div>
-        <figcaption>${esc(caption)}</figcaption></figure>`).join("")}</div>`;
+      <div class="views">${c.views.map((v, j) => `<figure><div class="view">
+        <img class="base" src="/api/image/${i}/${j}" loading="lazy">${v.coloured ? `<img class="coloured" src="/api/coloured/${i}/${j}" loading="lazy">` : ""}<img class="targets" src="/api/targets/${i}/${j}" loading="lazy"></div>
+        <figcaption>${esc(v.caption)}</figcaption></figure>`).join("")}</div>`;
     document.getElementById("list").append(el);
   });
 })();
-document.addEventListener("keydown", e => { if (e.key === "h") document.body.classList.add("no-targets"); });
-document.addEventListener("keyup", e => { if (e.key === "h") document.body.classList.remove("no-targets"); });
+const holds = { h: "no-targets", c: "plain" };  // while the key is down
+document.addEventListener("keydown", e => { if (e.key in holds) document.body.classList.add(holds[e.key]); });
+document.addEventListener("keyup", e => { if (e.key in holds) document.body.classList.remove(holds[e.key]); });
 </script>
 </body>
 </html>

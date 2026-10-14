@@ -103,7 +103,7 @@ def test_the_same_seed_shuffles_the_same_way(tmp_path):
     assert torch.equal(first_images(1), first_images(1)) and not torch.equal(first_images(1), first_images(2))
 
 
-PLAIN = {"shift": 0.0, "min_side": 1.0, "max_side": 1.0, "max_angle": 0.0}  # the window is the tile
+PLAIN = {"shift": 0.0, "min_side": 1.0, "max_side": 1.0, "max_angle": 0.0, "mirror": 0.0}  # the window is the tile
 
 
 def test_the_window_that_is_the_tile_gives_the_targets_of_the_tile(tmp_path):
@@ -205,3 +205,23 @@ def test_without_any_sharp_image_under_the_window_the_stored_images_are_used_as_
     tiles = load_windowed(make_config(tmp_path, context=str(tmp_path / "context")), "train")
     window = tile_window((x, y))
     assert np.array_equal(tiles.render(1, window, sharp=True).image, tiles.render(1, window, sharp=False).image)
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+@pytest.mark.parametrize("degrees", [0, 37, 90, 180, -120])
+def test_the_vectors_point_to_the_building_in_a_window_that_is_turned_or_mirrored(tmp_path, degrees, mirror):
+    import math
+
+    x, y = TILE
+    write_tiles(
+        tmp_path / "data", "train", [(1, x, y, solid((50, 50, 50)), [label_box(14, 14, 50, 50, (x, y))])]
+    )  # a square at the middle of the tile
+    sample = load_windowed(make_config(tmp_path), "train").render(
+        1, Window(x + 0.5, y + 0.5, 1.0, math.radians(degrees), mirror), sharp=False
+    )
+    vectors = sample.targets[2:4].astype(np.float32) / 255 * 2 - 1
+    centre = SIZE / 2
+    for dx, dy in [(-12, 0), (12, 0), (0, -12), (0, 12), (-9, -9), (9, 9)]:
+        pixel = (int(centre + dy), int(centre + dx))
+        wanted = np.array([-dx, -dy]) / math.hypot(dx, dy)
+        assert vectors[:, pixel[0], pixel[1]] @ wanted > 0.9, (degrees, mirror, dx, dy)

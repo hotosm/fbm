@@ -227,7 +227,7 @@ def load_windowed(cfg: Config, split: str) -> WindowedTiles:
     ds = _load(cfg, cfg.dataset, split, cfg.revision)
     weights = load_project_weights(cfg.project_weights) if cfg.project_weights else {}
     context = Context(_load(cfg, cfg.context, "train", None)) if cfg.context else None
-    ranges = Ranges(shift=cfg.shift, min_side=cfg.min_side, max_side=cfg.max_side, max_angle=cfg.max_angle)
+    ranges = Ranges(shift=cfg.shift, min_side=cfg.min_side, max_side=cfg.max_side, max_angle=cfg.max_angle, mirror=cfg.mirror)
     return WindowedTiles(ds, _indices(ds, cfg), cfg, ranges, weights, context)
 
 

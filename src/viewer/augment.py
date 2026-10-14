@@ -1,5 +1,6 @@
 """Look at what the model is trained on: each tile as it is stored, from the sharper imagery where there is some, and as
-several random training windows (shifted, zoomed, turned), with the targets drawn over every image.
+several random training windows (shifted, zoomed, turned, mirrored, with the colour and noise of the GPU), with the targets drawn over
+every image.
 
     uv run viewer-augment outputs/v0.2-no-mexico-hurricane --context outputs/context            # 12 tiles, 6 windows each
     uv run viewer-augment outputs/v0.2-no-mexico-hurricane --tiles keys.txt --windows 8 --seed 3
@@ -7,7 +8,7 @@ several random training windows (shifted, zoomed, turned), with the targets draw
 The tiles are those of the train split. Without --tiles, `--n` tiles with buildings are picked at random, half of them from
 projects that have sharper imagery when there is a context. A window is drawn as in training (`--shift`, `--max-angle` and the
 other flags of the training run), so the page shows what a batch holds. Green is the interior target, red the border, dark blue
-what the window does not see (the loss ignores it). Hold `h` to hide the targets.
+what the window does not see (the loss ignores it). Hold `h` to hide the targets, `c` to see a window before its colour and noise.
 """
 
 import argparse
@@ -20,9 +21,11 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import torch
 from flask import Flask, Response, jsonify, send_file
 from werkzeug.serving import make_server
 
+from training.hot_worker.augment import Augment
 from training.hot_worker.config import Config
 from training.hot_worker.data import Sample, WindowedTiles, load_windowed
 from training.hot_worker.windows import Window, tile_window
@@ -34,8 +37,9 @@ PAGE = Path(__file__).with_name("augment.html")
 @dataclass
 class View:
     caption: str
-    image: bytes  # JPEG
+    image: bytes  # JPEG: what the window shows, before the colour and noise of the GPU
     targets: bytes  # PNG with alpha, drawn over the image
+    coloured: bytes | None = None  # JPEG: the same after the colour and noise, which is what the model gets; None for the tile itself
 
 
 @dataclass
@@ -65,15 +69,33 @@ def encode_targets(sample: Sample) -> bytes:
 
 def describe(window: Window, sharp: bool) -> str:
     """How a window differs from its tile."""
-    return f"side {window.side:.2f} · turned {np.degrees(window.angle):+.0f}°" + (" · sharp" if sharp else "")
+    return (
+        f"side {window.side:.2f} · turned {np.degrees(window.angle):+.0f}°"
+        + (" · mirrored" if window.mirror else "")
+        + (" · sharp" if sharp else "")
+    )
 
 
-def view(caption: str, sample: Sample) -> View:
-    return View(caption, encode_image(sample.image), encode_targets(sample))
+def colour_and_noise(image: np.ndarray, augment: Augment) -> tuple[bytes, bool]:
+    """The image after the colour and noise of training (as a JPEG), and whether they changed it: most samples are left as they are."""
+    x = torch.from_numpy(image).permute(2, 0, 1).unsqueeze(0).float() / 255
+    changed = augment(x)
+    shown = (changed.clamp(0, 1)[0].permute(1, 2, 0) * 255).round().to(torch.uint8).numpy()
+    return encode_image(shown), bool((changed - x).abs().max() > 2 / 255)
 
 
-def card(tiles: WindowedTiles, i: int, windows: int, rng: np.random.Generator) -> Card:
-    """The views of tile i: stored, sharp (if it has one) and `windows` random windows."""
+def view(caption: str, sample: Sample, augment: Augment | None = None) -> View:
+    """A view of a sample; with `augment`, also its image after the colour and noise."""
+    if augment is None:
+        return View(caption, encode_image(sample.image), encode_targets(sample))
+    coloured, changed = colour_and_noise(sample.image, augment)
+    return View(
+        f"{caption} · colour/noise: {'yes' if changed else 'none this time'}", encode_image(sample.image), encode_targets(sample), coloured
+    )
+
+
+def card(tiles: WindowedTiles, i: int, windows: int, rng: np.random.Generator, augment: Augment) -> Card:
+    """The views of tile i: stored, sharp (if it has one) and `windows` random windows, each as the model gets it."""
     project, x, y = tiles.keys[i]
     own = tile_window((x, y))
     views = [view("the tile, as stored", tiles.render(project, own, sharp=False))]
@@ -83,7 +105,7 @@ def card(tiles: WindowedTiles, i: int, windows: int, rng: np.random.Generator) -
         _, window, sharp = tiles.draw(i, rng)
         sample = tiles.render(project, window, sharp)
         dx, dy = window.cx - (x + 0.5), window.cy - (y + 0.5)
-        views.append(view(f"window: moved {dx:+.2f}, {dy:+.2f} · {describe(window, sample.sharp)}", sample))
+        views.append(view(f"window: moved {dx:+.2f}, {dy:+.2f} · {describe(window, sample.sharp)}", sample, augment))
     weights = tiles.weights.get(project, (1.0, 1.0, 1.0))
     return Card(f"{project}/{x}/{y}", f"loss weights interior {weights[0]:.2f} · border {weights[1]:.2f} · vector {weights[2]:.2f}", views)
 
@@ -111,12 +133,19 @@ def make_app(cards: list[Card], title: str) -> Flask:
     def cards_json() -> Response:
         return jsonify(
             title=title,
-            cards=[{"key": c.key, "title": c.title, "views": [v.caption for v in c.views]} for c in cards],
+            cards=[
+                {"key": c.key, "title": c.title, "views": [{"caption": v.caption, "coloured": v.coloured is not None} for v in c.views]}
+                for c in cards
+            ],
         )
 
     @app.get("/api/image/<int:i>/<int:j>")
     def image(i: int, j: int) -> Response:
         return Response(cards[i].views[j].image, mimetype="image/jpeg", headers={"Cache-Control": "max-age=3600"})
+
+    @app.get("/api/coloured/<int:i>/<int:j>")
+    def coloured(i: int, j: int) -> Response:
+        return Response(cards[i].views[j].coloured, mimetype="image/jpeg", headers={"Cache-Control": "max-age=3600"})
 
     @app.get("/api/targets/<int:i>/<int:j>")
     def targets(i: int, j: int) -> Response:
@@ -134,7 +163,14 @@ def main() -> None:
     parser.add_argument("--n", type=int, default=12, help="tiles to pick without --tiles")
     parser.add_argument("--windows", type=int, default=6, help="random windows per tile")
     parser.add_argument("--seed", type=int, default=0)
-    for name, default in (("shift", 0.25), ("min-side", 0.84), ("max-side", 1.5), ("max-angle", 30.0), ("sharp-share", 0.5)):
+    for name, default in (
+        ("shift", 0.25),
+        ("min-side", 0.84),
+        ("max-side", 1.5),
+        ("max-angle", 180.0),
+        ("mirror", 0.5),
+        ("sharp-share", 0.5),
+    ):
         parser.add_argument(f"--{name}", type=float, default=default)
     parser.add_argument("--port", type=int, default=8788)
     parser.add_argument("--no-browser", action="store_true")
@@ -144,7 +180,7 @@ def main() -> None:
     cfg = Config(
         dataset=args.dataset, work=Path("outputs/viewer-cache"), img_size=512, procs=1, device="cpu", context=args.context,
         project_weights=args.project_weights if args.project_weights.exists() else None, shift=args.shift, min_side=args.min_side,
-        max_side=args.max_side, max_angle=args.max_angle, sharp_share=args.sharp_share,
+        max_side=args.max_side, max_angle=args.max_angle, mirror=args.mirror, sharp_share=args.sharp_share,
     )  # fmt: skip
     tiles = load_windowed(cfg, "train")
     rng = np.random.default_rng(args.seed)
@@ -158,10 +194,12 @@ def main() -> None:
     else:
         picks = pick(tiles, args.n, rng)
     print(f"rendering {len(picks)} tiles, {args.windows} windows each…", flush=True)
-    cards = [card(tiles, i, args.windows, rng) for i in picks]
+    augment = Augment(torch.device("cpu"), compiled=False)
+    cards = [card(tiles, i, args.windows, rng, augment) for i in picks]
 
     app = make_app(
-        cards, f"{args.dataset} · shift {args.shift} · side {args.min_side}–{args.max_side} · up to {args.max_angle}° · seed {args.seed}"
+        cards,
+        f"{args.dataset} · shift {args.shift} · side {args.min_side}–{args.max_side} · up to {args.max_angle}° · mirrored {args.mirror:.0%} · seed {args.seed}",
     )
     with socket.socket() as s:
         free = s.connect_ex(("127.0.0.1", args.port)) != 0

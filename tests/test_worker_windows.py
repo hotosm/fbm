@@ -66,9 +66,9 @@ def test_the_sides_are_drawn_evenly_in_their_logarithm():
 
 
 def test_the_ranges_of_the_identity_give_the_tile():
-    ranges = Ranges(shift=0, min_side=1, max_side=1, max_angle=0)
+    ranges = Ranges(shift=0, min_side=1, max_side=1, max_angle=0, mirror=0)
     assert ranges.is_identity and draw_window(np.random.default_rng(0), ranges, (5, 6), {(5, 6)}, SIZE) == tile_window((5, 6))
-    assert not Ranges().is_identity
+    assert not Ranges().is_identity and not Ranges(shift=0, min_side=1, max_side=1, max_angle=0, mirror=0.5).is_identity
 
 
 def test_lon_lat_and_the_map_agree_at_the_corners_of_tiles():
@@ -124,7 +124,7 @@ def test_a_sharper_tile_gives_a_sharper_picture():
 
 
 def test_a_window_is_drawn_again_until_it_sees_enough():
-    ranges = Ranges(shift=0.25, min_side=1.0, max_side=1.5, max_angle=0)
+    ranges = Ranges(shift=0.25, min_side=1.0, max_side=1.5, max_angle=0, mirror=0)
     rng = np.random.default_rng(1)
     for _ in range(100):
         window = draw_window(rng, ranges, (0, 0), {(0, 0)}, SIZE)  # a lone tile: most large windows see too little
@@ -167,3 +167,24 @@ def test_only_a_real_osm_id_joins_pieces_across_tiles():
     assert here[0] == next_door[0] == 5  # an OSM building has one identity on every tile
     assert len(set(here[1:] + next_door[1:])) == 8 and not set(here[1:]) & set(next_door[1:])  # the others are of their tile alone
     assert label_geometries(None, (3, 4)) == []
+
+
+def test_a_mirrored_window_shows_the_map_left_to_right_reversed():
+    images = {(0, 0): np.concatenate([solid(RED, 16)[:, :8], solid(BLUE, 16)[:, 8:]], 1)}  # left half red, right half blue
+    plain = render_image(tile_window((0, 0)), images, SIZE, 16)
+    mirrored = render_image(Window(0.5, 0.5, 1.0, mirror=True), images, SIZE, 16)
+    assert tuple(plain[SIZE // 2, 2]) == RED and tuple(mirrored[SIZE // 2, 2]) == BLUE and tuple(mirrored[SIZE // 2, SIZE - 3]) == RED
+    assert np.array_equal(mirrored, plain[:, ::-1])  # exactly, for a window that is the tile
+
+
+def test_a_window_can_turn_all_the_way_round_and_mirror_and_still_reach_only_its_neighbours():
+    ranges = Ranges(shift=0.25, min_side=0.84, max_side=1.5, max_angle=180, mirror=0.5)
+    rng = np.random.default_rng(0)
+    windows = [ranges.draw(rng, (100, 200)) for _ in range(2000)]
+    assert max(abs(math.degrees(w.angle)) for w in windows) > 170 and abs(np.mean([w.mirror for w in windows]) - 0.5) < 0.05
+    assert all(abs(x - 100) <= ranges.reach and abs(y - 200) <= ranges.reach for w in windows for x, y in w.tiles())
+    assert ranges.reach == 2 and Ranges(max_angle=0, mirror=0).reach == 1 and Ranges(max_side=1.0, shift=0, max_angle=0).reach == 1
+
+
+def test_a_mirror_does_not_change_which_tiles_a_window_sees():
+    assert sorted(Window(10.6, 20.4, 1.2, 0.5).tiles()) == sorted(Window(10.6, 20.4, 1.2, 0.5, mirror=True).tiles())

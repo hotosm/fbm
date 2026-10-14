@@ -34,11 +34,14 @@ class Window:
     cy: float
     side: float  # 1.0: as wide as a tile
     angle: float = 0.0  # radians, turning the window clockwise on the map (y is down)
+    mirror: bool = False  # the image is the mirror image of the map, left to right, before it is turned
 
     def to_map(self, size: int) -> tuple[np.ndarray, np.ndarray]:
         """(A, t) with map = A @ (u, v) + t for the point (u, v) of the size x size image, pixel centres at (i + .5, j + .5)."""
         cos, sin = math.cos(self.angle), math.sin(self.angle)
         rotation = np.array([[cos, -sin], [sin, cos]])
+        if self.mirror:
+            rotation = rotation @ np.diag([-1.0, 1.0])
         linear = rotation * (self.side / size)
         return linear, np.array([self.cx, self.cy]) - self.side * rotation @ np.array([0.5, 0.5])
 
@@ -58,23 +61,26 @@ class Ranges:
     shift: float = 0.25  # tiles, in x and in y
     min_side: float = 0.84  # tiles; a window smaller than a tile is a crop (0.84 is the side of a crop of 70% of the area)
     max_side: float = 1.5  # tiles; a window larger than a tile zooms out
-    max_angle: float = 30.0  # degrees, either way
+    max_angle: float = 180.0  # degrees, either way: 180 turns a window all the way round
+    mirror: float = 0.5  # the share of the windows that are mirrored
 
     @property
     def is_identity(self) -> bool:
-        return self.shift == 0 and self.min_side == self.max_side == 1.0 and self.max_angle == 0
+        return self.shift == 0 and self.min_side == self.max_side == 1.0 and self.max_angle == 0 and self.mirror == 0
 
     @property
     def reach(self) -> int:
         """How many tiles from the tile a window made for it can see."""
-        return math.ceil(self.max_side * (math.cos(math.radians(self.max_angle)) + math.sin(math.radians(self.max_angle))) / 2 + self.shift)
+        turn = math.radians(self.max_angle)
+        corner = math.sqrt(2) if self.max_angle >= 45 else math.cos(turn) + math.sin(turn)  # a square's half extent is side * corner / 2
+        return math.ceil(self.max_side * corner / 2 + self.shift)
 
     def draw(self, rng: np.random.Generator, tile: TileXY) -> Window:
         """A window around `tile`: the side is drawn evenly in its logarithm, so zooming in and out are alike."""
         side = math.exp(rng.uniform(math.log(self.min_side), math.log(self.max_side)))
         dx, dy = rng.uniform(-self.shift, self.shift, 2)
         angle = math.radians(rng.uniform(-self.max_angle, self.max_angle))
-        return Window(tile[0] + 0.5 + dx, tile[1] + 0.5 + dy, side, angle)
+        return Window(tile[0] + 0.5 + dx, tile[1] + 0.5 + dy, side, angle, bool(rng.random() < self.mirror))
 
 
 def tile_window(tile: TileXY) -> Window:

@@ -1,33 +1,11 @@
-"""GPU augmentation of a batch in [0, 1].
+"""GPU augmentation of a batch of images in [0, 1]: colour jitter and noise.
 
-The geometry (one of the 8 symmetries of the square) changes the image and the targets together. The colour and noise only
-change the image. The sampling of the colour ops follows kornia's ColorJitter, in plain torch. Crops, zooming out, shifts and
-turns by any angle are made before, from the map around the tile (`windows`).
+The geometry (shifts, zoom, turns by any angle, mirroring) is made before, from the map around the tile (`windows`), so that the
+targets are made in the same frame as the image. The sampling of the colour ops follows kornia's ColorJitter, in plain torch.
 """
 
 import torch
-import torch.nn.functional as F
 from torch import Tensor
-
-# The 8 symmetries of the square (the group D4) as 2x2 matrices: a rotation by k * 90 degrees after an optional flip of x.
-D4 = [[[c * (-1 if flip else 1), -s], [s * (-1 if flip else 1), c]] for flip in (0, 1) for c, s in ((1, 0), (0, 1), (-1, 0), (0, -1))]
-
-
-def turn(x: Tensor, y: Tensor, symmetry: Tensor) -> tuple[Tensor, Tensor]:
-    """Flip and turn the images `x` (B, 3, S, S) and the targets `y` (B, 4 or more, S, S) by `symmetry` (B, 2, 2), one of D4.
-    The vector maps are turned with the image. Channels after the fourth, such as a mask, only move with the pixels.
-    The image is sampled bilinear, the soft targets nearest, as kornia does for masks; for a symmetry both are exact.
-    """
-    batch, size = len(x), x.shape[-1]
-    grid = F.affine_grid(torch.cat([symmetry, torch.zeros(batch, 2, 1, device=x.device)], 2), [batch, 1, size, size], align_corners=False)
-    x = F.grid_sample(x, grid, mode="bilinear", padding_mode="border", align_corners=False)
-    y = F.grid_sample(y, grid, mode="nearest", padding_mode="border", align_corners=False)
-    # A vector sampled from the source points the source's way: turn it by the inverse (the transpose) of the symmetry.
-    vx, vy = y[:, 2] * 2 - 1, y[:, 3] * 2 - 1
-    sym = symmetry
-    turned_x = sym[:, 0, 0].view(batch, 1, 1) * vx + sym[:, 1, 0].view(batch, 1, 1) * vy
-    turned_y = sym[:, 0, 1].view(batch, 1, 1) * vx + sym[:, 1, 1].view(batch, 1, 1) * vy
-    return x, torch.cat([y[:, :2], torch.stack([(turned_x + 1) / 2, (turned_y + 1) / 2], 1), y[:, 4:]], 1)
 
 
 def gray(x: Tensor) -> Tensor:
@@ -71,22 +49,13 @@ def hue(x: Tensor, turns: Tensor) -> Tensor:
 
 
 class Augment:
-    """A random symmetry of the square on the image and targets, colour jitter and noise on the image."""
+    """Colour jitter and noise on the images of a batch."""
 
     def __init__(self, device: torch.device, compiled: bool = True) -> None:
         self.device = device
-        d4 = torch.tensor(D4, dtype=torch.float32, device=device)
         # (op, the factor that leaves the image as it is), in the order brightness, contrast, saturation, hue
         ops = [(brightness, 1.0), (contrast, 1.0), (saturation, 1.0), (hue, 0.0)]
         self._ops = [(torch.compile(op) if compiled else op, identity) for op, identity in ops]
-
-        def geometry(x: Tensor, y: Tensor) -> tuple[Tensor, Tensor]:
-            """A random symmetry of the square for each sample."""
-            batch = len(x)
-            symmetry = d4[torch.randint(0, len(D4), (batch,), device=device)]
-            return turn(x, y, symmetry)
-
-        self.geometry = torch.compile(geometry) if compiled else geometry
 
     def jitter(self, x: Tensor, p: float, widths: tuple[float, float, float, float]) -> Tensor:
         """ColorJitter(brightness, contrast, saturation, hue) on a random share p of the samples, the ops in a random order.
@@ -102,12 +71,8 @@ class Augment:
             x = op(x, torch.where(applied, factor, torch.full_like(factor, identity)))
         return x
 
-    def photo(self, x: Tensor) -> Tensor:
+    def __call__(self, x: Tensor) -> Tensor:
         x = self.jitter(x, 0.3, (0.15, 0.15, 0.0, 0.0))
         x = self.jitter(x, 0.3, (0.1, 0.1, 0.1, 0.03))
         noise = torch.randn_like(x) * 0.03  # on a random 20% of the samples
         return x + noise * (torch.rand(len(x), device=self.device) < 0.2).float().view(-1, 1, 1, 1)
-
-    def __call__(self, x: Tensor, y: Tensor) -> tuple[Tensor, Tensor]:
-        x, y = self.geometry(x, y)
-        return self.photo(x), y

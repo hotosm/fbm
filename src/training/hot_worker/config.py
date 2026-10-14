@@ -48,7 +48,8 @@ class Config:
     shift: float = option(0.25, "tiles; how far the window of a training image may be moved against its tile, in x and in y")
     min_side: float = option(0.84, "tiles; the smallest window, a crop (0.84 is a crop of 70% of the area)")
     max_side: float = option(1.5, "tiles; the largest window, zooming out")
-    max_angle: float = option(30.0, "degrees; how far the window may be turned either way (flips and quarter turns come on top)")
+    max_angle: float = option(180.0, "degrees; how far the window may be turned either way (180: all the way round)")
+    mirror: float = option(0.5, "share of the windows that are mirrored, left to right")
     sharp_share: float = option(0.5, "share of the training images taken from the sharper images of the context, where it has them")
     lambda_interior: float = option(1.0, "the weight of the interior loss")
     lambda_border: float = option(2.0, "the weight of the border loss")
@@ -66,8 +67,8 @@ class Config:
             raise ValueError(f"img-size must be divisible by the patch size {PATCH}")
         if not 0 < self.min_side <= 1 <= self.max_side:
             raise ValueError("the window sides must satisfy 0 < min-side <= 1 <= max-side")
-        if not 0 <= self.max_angle < 45 or self.shift < 0 or not 0 <= self.sharp_share <= 1:
-            raise ValueError("max-angle must be in [0, 45), shift at least 0 and sharp-share in [0, 1]")
+        if not 0 <= self.max_angle <= 180 or self.shift < 0 or not 0 <= self.sharp_share <= 1 or not 0 <= self.mirror <= 1:
+            raise ValueError("max-angle must be in [0, 180], shift at least 0, and sharp-share and mirror in [0, 1]")
 
     @property
     def torch_device(self) -> "torch.device":
