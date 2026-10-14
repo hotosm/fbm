@@ -1,0 +1,181 @@
+import json
+import urllib.error
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pyarrow.parquet as pq
+import pytest
+from worker_data import solid, write_tiles
+
+from training import context
+from training.context import (
+    TILE,
+    build,
+    cog_of,
+    decode,
+    fetch_url,
+    sharp_image,
+    tile_url,
+)
+
+COG = "https://example.org/cog.tif"
+COLORS = {
+    (0, 0): (255, 0, 0),
+    (1, 0): (0, 255, 0),
+    (0, 1): (0, 0, 255),
+    (1, 1): (255, 255, 0),
+}  # the four z20 tiles of a z19 tile, by (i, j)
+
+
+def read(data: bytes) -> np.ndarray:
+    """A JPEG as (H, W, 3) uint8 RGB."""
+    image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    assert image is not None
+    return image[:, :, ::-1]
+
+
+def fake_fetch(requests: list[str] | None = None, missing: frozenset[tuple[int, int, int]] | set[tuple[int, int, int]] = frozenset()):
+    """A titiler that has a solid tile for each z20 tile: its colour is one of COLORS, by where it is in its z19 tile."""
+
+    def fetch(url: str) -> bytes | None:
+        if requests is not None:
+            requests.append(url)
+        zoom, x, y = (int(v) for v in url.split("/WebMercatorQuad/")[1].split("@")[0].split("/"))
+        if (zoom, x, y) in missing:
+            return None
+        return solid(COLORS[(x % 2, y % 2)], TILE)
+
+    return fetch
+
+
+def test_a_z19_tile_is_put_together_from_its_four_z20_tiles():
+    requests: list[str] = []
+    image = read(sharp_image(COG, 10, 20, fake_fetch(requests)))
+    assert image.shape == (2 * TILE, 2 * TILE, 3)
+    assert sorted(requests) == sorted(tile_url(COG, 20, 20 + i, 40 + j) for i in (0, 1) for j in (0, 1))
+    for (i, j), color in COLORS.items():  # the tile at (i, j) of the four is in that quarter of the image
+        quarter = image[j * TILE : (j + 1) * TILE, i * TILE : (i + 1) * TILE].reshape(-1, 3).mean(0)
+        assert np.abs(quarter - color).max() < 12
+
+
+def test_a_tile_that_titiler_does_not_have_is_black():
+    image = read(sharp_image(COG, 10, 20, fake_fetch(missing={(20, 21, 40)})))
+    inside = slice(16, TILE - 16)  # away from the edges, where the JPEG rings
+    assert (
+        image[inside, TILE + 16 : 2 * TILE - 16].max() < 12 and image[inside, inside].max() > 200
+    )  # the second tile of the first row is gone
+    assert decode(None).shape == (TILE, TILE, 3) and decode(None).max() == 0
+
+
+def test_something_that_is_not_a_tile_is_refused():
+    with pytest.raises(ValueError, match="256 px"):
+        decode(solid((1, 2, 3), 100))
+
+
+def test_the_cog_comes_from_the_openaerialmap_url():
+    url = "https://tiles.openaerialmap.org/abc/0/def/{z}/{x}/{y}"
+    assert cog_of({"imagery_url": url}) == "https://oin-hotosm-temp.s3.us-east-1.amazonaws.com/abc/0/def.tif"
+    assert cog_of({"imagery_url": "https://example.org/{z}/{x}/{y}"}) is None
+
+
+class Response:
+    def __init__(self, status: int, body: bytes = b"") -> None:
+        self.status, self.body = status, body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args) -> None:
+        pass
+
+    def read(self) -> bytes:
+        return self.body
+
+
+def test_a_request_that_fails_is_tried_again_and_a_missing_tile_is_not(monkeypatch):
+    monkeypatch.setattr(context.time, "sleep", lambda _: None)
+    answers = iter([urllib.error.URLError("reset"), urllib.error.HTTPError("u", 503, "busy", None, None), Response(200, b"ok")])  # type: ignore[arg-type]
+
+    def urlopen(url, timeout):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(context.urllib.request, "urlopen", urlopen)
+    assert fetch_url("u") == b"ok"
+
+    def missing(url, timeout):
+        raise urllib.error.HTTPError(url, 404, "not found", None, None)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(context.urllib.request, "urlopen", missing)
+    assert fetch_url("u") is None
+    monkeypatch.setattr(context.urllib.request, "urlopen", lambda url, timeout: Response(204))
+    assert fetch_url("u") is None
+
+
+def test_a_request_that_keeps_failing_is_an_error(monkeypatch):
+    monkeypatch.setattr(context.time, "sleep", lambda _: None)
+
+    def refused(url, timeout):
+        raise urllib.error.HTTPError(url, 403, "forbidden", None, None)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(context.urllib.request, "urlopen", refused)
+    with pytest.raises(urllib.error.HTTPError):
+        fetch_url("u")
+
+
+def dataset_with_two_projects(tmp_path: Path):
+    """Project 1 has drone imagery (z21 at 0.075 m/px), project 2 is no sharper than the tiles (0.3 m/px)."""
+    from pipeline.layout import open_dataset
+
+    rows = [(1, 10, 20, solid((9, 9, 9)), []), (1, 11, 20, solid((9, 9, 9)), []), (2, 30, 40, solid((9, 9, 9)), [])]
+    write_tiles(tmp_path / "ds" / "tiles", "train", rows)
+    manifest = {
+        "format": 2,
+        "dataset": {"version": 1, "label": "t", "repo": "r", "revision": None, "commit": None, "tiles": 3},
+        "projects": {
+            "1": {
+                "name": "Drone",
+                "country": "X",
+                "organisation": "o",
+                "imagery_url": "https://tiles.openaerialmap.org/a/0/b/{z}/{x}/{y}",
+                "tiles": 2,
+                "bbox": [0.0, 0.0, 0.001, 0.001],
+            },
+            "2": {
+                "name": "Satellite",
+                "country": "X",
+                "organisation": "o",
+                "imagery_url": "https://tiles.openaerialmap.org/c/0/d/{z}/{x}/{y}",
+                "tiles": 1,
+                "bbox": [0.0, 0.0, 0.001, 0.001],
+            },
+        },
+        "tile_files": [{"path": "tiles/train-00000.parquet", "split": "train", "rows": 3}],
+    }
+    (tmp_path / "ds" / "manifest.json").write_text(json.dumps(manifest))
+    return open_dataset(str(tmp_path / "ds"))
+
+
+def test_a_run_writes_one_file_per_project_with_sharper_imagery_and_goes_on_where_it_stopped(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        context, "native_resolution", lambda cog: 0.15 if cog.endswith("a/0/b.tif") else 0.3
+    )  # 0.3 m/px at z19: the second is as sharp as the tile
+    ds = dataset_with_two_projects(tmp_path)
+    requests: list[str] = []
+    manifest = build(ds, tmp_path / "out", ["train"], 20, 2, None, fake_fetch(requests))
+    assert list(manifest["projects"]) == ["1"] and manifest["projects"]["1"]["zoom"] == 20 and manifest["projects"]["1"]["tiles"] == 2
+    assert len(requests) == 2 * 4  # four z20 tiles for each of the two tiles of the project, none for the other project
+    files = sorted((tmp_path / "out" / "tiles").iterdir())
+    assert [f.name for f in files] == ["train-00001.parquet"]
+    table = pq.read_table(files[0])
+    assert table.column_names == ["project_id", "tile_x", "tile_y", "image"] and table["tile_x"].to_pylist() == [10, 11]
+    image = read(table["image"][0].as_py()["bytes"])
+    assert image.shape == (2 * TILE, 2 * TILE, 3)
+
+    again: list[str] = []
+    build(ds, tmp_path / "out", ["train"], 20, 2, None, fake_fetch(again))
+    assert again == []  # finished projects are not fetched again
+    assert json.loads((tmp_path / "out" / "manifest.json").read_text())["projects"].keys() == {"1"}
