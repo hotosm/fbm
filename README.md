@@ -165,15 +165,6 @@ footprint_interior=0.38` changes its settings. `--watershed-version` (default `v
 and run with `--watershed-version contact` (`inference/postprocess.py`). Models and predictions are on the hub: [models](https://huggingface.co/LundAISociety/dinov3-building-segmenter-by-dataset),
 [predictions and scores](https://huggingface.co/datasets/LundAISociety/hot-building-predictions).
 
-Realign then moves single buildings further (`pipeline.label_shift`): a label that, where the tile shift put it, matches no
-predicted building with IoU 0.75, but fits the predicted building it lies on most at IoU >= 0.8 after a whole-pixel
-translation of at least 1 m (within ±6 m), is moved onto it, only when the move is unambiguous: the best shift beats any
-shift 1.5 m or more from it by 0.1 IoU, and no other predicted building in reach fits the label at IoU 0.6. It is not
-moved when another label already sits on that building (IoU >= 0.3 or covering a quarter of it), when the move would add
-overlap with another label, or when the label would reach a tile outside the dataset. `label_shift.csv` lists them. It
-needs the predictions, so it runs whenever `align_shift` does. On a sample of 10,000 buildings of v1 it moves 89; on the
-same sample unet-efficientnet makes the same move on its own for 79% of them, and none lands on another unet building.
-
 ## Viewer (`src/viewer`)
 
 A way to get a human's verdict on a change to the labels, e.g. from Claude after it changed a cleaning step. Give it the
@@ -228,6 +219,6 @@ buildings dashed. A label is coloured by the model's mean building probability o
 remove it, green (≥ 0.6) with ✓ to keep it and ✎ to modify it, amber in between. Labels move, resize and rotate with a
 transform box, their points are edited after a double-click, and new ones are drawn as polygons or rectangles, or added
 from a building the model sees that has no label (+). *Auto-shift all* moves every label by the translation `align_shift`
-would measure; *fit* moves one label onto the model's building it lies on most, as `label_shift` does. `pull` writes each
+would measure; *fit* moves one label onto the model's building it lies on most. `pull` writes each
 reviewed tile to `outputs/golden_set_drone/labels/<project>_<x>_<y>.geojson` (lon/lat, cut to the tile) and logs it to
 `reviews.jsonl`.
