@@ -136,6 +136,9 @@ error: make predictions for the dataset version first (`make-predictions`). A st
 
 In order:
 
+- `mexico_hurricane_filter`: drops every tile of the Mexico hurricane projects (the 18 "MEXICO ACAPULCO RECOVERY FROM HURRICANE
+  OTIS" projects, 2,331 tiles of v0.0), the lowest scoring projects of the dataset. It picks tiles by project, so it runs first. The
+  validation split is copied without any step, so its tiles of these projects stay.
 - `nested`: removes small labels that lie inside a larger one (slivers, stray clicks).
 - `align_shift`: measures the whole-pixel translation (within ±6 m) of a tile's labels that maximises IoU against the
   predicted buildings, if it gains at least 0.02 IoU. It only measures.

@@ -49,7 +49,7 @@ import json
 import os
 import random
 import shutil
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -66,15 +66,18 @@ from pipeline.predictions import PREDICTION_SET, PredictionSet
 from pipeline.realign import realign
 from pipeline.refine import Ensemble
 from pipeline.steps.align_shift import AlignShift
+from pipeline.steps.mexico_hurricane_filter import MexicoHurricaneFilter
 from pipeline.steps.nested import nested
 from pipeline.steps.nodata import nodata
 
 KEEP_AS_IS = ("validation",)  # splits copied unchanged: the golden set's labels are corrected by hand
 
 
-def default_steps(predictions: PredictionSet) -> list[Step]:
-    """The steps in the order they run; the ones that compare with a model get its `predictions`."""
+def default_steps(predictions: PredictionSet, projects: Mapping[int, Mapping[str, Any]]) -> list[Step]:
+    """The steps in the order they run; the ones that compare with a model get its `predictions`, the ones that pick projects
+    the `projects` of the dataset version that is read."""
     return [
+        MexicoHurricaneFilter.for_projects(projects),  # first: a dropped tile costs nothing more
         nested,  # before align_shift, so the shift is measured on the labels that are kept
         AlignShift(predictions),
     ]
@@ -185,10 +188,10 @@ def run(
     to `out_dir`, skipping the tile files already finished there, on up to `workers` processes (default: one per CPU, 1
     runs in this process). Then move the labels (corrected against the ensemble of `pipeline.refine`), run `cell_steps` over
     the shared cells and `final_steps` over every kept tile. Returns the manifest."""
-    steps = default_steps(PredictionSet()) if steps is None else steps
+    ds = dataset(source)
+    steps = default_steps(PredictionSet(), ds.projects) if steps is None else steps
     cell_steps = default_cell_steps(PredictionSet()) if cell_steps is None else cell_steps
     final_steps = default_final_steps() if final_steps is None else final_steps
-    ds = dataset(source)
     (out_dir / "stage" / "tiles").mkdir(parents=True, exist_ok=True)
     todo = ds.rows_by_file(range(len(ds)) if rows is None else sorted(rows))
     as_is = [(file, file_rows) for file, file_rows in todo if ds.files[file]["split"] in KEEP_AS_IS]
@@ -241,8 +244,9 @@ def main() -> None:
     parser.add_argument("--steps", default=None, help="Comma-separated step names to run (default: all of default_steps, default_cell_steps and default_final_steps)")
     parser.add_argument("--predictions", default=PREDICTION_SET, help="Prediction set the steps compare the labels with (see pipeline.predictions)")
     args = parser.parse_args()
+    ds = dataset(args.dataset)
     predictions = PredictionSet(args.predictions)
-    steps, cell_steps, final_steps = default_steps(predictions), default_cell_steps(predictions), default_final_steps()
+    steps, cell_steps, final_steps = default_steps(predictions, ds.projects), default_cell_steps(predictions), default_final_steps()
     if args.steps is not None:
         by_name = {_name(s): s for s in [*steps, *cell_steps, *final_steps]}
         unknown = set(args.steps.split(",")) - by_name.keys()
@@ -251,7 +255,6 @@ def main() -> None:
         steps = [by_name[n] for n in args.steps.split(",") if by_name[n] in steps]
         cell_steps = [by_name[n] for n in args.steps.split(",") if by_name[n] in cell_steps]
         final_steps = [by_name[n] for n in args.steps.split(",") if by_name[n] in final_steps]
-    ds = dataset(args.dataset)
     rows = list(range(len(ds))) if args.split is None else [int(r) for r in ds.split_rows(args.split)]
     if args.limit is not None:
         rows = rows[: args.limit]
