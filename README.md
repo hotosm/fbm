@@ -137,7 +137,7 @@ error: make predictions for the dataset version first (`make-predictions`). A st
 In order:
 
 - `mexico_hurricane_filter`: drops every tile of the Mexico hurricane projects (the 18 "MEXICO ACAPULCO RECOVERY FROM HURRICANE
-  OTIS" projects, 2,331 tiles of v0.0) and of project 22810 (8 tiles). It picks tiles by project, so it runs first. The
+  OTIS" projects, 2,331 tiles of v0.0) and of projects 22810 and 16871 (8 and 51 tiles). It picks tiles by project, so it runs first. The
   validation split is copied without any step, so its tiles of these projects stay.
 - `nested`: removes small labels that lie inside a larger one (slivers, stray clicks).
 - `align_shift`: measures the whole-pixel translation (within ±6 m) of a tile's labels that maximises IoU against the
@@ -198,9 +198,9 @@ random tiles, each as stored, from the sharper imagery and as several random win
 **What it trains on.** All of it: `--train-split` is `train+validation+test`, so no tile is held out, and the validation loss and
 metrics that are logged are those of tiles it trains on (`--val-split` still picks them). A window may cross from one split into
 another. Which projects count for less is in `src/training/project_weights.json`: the loss of a sample, all three outputs, is
-multiplied by the weight of its project (Myanmar 18571, 18618, 18604, 29112 and 16871 by 1/4, 16698, 34854 and 29081 by 1/3, 16722
+multiplied by the weight of its project (Myanmar 18571, 18618, 18604 and 29112 by 1/4, 16698, 34854 and 29081 by 1/3, 16722
 and 29145 by 1/5), and a project that is not named counts in full. The launcher ships the file and passes `--project-weights`.
-The Mexico hurricane projects and project 22810 are left out of the dataset by the pipeline (`mexico_hurricane_filter`).
+The Mexico hurricane projects and projects 22810 and 16871 are left out of the dataset by the pipeline (`mexico_hurricane_filter`).
 
 ## Viewer (`src/viewer`)
 

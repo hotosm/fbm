@@ -22,7 +22,7 @@ from pipeline.base import Building, StepResult, TileMeta
 
 COUNTRY = "Mexico"
 KEYWORD = "hurricane"
-LEFT_OUT = frozenset({22810})  # Mokwa Flooding 2025 Recovery, Nigeria: 8 tiles that are not wanted
+LEFT_OUT = frozenset({22810, 16871})  # Mokwa Flooding 2025 Recovery, Nigeria (8 tiles) and Danisa village, Tana River, Kenya (51): not wanted
 
 
 def is_mexico_hurricane(project: Mapping[str, Any]) -> bool:
