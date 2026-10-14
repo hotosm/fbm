@@ -198,7 +198,7 @@ random tiles, each as stored, from the sharper imagery and as several random win
 **What it trains on.** All of it: `--train-split` is `train+validation+test`, so no tile is held out, and the validation loss and
 metrics that are logged are those of tiles it trains on (`--val-split` still picks them). A window may cross from one split into
 another. Which projects count for less is in `src/training/project_weights.json`: the loss of a sample, all three outputs, is
-multiplied by the weight of its project (Myanmar 18571, 18618, 18604 and 29112 by 1/4, 16698, 34854 and 29081 by 1/3, 16722
+multiplied by the weight of its project (Myanmar 18618, 18604 and 29112 by 1/4, 16698, 34854 and 29081 by 1/3, 18571, 16722
 and 29145 by 1/5), and a project that is not named counts in full. The launcher ships the file and passes `--project-weights`.
 The Mexico hurricane projects and projects 22810 and 16871 are left out of the dataset by the pipeline (`mexico_hurricane_filter`).
 
