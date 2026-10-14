@@ -51,6 +51,7 @@ class Config:
     max_angle: float = option(180.0, "degrees; how far the window may be turned either way (180: all the way round)")
     mirror: float = option(0.5, "share of the windows that are mirrored, left to right")
     sharp_share: float = option(0.5, "share of the training images taken from the sharper images of the context, where it has them")
+    luts: Path | None = option(None, "folder of .cube colour-grading files, used besides the built-in looks")
     lambda_interior: float = option(1.0, "the weight of the interior loss")
     lambda_border: float = option(2.0, "the weight of the border loss")
     lambda_vector: float = option(4.0, "the weight of the vector loss")

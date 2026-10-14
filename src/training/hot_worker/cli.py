@@ -8,6 +8,7 @@ import torch
 
 from .augment import Augment
 from .checkpoint import push_to_hub, write_json
+from .colour import load_cubes
 from .config import Config, parse_args
 from .data import Tiles, WindowedTiles, load_split, load_windowed
 from .hardware import system_info
@@ -38,7 +39,9 @@ def train(cfg: Config, log: RunLog, nets: Networks, train_tiles: WindowedTiles, 
     """Train `nets` on the dataset of `cfg`, sweep the watershed with the best epoch, and push the results."""
     loss = Loss(cfg.lambda_interior, cfg.lambda_border, cfg.lambda_vector).to(nets.device)
     validator = Validator(cfg, nets, loss, log)
-    trainer = Trainer(cfg, nets, loss, Augment(nets.device), validator, train_tiles, val_tiles, log)
+    trainer = Trainer(
+        cfg, nets, loss, Augment(nets.device, cubes=load_cubes(cfg.luts) if cfg.luts else None), validator, train_tiles, val_tiles, log
+    )
     parameters = sum(p.numel() for p in nets.decoder.parameters())
     log(f"training: {len(train_tiles)} train / {len(val_tiles)} val, params {parameters / 1e6:.2f}M")
     trainer.fit()

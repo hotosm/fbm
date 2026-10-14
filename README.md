@@ -178,7 +178,9 @@ metrics, panoptic quality, the sweep of the watershed settings), `checkpoint`, `
 
 **What the model is shown.** A training image is a window on the map around a tile, drawn at random: moved by up to a quarter
 of a tile (`--shift`), from a crop to 1.5 tiles wide (`--min-side`, `--max-side`), turned by any angle (`--max-angle`, 180 turns it
-all the way round) and mirrored half of the time (`--mirror`). Colour jitter and noise are added on the GPU. It is made in one step from the tiles of the same project and split that
+all the way round) and mirrored half of the time (`--mirror`). On the GPU the colours change as well: some images get the colour and light of another image of the batch (a Fourier style
+swap of the lowest frequencies, so the buildings stay where they are), some a colour grading from a set of looks (warm, cool, hazy,
+vivid, arid, lush, low sun, overcast; `--luts <folder>` adds any `.cube` files), then jitter and noise. It is made in one step from the tiles of the same project and split that
 it overlaps, and its targets from their labels, with the pieces that the tile borders cut put together; no outline is drawn
 where the labels end, and the loss ignores pixels outside the tiles. Validation uses whole tiles. `--context <folder or repo>`
 gives a share (`--sharp-share`, 0.5) of the samples sharper images of the tiles:
@@ -190,7 +192,7 @@ uv run train-hot LundAISociety/hot-building-segmentation --revision v0.2 --conte
 
 To look at what a batch holds, `uv run viewer-augment outputs/v0.2-no-mexico-hurricane --context outputs/context` opens a page with
 random tiles, each as stored, from the sharper imagery and as several random windows, with the targets drawn over every image
-(hold `h` to hide them, `c` to see a window before the colour and noise that the GPU adds).
+(hold `h` to hide them, `c` to see a window before the colour changes that the GPU makes, and the caption says whose colours or which look it got).
 
 **Project weights.** `src/training/project_weights.json` scales the interior, border and vector loss of a sample by its project.
 `uv run project-weights <metrics files of several models> --manifest <manifest.json>` makes it from `score-predictions` output:

@@ -1,5 +1,5 @@
 """Look at what the model is trained on: each tile as it is stored, from the sharper imagery where there is some, and as
-several random training windows (shifted, zoomed, turned, mirrored, with the colour and noise of the GPU), with the targets drawn over
+several random training windows (shifted, zoomed, turned, mirrored, with the colour changes of the GPU), with the targets drawn over
 every image.
 
     uv run viewer-augment outputs/v0.2-no-mexico-hurricane --context outputs/context            # 12 tiles, 6 windows each
@@ -8,7 +8,8 @@ every image.
 The tiles are those of the train split. Without --tiles, `--n` tiles with buildings are picked at random, half of them from
 projects that have sharper imagery when there is a context. A window is drawn as in training (`--shift`, `--max-angle` and the
 other flags of the training run), so the page shows what a batch holds. Green is the interior target, red the border, black
-what the window does not see (the loss ignores it). Hold `h` to hide the targets, `c` to see a window before its colour and noise.
+what the window does not see (the loss ignores it). Hold `h` to hide the targets, `c` to see a window before its colour
+changes. A caption says whose colours it was given, which look it was graded with, or that nothing was done.
 """
 
 import argparse
@@ -26,6 +27,7 @@ from flask import Flask, Response, jsonify, send_file
 from werkzeug.serving import make_server
 
 from training.hot_worker.augment import Augment
+from training.hot_worker.colour import load_cubes
 from training.hot_worker.config import Config
 from training.hot_worker.data import Sample, WindowedTiles, load_windowed
 from training.hot_worker.windows import Window, tile_window
@@ -37,9 +39,10 @@ PAGE = Path(__file__).with_name("augment.html")
 @dataclass
 class View:
     caption: str
-    image: bytes  # JPEG: what the window shows, before the colour and noise of the GPU
+    image: bytes  # JPEG: what the window shows, before the colour changes of the GPU
     targets: bytes  # PNG with alpha, drawn over the image
-    coloured: bytes | None = None  # JPEG: the same after the colour and noise, which is what the model gets; None for the tile itself
+    coloured: bytes | None = None  # JPEG: the same after them, which is what the model gets; None for the tile itself
+    raw: np.ndarray | None = None  # the window's image until it has been coloured
 
 
 @dataclass
@@ -76,26 +79,13 @@ def describe(window: Window, sharp: bool) -> str:
     )
 
 
-def colour_and_noise(image: np.ndarray, augment: Augment) -> tuple[bytes, bool]:
-    """The image after the colour and noise of training (as a JPEG), and whether they changed it: most samples are left as they are."""
-    x = torch.from_numpy(image).permute(2, 0, 1).unsqueeze(0).float() / 255
-    changed = augment(x)
-    shown = (changed.clamp(0, 1)[0].permute(1, 2, 0) * 255).round().to(torch.uint8).numpy()
-    return encode_image(shown), bool((changed - x).abs().max() > 2 / 255)
+def view(caption: str, sample: Sample, window: bool = False) -> View:
+    """A view of a sample. For a window, its image is kept until `colour_windows` has given it the colours of training."""
+    return View(caption, encode_image(sample.image), encode_targets(sample), raw=sample.image if window else None)
 
 
-def view(caption: str, sample: Sample, augment: Augment | None = None) -> View:
-    """A view of a sample; with `augment`, also its image after the colour and noise."""
-    if augment is None:
-        return View(caption, encode_image(sample.image), encode_targets(sample))
-    coloured, changed = colour_and_noise(sample.image, augment)
-    return View(
-        f"{caption} · colour/noise: {'yes' if changed else 'none this time'}", encode_image(sample.image), encode_targets(sample), coloured
-    )
-
-
-def card(tiles: WindowedTiles, i: int, windows: int, rng: np.random.Generator, augment: Augment) -> Card:
-    """The views of tile i: stored, sharp (if it has one) and `windows` random windows, each as the model gets it."""
+def card(tiles: WindowedTiles, i: int, windows: int, rng: np.random.Generator) -> Card:
+    """The views of tile i: stored, sharp (if it has one) and `windows` random windows."""
     project, x, y = tiles.keys[i]
     own = tile_window((x, y))
     views = [view("the tile, as stored", tiles.render(project, own, sharp=False))]
@@ -105,9 +95,30 @@ def card(tiles: WindowedTiles, i: int, windows: int, rng: np.random.Generator, a
         _, window, sharp = tiles.draw(i, rng)
         sample = tiles.render(project, window, sharp)
         dx, dy = window.cx - (x + 0.5), window.cy - (y + 0.5)
-        views.append(view(f"window: moved {dx:+.2f}, {dy:+.2f} · {describe(window, sample.sharp)}", sample, augment))
+        views.append(view(f"window: moved {dx:+.2f}, {dy:+.2f} · {describe(window, sample.sharp)}", sample, window=True))
     weights = tiles.weights.get(project, (1.0, 1.0, 1.0))
     return Card(f"{project}/{x}/{y}", f"loss weights interior {weights[0]:.2f} · border {weights[1]:.2f} · vector {weights[2]:.2f}", views)
+
+
+def colour_windows(cards: list[Card], augment: Augment) -> None:
+    """Give the windows the colours of training and say what was done. They go through `augment` as one batch, as in
+    training, so the colour and light that a window may take are those of the windows of other tiles."""
+    windows = [(c, v) for c in cards for v in c.views if v.raw is not None]
+    if not windows:
+        return
+    x = torch.from_numpy(np.stack([v.raw for _, v in windows])).permute(0, 3, 1, 2).float() / 255  # type: ignore[arg-type]
+    coloured, notes = augment.apply(x, explain=True)
+    for (_, v), after, before, note in zip(windows, coloured, x, notes, strict=True):
+        parts = []
+        if note.style_from is not None:
+            parts.append(f"colours of {windows[note.style_from][0].key} {note.style_amount:.0%}")
+        if note.look is not None:
+            parts.append(f"{note.look} {note.look_strength:.0%}")
+        if not parts:
+            parts.append("jitter and noise" if bool((after - before).abs().max() > 2 / 255) else "none")
+        v.caption += " · colour: " + ", ".join(parts)
+        v.coloured = encode_image((after.clamp(0, 1).permute(1, 2, 0) * 255).round().to(torch.uint8).numpy())
+        v.raw = None
 
 
 def pick(tiles: WindowedTiles, n: int, rng: np.random.Generator, min_buildings: int = 6) -> list[int]:
@@ -163,6 +174,7 @@ def main() -> None:
     parser.add_argument("--n", type=int, default=12, help="tiles to pick without --tiles")
     parser.add_argument("--windows", type=int, default=6, help="random windows per tile")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--luts", type=Path, help="folder of .cube colour gradings to use besides the built-in looks")
     for name, default in (
         ("shift", 0.25),
         ("min-side", 0.84),
@@ -194,8 +206,10 @@ def main() -> None:
     else:
         picks = pick(tiles, args.n, rng)
     print(f"rendering {len(picks)} tiles, {args.windows} windows each…", flush=True)
-    augment = Augment(torch.device("cpu"), compiled=False)
-    cards = [card(tiles, i, args.windows, rng, augment) for i in picks]
+    cubes = load_cubes(args.luts) if args.luts else None
+    augment = Augment(torch.device("cpu"), compiled=False, cubes=cubes)
+    cards = [card(tiles, i, args.windows, rng) for i in picks]
+    colour_windows(cards, augment)
 
     app = make_app(
         cards,
