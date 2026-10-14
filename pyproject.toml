@@ -20,6 +20,7 @@ dependencies = [
 filter-hot = "inference.filter:main"
 golden-set = "golden.app:main"
 predict-hot = "inference.predict:main"
+project-weights = "training.project_weights:main"
 make-predictions = "predictions.cli:main"
 run-pipeline = "pipeline.run:main"
 score-predictions = "predictions.cli:score_main"
