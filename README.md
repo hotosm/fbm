@@ -191,6 +191,9 @@ uv run build-context --dataset outputs/v0.2-filtered --splits validation test --
 uv run train-hot LundAISociety/hot-building-segmentation --revision v0.2 --context outputs/context,outputs/context-rest   # --local only: a pod cannot read these folders
 ```
 
+For a pod the sharper images are on the hub, in the private dataset `LundAISociety/hot-building-segmentation-highres` (the same
+files as the two folders): `--context LundAISociety/hot-building-segmentation-highres`.
+
 To look at what a batch holds, `uv run viewer-augment outputs/v0.2-filtered --context outputs/context,outputs/context-rest` opens a page with
 random tiles, each as stored, from the sharper imagery and as several random windows, with the targets drawn over every image
 (hold `h` to hide them, `c` to see a window before the colour changes that the GPU makes, and the caption says whose colours or which look it got).
