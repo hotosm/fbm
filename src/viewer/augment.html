@@ -42,7 +42,7 @@ const esc = v => String(v ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "
     el.className = "card";
     el.innerHTML = `<div><b>${i + 1} / ${r.cards.length}</b> <span class="muted">${esc(c.key)} · ${esc(c.title)}</span></div>
       <div class="views">${c.views.map((v, j) => `<figure><div class="view">
-        <img class="base" src="/api/image/${i}/${j}" loading="lazy">${v.coloured ? `<img class="coloured" src="/api/coloured/${i}/${j}" loading="lazy">` : ""}<img class="targets" src="/api/targets/${i}/${j}" loading="lazy"></div>
+        <img class="base" src="/api/image/${i}/${j}?run=${r.run}" loading="lazy">${v.coloured ? `<img class="coloured" src="/api/coloured/${i}/${j}?run=${r.run}" loading="lazy">` : ""}<img class="targets" src="/api/targets/${i}/${j}?run=${r.run}" loading="lazy"></div>
         <figcaption>${esc(v.caption)}</figcaption></figure>`).join("")}</div>`;
     document.getElementById("list").append(el);
   });

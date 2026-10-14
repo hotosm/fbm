@@ -16,6 +16,7 @@ import argparse
 import logging
 import socket
 import threading
+import uuid
 import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
@@ -135,6 +136,7 @@ def pick(tiles: WindowedTiles, n: int, rng: np.random.Generator, min_buildings: 
 
 def make_app(cards: list[Card], title: str) -> Flask:
     app = Flask(__name__)
+    run = uuid.uuid4().hex[:8]  # in the URL of every image: the browser keeps images, and card 3 of another run is another picture
 
     @app.get("/")
     def index() -> Response:
@@ -143,6 +145,7 @@ def make_app(cards: list[Card], title: str) -> Flask:
     @app.get("/api/cards")
     def cards_json() -> Response:
         return jsonify(
+            run=run,
             title=title,
             cards=[
                 {"key": c.key, "title": c.title, "views": [{"caption": v.caption, "coloured": v.coloured is not None} for v in c.views]}

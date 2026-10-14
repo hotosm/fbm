@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import cv2
 import numpy as np
 import torch
@@ -90,3 +92,12 @@ def test_a_window_that_the_colour_step_left_alone_says_so(tmp_path):
     colour_windows(cards, augment)
     captions = [v.caption for v in cards[0].views if v.caption.startswith("window")]
     assert all(c.endswith(("colour: none", "colour: jitter and noise")) for c in captions)
+
+
+def test_every_run_has_its_own_image_urls_so_the_browser_cannot_show_another_runs_pictures(tmp_path):
+    tiles = tiles_with_context(tmp_path)
+    cards = [card(tiles, 0, 1, np.random.default_rng(0))]
+    first, second = (make_app(cards, "t").test_client().get("/api/cards").get_json()["run"] for _ in range(2))
+    assert first != second and len(first) == 8
+    html = (Path(__file__).parents[1] / "src" / "viewer" / "augment.html").read_text()
+    assert all(f"/api/{kind}/${{i}}/${{j}}?run=${{r.run}}" in html for kind in ("image", "coloured", "targets"))
