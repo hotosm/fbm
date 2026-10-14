@@ -43,7 +43,8 @@ def test_the_targets_are_drawn_over_the_image_and_what_is_not_seen_is_dimmed(tmp
     sample = tiles_with_context(tmp_path).render(1, window, False)
     overlay = cv2.imdecode(np.frombuffer(encode_targets(sample), np.uint8), cv2.IMREAD_UNCHANGED)
     assert overlay is not None and overlay.shape == (SIZE, SIZE, 4)
-    assert overlay[:, SIZE // 2 + 2 :, 3].min() > 100  # dimmed where nothing is seen
+    unseen = overlay[:, SIZE // 2 + 2 :]
+    assert (unseen[..., 3] == 255).all() and (unseen[..., :3] == 0).all()  # opaque black where nothing is seen
     assert overlay[:, : SIZE // 2 - 2, 3].min() == 0  # and clear where the tile has no target
 
 

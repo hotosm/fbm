@@ -7,7 +7,7 @@ every image.
 
 The tiles are those of the train split. Without --tiles, `--n` tiles with buildings are picked at random, half of them from
 projects that have sharper imagery when there is a context. A window is drawn as in training (`--shift`, `--max-angle` and the
-other flags of the training run), so the page shows what a batch holds. Green is the interior target, red the border, dark blue
+other flags of the training run), so the page shows what a batch holds. Green is the interior target, red the border, black
 what the window does not see (the loss ignores it). Hold `h` to hide the targets, `c` to see a window before its colour and noise.
 """
 
@@ -54,7 +54,7 @@ def encode_image(image: np.ndarray) -> bytes:
 
 
 def encode_targets(sample: Sample) -> bytes:
-    """The targets as a picture with transparency: interior green, border red, what is not seen dark blue."""
+    """The targets as a picture with transparency: interior green, border red, what is not seen black."""
     interior, border = (sample.targets[k].astype(np.float32) / 255 for k in (0, 1))
     seen = sample.valid.astype(bool)
     rgba = np.zeros((*interior.shape, 4), np.float32)  # BGRA
@@ -62,7 +62,7 @@ def encode_targets(sample: Sample) -> bytes:
     red = border > 0.05
     rgba[red] = (0, 0, 255, 0)
     rgba[red, 3] = border[red]
-    rgba[~seen] = (90, 0, 0, 0.55)
+    rgba[~seen] = (0, 0, 0, 1.0)
     rgba[..., 3] *= 255
     return cv2.imencode(".png", rgba.astype(np.uint8))[1].tobytes()
 
