@@ -258,7 +258,7 @@ T_RUN = time.time()
 EXIT_SLOW_HOST = 3  # of train_worker.py: this machine trains much slower than a healthy one with its GPU
 MAX_PODS = 3  # pods one run may use: a slow or vanished one is replaced, and the job goes on from the last finished epoch
 HEALTHY_SPS = {"NVIDIA GeForce RTX 3090": 149, "NVIDIA GeForce RTX 4090": 229, "NVIDIA GeForce RTX 5090": 300}  # training samples/s of healthy pods (batch 32, 512 px, 2026-10-12)
-SLOW_FRAC = .6  # a pod below this part of that is replaced: a bad host once trained at 0.3x
+SLOW_FRAC = .4  # a pod below this part of that is replaced: a bad host once trained at 0.3x. the windows cost the loader about twice what a tile did, so a healthy pod with few CPUs can be slower than the GPU is
 RESUME_FILES = ("resume.pt", "dinov3_decoder_best.pt", "metrics.json", "loss_history.json", "perf.jsonl")  # of out/, what a replacement pod needs to continue
 class PodLost(Exception): pass
 

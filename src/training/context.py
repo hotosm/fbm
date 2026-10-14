@@ -17,9 +17,11 @@ A project is finished when its file is there, so a run that is stopped goes on w
 """
 
 import argparse
+import http.client
 import json
 import logging
 import os
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -43,7 +45,8 @@ log = logging.getLogger(__name__)
 
 ZOOM = 20  # the sharpest zoom that is fetched
 TILE = 256  # px of a titiler tile
-ATTEMPTS = 4
+ATTEMPTS = 5  # of one request; the waits between them are 1, 2, 4 and 8 s
+RETRY = {408, 425, 429}  # the HTTP codes besides 5xx that mean "try again": a timeout, too early, too many requests
 JPEG_QUALITY = 90
 IMAGE = pa.struct([("bytes", pa.binary()), ("path", pa.string())])
 SCHEMA = pa.schema([("project_id", pa.int32()), ("tile_x", pa.int32()), ("tile_y", pa.int32()), ("image", IMAGE)])
@@ -60,9 +63,9 @@ def fetch_url(url: str) -> bytes | None:
         except urllib.error.HTTPError as error:
             if error.code == 404:
                 return None
-            if error.code < 500 or attempt == ATTEMPTS - 1:
+            if not (error.code >= 500 or error.code in RETRY) or attempt == ATTEMPTS - 1:
                 raise
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, ConnectionError):  # incl. a body that stops short
             if attempt == ATTEMPTS - 1:
                 raise
         time.sleep(2**attempt)
@@ -74,7 +77,7 @@ def tile_url(cog: str, zoom: int, x: int, y: int) -> str:
 
 
 def decode(data: bytes | None) -> np.ndarray:
-    """A titiler tile as (TILE, TILE, 3) uint8 BGR; black when there is none."""
+    """A titiler tile as (TILE, TILE, 3) uint8 BGR; black when there is none, as the dataset's tiles are where there is no imagery."""
     if data is None:
         return np.zeros((TILE, TILE, 3), np.uint8)
     image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
@@ -83,29 +86,35 @@ def decode(data: bytes | None) -> np.ndarray:
     return image
 
 
-def sharp_image(cog: str, x: int, y: int, fetch: Fetch, zoom: int = ZOOM) -> bytes:
-    """The JPEG of the z19 tile (x, y) from the imagery at `zoom`: its 2^(zoom - 19) squared tiles side by side."""
+def sharp_image(cog: str, x: int, y: int, fetch: Fetch, zoom: int = ZOOM) -> bytes | None:
+    """The JPEG of the z19 tile (x, y) from the imagery at `zoom`: its 2^(zoom - 19) squared tiles side by side.
+    None when the imagery has none of them, so that the tile's stored image is used instead of a black one."""
     n = 2 ** (zoom - 19)
-    rows = [np.concatenate([decode(fetch(tile_url(cog, zoom, x * n + i, y * n + j))) for i in range(n)], 1) for j in range(n)]
-    return cv2.imencode(".jpg", np.concatenate(rows, 0), [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])[1].tobytes()
+    parts = [[fetch(tile_url(cog, zoom, x * n + i, y * n + j)) for i in range(n)] for j in range(n)]
+    if all(part is None for row in parts for part in row):
+        return None
+    image = np.concatenate([np.concatenate([decode(part) for part in row], 1) for row in parts], 0)
+    return cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])[1].tobytes()
 
 
-def write_project(path: Path, project_id: int, tiles: Sequence[tuple[int, int]], cog: str, fetch: Fetch, workers: int) -> None:
-    """The sharp images of `tiles` of a project in a parquet file, written whole or not at all."""
+def write_project(path: Path, project_id: int, tiles: Sequence[tuple[int, int]], cog: str, fetch: Fetch, workers: int) -> int:
+    """The sharp images of `tiles` of a project in a parquet file, written whole or not at all; the tiles that have one."""
     with ThreadPoolExecutor(workers) as pool:
         images = list(pool.map(lambda tile: sharp_image(cog, tile[0], tile[1], fetch), tiles))
+    have = [(tile, image) for tile, image in zip(tiles, images, strict=True) if image is not None]
     table = pa.table(
         {
-            "project_id": pa.array([project_id] * len(tiles), pa.int32()),
-            "tile_x": pa.array([x for x, _ in tiles], pa.int32()),
-            "tile_y": pa.array([y for _, y in tiles], pa.int32()),
-            "image": pa.array([{"bytes": image, "path": None} for image in images], IMAGE),
+            "project_id": pa.array([project_id] * len(have), pa.int32()),
+            "tile_x": pa.array([x for (x, _), _ in have], pa.int32()),
+            "tile_y": pa.array([y for (_, y), _ in have], pa.int32()),
+            "image": pa.array([{"bytes": image, "path": None} for _, image in have], IMAGE),
         },
         schema=SCHEMA,
     )
     temporary = path.with_name(path.name + ".tmp")
     pq.write_table(table, temporary, row_group_size=256)
     os.replace(temporary, path)
+    return len(have)
 
 
 def cog_of(project: dict[str, Any]) -> str | None:
@@ -132,13 +141,28 @@ def tiles_by_project(ds: Dataset, splits: Sequence[str]) -> dict[int, list[tuple
     return dict(tiles)
 
 
+def read_manifest(out: Path, zoom: int, splits: Sequence[str]) -> dict[str, Any]:
+    """The manifest of an earlier run in `out`, which this run adds to, or a new one."""
+    path = out / "manifest.json"
+    if not path.exists():
+        return {"zoom": zoom, "splits": list(splits), "projects": {}, "failed": {}}
+    manifest = json.loads(path.read_text())
+    if manifest["zoom"] != zoom or manifest["splits"] != list(splits):
+        raise ValueError(f"{out} was made for zoom {manifest['zoom']} and the splits {manifest['splits']}; use another folder")
+    return manifest
+
+
 def build(
     ds: Dataset, out: Path, splits: Sequence[str], zoom: int, workers: int, only: Sequence[int] | None, fetch: Fetch = fetch_url
 ) -> dict[str, Any]:
-    """Write the sharp images of the tiles of `ds` in `splits` to `out`; returns the manifest."""
+    """Write the sharp images of the tiles of `ds` in `splits` to `out`, and return the manifest.
+
+    A project that fails (titiler cannot be asked about it, or keeps refusing) is noted in the manifest and the next one is
+    done; running again does the ones that are not finished.
+    """
     (out / "tiles").mkdir(parents=True, exist_ok=True)
     by_project = tiles_by_project(ds, splits)
-    manifest: dict[str, Any] = {"zoom": zoom, "splits": list(splits), "projects": {}}
+    manifest = read_manifest(out, zoom, splits)
     for number, (project_id, tiles) in enumerate(sorted(by_project.items(), key=lambda item: len(item[1])), 1):
         if only and project_id not in only:
             continue
@@ -148,24 +172,30 @@ def build(
         if cog is None:
             log.info("%s: no OpenAerialMap imagery, skipped", label)
             continue
-        project_zoom, native = zoom_of(project_id, info, cog, zoom)
-        if project_zoom <= 19:
-            log.info("%s: the imagery (%.2f m/px) is no sharper than the tiles, skipped", label, native)
-            continue
         path = out / "tiles" / f"train-{project_id:05d}.parquet"
+        try:
+            project_zoom, native = zoom_of(project_id, info, cog, zoom)
+            if project_zoom <= 19:
+                log.info("%s: the imagery (%.2f m/px) is no sharper than the tiles, skipped", label, native)
+                continue
+            if path.exists():
+                log.info("%s: done already", label)
+                continue
+            started = time.time()
+            kept = write_project(path, project_id, tiles, cog, fetch, workers)
+        except (OSError, http.client.HTTPException, ValueError) as error:
+            log.warning("%s: failed, %s: %s", label, type(error).__name__, error)
+            manifest["failed"][str(project_id)] = f"{type(error).__name__}: {error}"
+            continue
+        manifest["failed"].pop(str(project_id), None)
         manifest["projects"][str(project_id)] = {
             "name": info["name"],
             "imagery_url": info["imagery_url"],
             "metres_per_px": native,
             "zoom": project_zoom,
-            "tiles": len(tiles),
+            "tiles": kept,
         }
-        if path.exists():
-            log.info("%s: done already", label)
-            continue
-        started = time.time()
-        write_project(path, project_id, tiles, cog, fetch, workers)
-        log.info("%s: %d tiles at z%d in %.0f s", label, len(tiles), project_zoom, time.time() - started)
+        log.info("%s: %d of %d tiles at z%d in %.0f s", label, kept, len(tiles), project_zoom, time.time() - started)
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
     return manifest
 
@@ -183,7 +213,8 @@ def main() -> None:
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     manifest = build(open_dataset(args.dataset), args.out, args.splits, args.zoom, args.workers, args.projects)
-    print(f"{len(manifest['projects'])} projects with sharper imagery, in {args.out}")
+    print(f"{len(manifest['projects'])} projects with sharper imagery in {args.out}, {len(manifest['failed'])} failed")
+    sys.exit(1 if manifest["failed"] else 0)
 
 
 if __name__ == "__main__":

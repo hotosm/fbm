@@ -13,20 +13,16 @@ from torch import Tensor
 D4 = [[[c * (-1 if flip else 1), -s], [s * (-1 if flip else 1), c]] for flip in (0, 1) for c, s in ((1, 0), (0, 1), (-1, 0), (0, -1))]
 
 
-def warp(x: Tensor, y: Tensor, scale: Tensor, offset: Tensor, symmetry: Tensor) -> tuple[Tensor, Tensor]:
-    """Sample a window of the images `x` (B, 3, S, S) and the targets `y` (B, 4 or more, S, S) onto an S x S grid.
-    Channels after the fourth, such as a mask, are sampled like the others and not turned.
-
-    scale (B,): the window's side as a share of the image's; offset (B, 2): its centre in [-1, 1]; symmetry (B, 2, 2): one
-    of D4. The image is sampled bilinear, the soft targets nearest, as kornia does for masks.
+def turn(x: Tensor, y: Tensor, symmetry: Tensor) -> tuple[Tensor, Tensor]:
+    """Flip and turn the images `x` (B, 3, S, S) and the targets `y` (B, 4 or more, S, S) by `symmetry` (B, 2, 2), one of D4.
+    The vector maps are turned with the image. Channels after the fourth, such as a mask, only move with the pixels.
+    The image is sampled bilinear, the soft targets nearest, as kornia does for masks; for a symmetry both are exact.
     """
     batch, size = len(x), x.shape[-1]
-    matrix = symmetry * scale.view(batch, 1, 1)
-    grid = F.affine_grid(torch.cat([matrix, offset.unsqueeze(2)], 2), [batch, 1, size, size], align_corners=False)
+    grid = F.affine_grid(torch.cat([symmetry, torch.zeros(batch, 2, 1, device=x.device)], 2), [batch, 1, size, size], align_corners=False)
     x = F.grid_sample(x, grid, mode="bilinear", padding_mode="border", align_corners=False)
     y = F.grid_sample(y, grid, mode="nearest", padding_mode="border", align_corners=False)
     # A vector sampled from the source points the source's way: turn it by the inverse (the transpose) of the symmetry.
-    # The scale does not change a unit vector.
     vx, vy = y[:, 2] * 2 - 1, y[:, 3] * 2 - 1
     sym = symmetry
     turned_x = sym[:, 0, 0].view(batch, 1, 1) * vx + sym[:, 1, 0].view(batch, 1, 1) * vy
@@ -75,7 +71,7 @@ def hue(x: Tensor, turns: Tensor) -> Tensor:
 
 
 class Augment:
-    """Crop + symmetry on the image and targets, colour jitter and noise on the image."""
+    """A random symmetry of the square on the image and targets, colour jitter and noise on the image."""
 
     def __init__(self, device: torch.device, compiled: bool = True) -> None:
         self.device = device
@@ -88,7 +84,7 @@ class Augment:
             """A random symmetry of the square for each sample."""
             batch = len(x)
             symmetry = d4[torch.randint(0, len(D4), (batch,), device=device)]
-            return warp(x, y, torch.ones(batch, device=device), torch.zeros(batch, 2, device=device), symmetry)
+            return turn(x, y, symmetry)
 
         self.geometry = torch.compile(geometry) if compiled else geometry
 

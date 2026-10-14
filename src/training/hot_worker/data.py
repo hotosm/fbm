@@ -43,7 +43,7 @@ from .windows import (
     to_pixels,
 )
 
-STORE = 256  # tiles are kept at this size, the native one, and scaled up on the GPU: a quarter of the bytes through the loader
+STORE = 256  # tiles are kept at this size, the native one; a validation batch is scaled up on the GPU, a training image is rendered at the size of the model's input
 SHARP = 512  # the size of the tiles of the context: the same z19 tile from imagery twice as sharp
 COLUMNS = ("tile_x", "tile_y", "image", "labels")
 
@@ -173,7 +173,7 @@ class WindowedTiles(Dataset[tuple[Tensor, Tensor, Tensor, Tensor]]):
         images, per_tile = self._images(project, rows, sharp)
         image = render_image(window, images, size, per_tile)
 
-        buildings = join_pieces(chain.from_iterable(label_geometries(row["labels"]) for row in rows.values()))
+        buildings = join_pieces(chain.from_iterable(label_geometries(row["labels"], tile) for tile, row in rows.items()))
         polygons = [polygon for building in buildings for polygon in filled_polygons(to_pixels(building, window, size))]
         # an outline on the edge of the image or on the edge of what the window sees is where the labels end, not the building
         cut = shapely.union_all([edge_of_image(size), seen_region(window, seen, size).boundary.buffer(EPS_PX)])

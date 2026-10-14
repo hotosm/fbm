@@ -1,5 +1,7 @@
+import http.client
 import json
 import urllib.error
+from email.message import Message
 from pathlib import Path
 
 import cv2
@@ -17,9 +19,11 @@ from training.context import (
     fetch_url,
     sharp_image,
     tile_url,
+    write_project,
 )
 
 COG = "https://example.org/cog.tif"
+
 COLORS = {
     (0, 0): (255, 0, 0),
     (1, 0): (0, 255, 0),
@@ -28,8 +32,13 @@ COLORS = {
 }  # the four z20 tiles of a z19 tile, by (i, j)
 
 
-def read(data: bytes) -> np.ndarray:
+def http_error(url: str, code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(url, code, "error", Message(), None)
+
+
+def read(data: bytes | None) -> np.ndarray:
     """A JPEG as (H, W, 3) uint8 RGB."""
+    assert data is not None
     image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     assert image is not None
     return image[:, :, ::-1]
@@ -95,7 +104,7 @@ class Response:
 
 def test_a_request_that_fails_is_tried_again_and_a_missing_tile_is_not(monkeypatch):
     monkeypatch.setattr(context.time, "sleep", lambda _: None)
-    answers = iter([urllib.error.URLError("reset"), urllib.error.HTTPError("u", 503, "busy", None, None), Response(200, b"ok")])  # type: ignore[arg-type]
+    answers = iter([urllib.error.URLError("reset"), http_error("u", 503), Response(200, b"ok")])  # type: ignore[arg-type]
 
     def urlopen(url, timeout):
         answer = next(answers)
@@ -107,7 +116,7 @@ def test_a_request_that_fails_is_tried_again_and_a_missing_tile_is_not(monkeypat
     assert fetch_url("u") == b"ok"
 
     def missing(url, timeout):
-        raise urllib.error.HTTPError(url, 404, "not found", None, None)  # type: ignore[arg-type]
+        raise http_error(url, 404)
 
     monkeypatch.setattr(context.urllib.request, "urlopen", missing)
     assert fetch_url("u") is None
@@ -119,7 +128,7 @@ def test_a_request_that_keeps_failing_is_an_error(monkeypatch):
     monkeypatch.setattr(context.time, "sleep", lambda _: None)
 
     def refused(url, timeout):
-        raise urllib.error.HTTPError(url, 403, "forbidden", None, None)  # type: ignore[arg-type]
+        raise http_error(url, 403)
 
     monkeypatch.setattr(context.urllib.request, "urlopen", refused)
     with pytest.raises(urllib.error.HTTPError):
@@ -179,3 +188,63 @@ def test_a_run_writes_one_file_per_project_with_sharper_imagery_and_goes_on_wher
     build(ds, tmp_path / "out", ["train"], 20, 2, None, fake_fetch(again))
     assert again == []  # finished projects are not fetched again
     assert json.loads((tmp_path / "out" / "manifest.json").read_text())["projects"].keys() == {"1"}
+
+
+def test_a_tile_that_the_imagery_does_not_reach_at_all_has_no_sharp_image():
+    everything_missing = {(20, 20 + i, 40 + j) for i in (0, 1) for j in (0, 1)}
+    assert sharp_image(COG, 10, 20, fake_fetch(missing=everything_missing)) is None
+
+
+def test_the_tiles_without_a_sharp_image_are_left_out_of_the_file(tmp_path):
+    path = tmp_path / "train-00001.parquet"
+    gone = {(20, 22, 40 + j) for j in (0, 1)} | {(20, 23, 40 + j) for j in (0, 1)}  # the z20 tiles of the z19 tile (11, 20)
+    kept = write_project(path, 1, [(10, 20), (11, 20)], COG, fake_fetch(missing=gone), workers=2)
+    assert kept == 1 and pq.read_table(path)["tile_x"].to_pylist() == [10]
+
+
+def test_a_request_that_is_refused_for_the_rate_or_stops_short_is_tried_again(monkeypatch):
+    monkeypatch.setattr(context.time, "sleep", lambda _: None)
+    answers = iter(
+        [
+            http_error("u", 429),
+            http.client.IncompleteRead(b"par"),
+            http_error("u", 408),
+            Response(200, b"ok"),
+        ]  # type: ignore[arg-type]
+    )
+
+    def urlopen(url, timeout):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(context.urllib.request, "urlopen", urlopen)
+    assert fetch_url("u") == b"ok"
+
+
+def test_a_project_that_fails_is_noted_and_the_others_are_done(tmp_path, monkeypatch):
+    monkeypatch.setattr(context, "native_resolution", lambda cog: 0.15)  # both projects are drone projects
+    ds = dataset_with_two_projects(tmp_path)
+
+    def refuse_the_first_project(url: str) -> bytes | None:
+        if "a/0/b.tif" in url:
+            raise http_error(url, 403)
+        return fake_fetch()(url)
+
+    manifest = build(ds, tmp_path / "out", ["train"], 20, 2, None, refuse_the_first_project)
+    assert list(manifest["failed"]) == ["1"] and "403" in manifest["failed"]["1"] and list(manifest["projects"]) == ["2"]
+    assert [f.name for f in (tmp_path / "out" / "tiles").iterdir()] == ["train-00002.parquet"]
+
+    manifest = build(ds, tmp_path / "out", ["train"], 20, 2, None, fake_fetch())  # the next run does the project that failed
+    assert manifest["failed"] == {} and set(manifest["projects"]) == {"1", "2"}
+
+
+def test_a_run_for_some_projects_keeps_what_the_manifest_says_of_the_others(tmp_path, monkeypatch):
+    monkeypatch.setattr(context, "native_resolution", lambda cog: 0.15)
+    ds = dataset_with_two_projects(tmp_path)
+    build(ds, tmp_path / "out", ["train"], 20, 2, None, fake_fetch())
+    manifest = build(ds, tmp_path / "out", ["train"], 20, 2, [2], fake_fetch())
+    assert set(manifest["projects"]) == {"1", "2"}
+    with pytest.raises(ValueError, match="use another folder"):
+        build(ds, tmp_path / "out", ["train"], 21, 2, None, fake_fetch())

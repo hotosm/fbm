@@ -90,8 +90,8 @@ def read_counts(path: Path) -> dict[int, Counts]:
 
 
 def _numbers(array: pa.Array) -> np.ndarray:
-    """A numeric Arrow array as floats, a missing value (a tile without matches) as 0."""
-    return pc.fill_null(array, 0).to_numpy(zero_copy_only=False).astype(float)
+    """A numeric Arrow array as floats, a missing value (a tile without matches) or a NaN as 0."""
+    return np.nan_to_num(pc.fill_null(array, 0).to_numpy(zero_copy_only=False).astype(float), nan=0.0)
 
 
 @dataclass(frozen=True)
@@ -106,7 +106,10 @@ class Score:
 
 
 def instance_scores(per_model: list[dict[int, Counts]]) -> dict[int, Score]:
-    """The mean over the models of each project's PQ, F1 and SQ. The projects are those of the first model, which all share."""
+    """The mean over the models of each project's PQ, F1 and SQ. The models have to be scored on the same projects."""
+    for model in per_model[1:]:
+        if model.keys() != per_model[0].keys():
+            raise ValueError("the metrics files are not of the same projects: score the models on the same dataset version")
     scores = {}
     for project, first in per_model[0].items():
         counts = [model[project] for model in per_model]
@@ -142,6 +145,8 @@ def weights_for(pq_score: float) -> dict[str, float]:
 def build(per_model: list[dict[int, Counts]], projects: dict[str, dict[str, Any]], sources: list[str]) -> dict[str, Any]:
     """The contents of project_weights.json: the settings, and for each project its score and weights."""
     scores = instance_scores(per_model)
+    if unknown := sorted(str(project) for project in scores if str(project) not in projects):
+        raise ValueError(f"projects {', '.join(unknown)} of the metrics are not in the manifest: it is of another dataset version")
     pulled = shrunk(scores)
     return {
         "sources": sources,

@@ -10,7 +10,7 @@ are not there to look at (they have no labels, and a tile of another split must 
 """
 
 import math
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 import cv2
@@ -157,18 +157,25 @@ def render_image(window: Window, images: Mapping[TileXY, np.ndarray], size: int,
     return cv2.warpAffine(canvas, matrix, (size, size), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderValue=(0, 0, 0))
 
 
-def join_pieces(pieces: Iterable[tuple[int, BaseGeometry]]) -> list[BaseGeometry]:
-    """The buildings from the pieces the tiles hold, (osm_id, geometry in lon/lat): the pieces of a building that the tile
-    borders cut are put together again."""
-    by_id: dict[int, list[BaseGeometry]] = {}
-    for osm_id, geometry in pieces:
-        by_id.setdefault(osm_id, []).append(geometry)
-    return [parts[0] if len(parts) == 1 else shapely.union_all(parts) for parts in by_id.values()]
+def join_pieces(pieces: Iterable[tuple[Hashable, BaseGeometry]]) -> list[BaseGeometry]:
+    """The buildings from the pieces the tiles hold, (identity, geometry in lon/lat): the pieces of a building that the tile
+    borders cut are put together again, the pieces with the same identity."""
+    by_identity: dict[Hashable, list[BaseGeometry]] = {}
+    for identity, geometry in pieces:
+        by_identity.setdefault(identity, []).append(geometry)
+    return [parts[0] if len(parts) == 1 else shapely.union_all(parts) for parts in by_identity.values()]
 
 
-def label_geometries(labels: Sequence[Label]) -> list[tuple[int, BaseGeometry]]:
-    """The `labels` of a tile (rows with osm_id and WKB geometry) as (osm_id, geometry)."""
-    return [(int(label["osm_id"]), wkb.loads(label["geometry"])) for label in labels]
+def label_geometries(labels: Sequence[Label] | None, tile: TileXY) -> list[tuple[Hashable, BaseGeometry]]:
+    """The `labels` of a tile (rows with osm_id and WKB geometry) as (identity, geometry).
+
+    The identity of a building is its OSM id, the same on every tile that holds a piece of it. A label without one, or with a
+    drawn one (the golden-set editor numbers them 0, -1, ... within a tile), is a building of this tile alone.
+    """
+    return [
+        (label["osm_id"] if (label.get("osm_id") or 0) > 0 else (tile, i), wkb.loads(label["geometry"]))
+        for i, label in enumerate(labels or [])
+    ]
 
 
 def seen_region(window: Window, present: Collection[TileXY], size: int) -> BaseGeometry:

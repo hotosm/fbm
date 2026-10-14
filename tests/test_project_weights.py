@@ -92,3 +92,22 @@ def test_the_file_names_every_project_with_its_score_and_weights(tmp_path):
     assert careful["name"] == "Careful" and careful["country"] == "Kenya" and careful["tiles"] == 1 and careful["buildings"] == 200
     assert careful["weights"]["border"] > loose["weights"]["border"] and loose["weights"]["border"] < 1
     assert set(result["heuristic"]) == {"low_pq", "full_pq", "prior_buildings", "floor_interior", "floor_border"}
+
+
+def test_a_nan_in_the_scores_counts_as_a_missing_value(tmp_path):
+    path = write_metrics(tmp_path / "m.parquet", [(1, float("nan"), (4, 1, 0)), (1, 0.5, (6, 0, 0))])
+    counts = read_counts(path)[1]
+    assert counts.iou_sum == pytest.approx(0.5 * 6) and counts.pq == counts.pq  # a number, not NaN
+
+
+def test_metrics_of_different_projects_are_refused(tmp_path):
+    a = read_counts(write_metrics(tmp_path / "a.parquet", [(1, 0.5, (1, 0, 0)), (2, 0.5, (1, 0, 0))]))
+    b = read_counts(write_metrics(tmp_path / "b.parquet", [(1, 0.5, (1, 0, 0))]))
+    with pytest.raises(ValueError, match="same dataset version"):
+        instance_scores([a, b])
+
+
+def test_a_project_that_the_manifest_does_not_have_is_refused(tmp_path):
+    counts = read_counts(write_metrics(tmp_path / "a.parquet", [(1, 0.5, (1, 0, 0)), (9, 0.5, (1, 0, 0))]))
+    with pytest.raises(ValueError, match="9"):
+        build([counts], {"1": {"name": "n", "country": "c"}}, [])

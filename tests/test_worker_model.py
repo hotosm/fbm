@@ -1,5 +1,5 @@
 import torch
-from hot_worker.augment import D4, Augment, warp
+from hot_worker.augment import D4, Augment, turn
 from hot_worker.loss import Loss
 from hot_worker.model import OUTPUTS, Decoder
 
@@ -49,8 +49,8 @@ def test_every_symmetry_turns_the_vectors_with_the_image():
     y = centre_vectors(size, centre)
     for symmetry in D4:
         matrix = torch.tensor(symmetry, dtype=torch.float32).unsqueeze(0)
-        _, turned = warp(x, y, torch.ones(1), torch.zeros(1, 2), matrix)
-        # warp samples output pixel p from the source at matrix @ p (in [-1, 1] coordinates), so the centre moved to matrix^-1 @ centre
+        _, turned = turn(x, y, matrix)
+        # turn samples output pixel p from the source at matrix @ p (in [-1, 1] coordinates), so the centre moved to matrix^-1 @ centre
         unit = torch.tensor([centre[0] / size * 2 - 1, centre[1] / size * 2 - 1])
         moved = (torch.linalg.inv(matrix[0]) @ unit + 1) / 2 * size
         want = centre_vectors(size, (moved[0].item(), moved[1].item()))
@@ -123,5 +123,5 @@ def test_the_mask_is_flipped_with_the_image():
     y[0, 4] = pattern
     for symmetry in D4:
         matrix = torch.tensor(symmetry, dtype=torch.float32).unsqueeze(0)
-        warped_x, warped_y = warp(x, y, torch.ones(1), torch.zeros(1, 2), matrix)
+        warped_x, warped_y = turn(x, y, matrix)
         assert warped_y.shape == (1, 5, 33, 33) and torch.equal(warped_x[0, 0].round(), warped_y[0, 4])

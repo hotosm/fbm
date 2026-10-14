@@ -149,3 +149,21 @@ def test_the_edge_of_what_a_window_sees_lies_between_tiles_that_are_there_and_no
     one = seen_region(window, {(0, 0)}, SIZE)
     assert both.boundary.length == pytest.approx(4 * SIZE, rel=1e-6) or both.boundary.length > 0  # one rectangle: no seam between the tiles
     assert both.geom_type == "Polygon" and one.bounds[2] == pytest.approx(SIZE / 2, abs=1e-6)
+
+
+def test_only_a_real_osm_id_joins_pieces_across_tiles():
+    from hot_worker.windows import label_geometries
+    from shapely import wkb
+
+    piece = wkb.dumps(box(0, 0, 1, 1))
+    labels = [
+        {"osm_id": 5, "geometry": piece},
+        {"osm_id": 0, "geometry": piece},
+        {"osm_id": -1, "geometry": piece},
+        {"osm_id": None, "geometry": piece},
+        {"geometry": piece},
+    ]
+    here, next_door = [i for i, _ in label_geometries(labels, (3, 4))], [i for i, _ in label_geometries(labels, (4, 4))]
+    assert here[0] == next_door[0] == 5  # an OSM building has one identity on every tile
+    assert len(set(here[1:] + next_door[1:])) == 8 and not set(here[1:]) & set(next_door[1:])  # the others are of their tile alone
+    assert label_geometries(None, (3, 4)) == []
