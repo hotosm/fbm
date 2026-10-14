@@ -168,6 +168,33 @@ footprint_interior=0.38` changes its settings. `--watershed-version` (default `v
 and run with `--watershed-version contact` (`inference/postprocess.py`). Models and predictions are on the hub: [models](https://huggingface.co/LundAISociety/dinov3-building-segmenter-by-dataset),
 [predictions and scores](https://huggingface.co/datasets/LundAISociety/hot-building-predictions).
 
+### The training run (`src/training`)
+
+`train-hot` rents a RunPod GPU pod (`--local` runs on this machine), ships the worker and always deletes the pod; `--reap` deletes
+leftovers. The worker is the package `hot_worker/`, started by `train_worker.py`: `config`, `targets` (a tile's labels to the
+four target maps), `data` and `windows` (what the model is shown), `augment`, `model`, `loss`, `metrics` and `validate` (pixel
+metrics, panoptic quality, the sweep of the watershed settings), `checkpoint`, `trainer` and `cli`. Its flags are the fields of
+`hot_worker.config.Config`; the launcher refuses a flag the worker does not know before it rents anything.
+
+**What the model is shown.** A training image is a window on the map around a tile, drawn at random: moved by up to a quarter
+of a tile (`--shift`), from a crop to 1.5 tiles wide (`--min-side`, `--max-side`), turned by up to 30 degrees (`--max-angle`),
+then flipped and turned by quarter turns on the GPU. It is made in one step from the tiles of the same project and split that
+it overlaps, and its targets from their labels, with the pieces that the tile borders cut put together; no outline is drawn
+where the labels end, and the loss ignores pixels outside the tiles. Validation uses whole tiles. `--context <folder or repo>`
+gives a share (`--sharp-share`, 0.5) of the samples sharper images of the tiles:
+
+```bash
+uv run build-context --dataset outputs/v0.2-no-mexico-hurricane --out outputs/context    # z20 imagery of the drone projects' train tiles
+uv run train-hot LundAISociety/hot-building-segmentation --revision v0.2 --context outputs/context   # --local only: a pod cannot read this folder
+```
+
+**Project weights.** `src/training/project_weights.json` scales the interior, border and vector loss of a sample by its project.
+`uv run project-weights <metrics files of several models> --manifest <manifest.json>` makes it from `score-predictions` output:
+the instance score (PQ) of a project, the mean over the models of its matched buildings' F1 times IoU, pulled towards the mean for
+projects with few buildings, runs through a ramp from 0.10 to 0.30. Below, the interior keeps at least 0.5 and the border and the
+vector at least 0.2. A low score can also be a model that fails on the imagery, which is why the models differ in kind. The launcher
+ships the file and passes `--project-weights`.
+
 ## Viewer (`src/viewer`)
 
 A way to get a human's verdict on a change to the labels, e.g. from Claude after it changed a cleaning step. Give it the

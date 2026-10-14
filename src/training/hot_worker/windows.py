@@ -2,7 +2,7 @@
 
 A tile is one z19 map tile. A window is a square on the map, in units of tiles (x right, y down), given by its centre, its
 side and its angle. The training image is what the window sees, rendered at S x S pixels from the tiles under it, and its
-targets are made from the labels of those tiles. Where there is no tile, the window sees nothing: those pixels are `invalid`,
+targets are made from the labels of those tiles. Where there is no tile, the window sees nothing: those pixels are not seen,
 the image is black there and the loss leaves them out.
 
 The tiles under a window are the tiles of the same project in the same split that the dataset has. Other tiles of the project
@@ -20,9 +20,8 @@ from shapely import wkb
 from shapely.geometry import box
 from shapely.geometry.base import BaseGeometry
 
-from .targets import Label, TileXY
+from .targets import Label, TileXY, Z
 
-Z = 19  # the zoom of the dataset's tiles
 MIN_VALID = 0.6  # the share of a window that has to be seen; a window with less is drawn again
 TRIES = 8  # windows drawn before the tile itself is used
 
@@ -45,9 +44,8 @@ class Window:
 
     def tiles(self) -> list[TileXY]:
         """The tiles that the window touches (the ones its bounding box covers)."""
-        half = (
-            self.side * (abs(math.cos(self.angle)) + abs(math.sin(self.angle))) / 2 - 1e-9
-        )  # a window that only touches a tile does not see it
+        extent = self.side * (abs(math.cos(self.angle)) + abs(math.sin(self.angle))) / 2  # from the centre to the sides of the bounding box
+        half = extent - 1e-9  # a window that only touches a tile does not see it
         x0, x1 = math.floor(self.cx - half), math.floor(self.cx + half)
         y0, y1 = math.floor(self.cy - half), math.floor(self.cy + half)
         return [(x, y) for y in range(y0, y1 + 1) for x in range(x0, x1 + 1)]

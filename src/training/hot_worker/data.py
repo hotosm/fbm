@@ -170,8 +170,8 @@ class WindowedTiles(Dataset[tuple[Tensor, Tensor, Tensor, Tensor]]):
         size = self.cfg.img_size
         seen = {tile for tile in window.tiles() if (project, *tile) in self.row_of}
         rows = {tile: self.ds[self.row_of[(project, *tile)]] for tile in seen}
-        images = {tile: self._image(project, tile, row, sharp) for tile, row in rows.items()}
-        image = render_image(window, images, size, SHARP if sharp else STORE)
+        images, per_tile = self._images(project, rows, sharp)
+        image = render_image(window, images, size, per_tile)
 
         buildings = join_pieces(chain.from_iterable(label_geometries(row["labels"]) for row in rows.values()))
         polygons = [polygon for building in buildings for polygon in filled_polygons(to_pixels(building, window, size))]
@@ -181,13 +181,18 @@ class WindowedTiles(Dataset[tuple[Tensor, Tensor, Tensor, Tensor]]):
         weights = np.array(self.weights.get(project, NEUTRAL), np.float32)
         return Sample(image, targets, seen_pixels(window, seen, size).astype(np.uint8), weights)
 
-    def _image(self, project: int, tile: TileXY, row: dict[str, Any], sharp: bool) -> np.ndarray:
-        image = decode_image(row["image"]["bytes"])
-        if not sharp:
-            return image
-        assert self.context is not None
-        sharper = self.context.image((project, *tile))
-        return sharper if sharper is not None else cv2.resize(image, (SHARP, SHARP), interpolation=cv2.INTER_LINEAR)
+    def _images(self, project: int, rows: dict[TileXY, dict[str, Any]], sharp: bool) -> tuple[dict[TileXY, np.ndarray], int]:
+        """The images of the tiles in `rows` and their size. With `sharp`, the sharp images of the context, and for a tile that
+        the context does not have the stored image scaled up; but when it has none of them, the stored images as they are."""
+        if sharp and self.context is not None:
+            sharper = {tile: self.context.image((project, *tile)) for tile in rows}
+            if any(image is not None for image in sharper.values()):
+                return {tile: image if image is not None else self._enlarged(rows[tile]) for tile, image in sharper.items()}, SHARP
+        return {tile: decode_image(row["image"]["bytes"]) for tile, row in rows.items()}, STORE
+
+    @staticmethod
+    def _enlarged(row: dict[str, Any]) -> np.ndarray:
+        return cv2.resize(decode_image(row["image"]["bytes"]), (SHARP, SHARP), interpolation=cv2.INTER_LINEAR)
 
 
 def _indices(ds: HFDataset, cfg: Config) -> np.ndarray:

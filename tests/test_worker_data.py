@@ -16,7 +16,7 @@ from hot_worker.data import (
     make_loader,
     upsample,
 )
-from hot_worker.windows import Window
+from hot_worker.windows import Window, tile_window
 from worker_data import (
     SIZE,
     TILE,
@@ -196,3 +196,12 @@ def test_each_process_has_its_own_generator(tmp_path):
     write_split(tmp_path / "data", "train", tiles=2)
     tiles = load_windowed(make_config(tmp_path), "train")
     assert isinstance(tiles, WindowedTiles) and tiles.rng() is tiles.rng()
+
+
+def test_without_any_sharp_image_under_the_window_the_stored_images_are_used_as_they_are(tmp_path):
+    x, y = TILE
+    write_tiles(tmp_path / "data", "train", [(1, x, y, solid((200, 0, 0)), [])])
+    write_tiles(tmp_path / "context", "train", [(2, x, y, solid((0, 200, 0), SHARP), [])])  # another project's tile
+    tiles = load_windowed(make_config(tmp_path, context=str(tmp_path / "context")), "train")
+    window = tile_window((x, y))
+    assert np.array_equal(tiles.render(1, window, sharp=True).image, tiles.render(1, window, sharp=False).image)
