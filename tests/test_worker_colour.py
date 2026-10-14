@@ -131,3 +131,16 @@ def test_extra_cubes_are_looks_too(tmp_path):
     write_cube(tmp_path / "invert.cube", LUT_SIZE, lambda r, g, b: (1 - r, 1 - g, 1 - b))
     augment = Augment(torch.device("cpu"), compiled=False, cubes=load_cubes(tmp_path))
     assert augment.look_names[-1] == "invert" and len(augment.look_names) == len(LOOKS) + 1
+
+
+def test_black_pixels_stay_black_whatever_the_colour_changes_do():
+    class Always(Augment):
+        STYLE_SHARE, LOOK_SHARE = 1.0, 1.0
+
+    torch.manual_seed(0)
+    x = torch.cat([picture((0.2, 0.6, 0.2), seed=i) for i in range(4)] + [picture((0.8, 0.5, 0.2), seed=9 + i) for i in range(4)])
+    x[:, :, :, 20:] = 0  # no imagery on the right
+    x[:2, :, 5:9, 5:9] = 2 / 255  # and a pixel patch that is black as the nodata step counts it
+    out, _ = Always(torch.device("cpu"), compiled=False).apply(x)
+    assert (out[:, :, :, 20:] == 0).all() and (out[:2, :, 5:9, 5:9] == 0).all()
+    assert (out[:, :, :, :20] - x[:, :, :, :20]).abs().mean() > 0.03  # while the rest is changed

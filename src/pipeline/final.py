@@ -1,7 +1,7 @@
 """Run the final steps over the tile files of a run, after the labels are moved and the cell steps ran.
 
 A final step is a tile step (`pipeline.base.Step`) that must see the labels where they end up, such as `nodata`, which
-cuts labels out of the black padding: run before the labels are moved, a shift could put a label back onto it. Final
+cuts labels out of the no-data padding: run before the labels are moved, a shift could put a label back onto it. Final
 steps change labels but never drop a tile. A file whose labels no step changed is left as it is. `final.csv` has a row
 per tile: key, <step>_confidence..., <step>_info... as in results.csv.
 """

@@ -53,6 +53,9 @@ def hue(x: Tensor, turns: Tensor) -> Tensor:
     return torch.stack([channel(5), channel(3), channel(1)], 1)
 
 
+BLACK = 2 / 255  # a pixel whose every channel is at most this is black, as in the nodata step: no imagery, or a window that sees nothing
+
+
 @dataclass
 class Applied:
     """What `Augment.apply` did to one image of a batch, for a viewer to say."""
@@ -64,7 +67,8 @@ class Applied:
 
 
 class Augment:
-    """Colour on the images of a batch: the colour and light of other images, a colour grading, jitter, and noise, in that order."""
+    """Colour on the images of a batch: the colour and light of other images, a colour grading, jitter, and noise, in that order.
+    Pixels that are black (no imagery) are left black."""
 
     STYLE_SHARE = 0.3  # of the samples are given the colour and light of another image of the batch
     STYLE_AMOUNT = (0.3, 0.9)  # how far, drawn evenly
@@ -104,6 +108,7 @@ class Augment:
         """The images `x` (B, 3, H, W) in [0, 1] with their colours changed. With `explain`, also what was done to each, which
         waits for the GPU and is for a viewer, not for training."""
         batch = len(x)
+        black = x.amax(1, keepdim=True) <= BLACK  # stays black: there is no colour to change where there is no imagery
         styled = torch.rand(batch, device=self.device) < self.STYLE_SHARE
         amount = torch.where(
             styled, torch.empty(batch, device=self.device).uniform_(*self.STYLE_AMOUNT), torch.zeros(batch, device=self.device)
@@ -121,7 +126,7 @@ class Augment:
         x = self.jitter(x, 0.3, (0.15, 0.15, 0.0, 0.0))
         x = self.jitter(x, 0.3, (0.1, 0.1, 0.1, 0.03))
         noise = torch.randn_like(x) * 0.03  # on a random 20% of the samples
-        x = x + noise * (torch.rand(batch, device=self.device) < 0.2).float().view(-1, 1, 1, 1)
+        x = (x + noise * (torch.rand(batch, device=self.device) < 0.2).float().view(-1, 1, 1, 1)).masked_fill(black, 0.0)
         if not explain:
             return x, []
         notes = [

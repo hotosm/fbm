@@ -90,7 +90,7 @@ def default_cell_steps(predictions: PredictionSet) -> list[CellStep]:
 
 def default_final_steps() -> list[Step]:
     """The steps that run last, on every kept tile with its labels where they end up."""
-    return [nodata]  # last: a shift could otherwise move a label back onto the black padding
+    return [nodata]  # last: a shift could otherwise move a label back onto the padding
 
 
 def _name(step: Step | CellStep) -> str:
