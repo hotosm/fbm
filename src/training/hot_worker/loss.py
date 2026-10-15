@@ -2,8 +2,10 @@
 
 Two things can be given besides the logits and the targets. `valid` (B, 1, H, W) is 1 where the target is known and 0 where
 it is not (outside the tiles of a window, see `windows`): those pixels count for nothing. `weights` (B, 3) scales the
-interior, border and vector loss of each sample: a project that is over-represented counts less (see `weights`).
-Without them every pixel and sample counts the same.
+interior, border and vector loss of each sample: a project that is over-represented counts less (see `weights`). The weighted
+terms are divided by the sum of the weights, not by the number of pixels, so the loss is a weighted mean: it keeps the scale of
+an unweighted loss (the training loss can be compared with the validation loss) and the step size does not depend on how many
+tiles of down-weighted projects a batch happens to hold. Without weights every pixel and sample counts the same.
 """
 
 import torch
@@ -29,7 +31,7 @@ class Loss(nn.Module):
         valid = torch.ones_like(logits) if valid is None else valid
         scale = valid if weight is None else valid * weight.view(-1, 1, 1, 1)  # a pixel's share of the loss
         prob = torch.sigmoid(logits)
-        bce = (F.binary_cross_entropy_with_logits(logits, target, reduction="none") * scale).sum() / valid.sum().clamp(min=1)
+        bce = (F.binary_cross_entropy_with_logits(logits, target, reduction="none") * scale).sum() / scale.sum().clamp(min=1e-6)
         overlap = (prob * target * scale).sum((0, 2, 3))
         dice = (2 * overlap + self.smooth) / ((prob * scale).sum((0, 2, 3)) + (target * scale).sum((0, 2, 3)) + self.smooth)
         return bce + 1 - dice
@@ -41,10 +43,10 @@ class Loss(nn.Module):
         inside = (want.square().sum(1, keepdim=True) > 0.25).float()
         if valid is not None:
             inside = inside * valid
-        error = (got - want).square().sum(1, keepdim=True) * inside
         if weight is not None:
-            error = error * weight.view(-1, 1, 1, 1)
-        return error.sum() / inside.sum().clamp(min=1)
+            inside = inside * weight.view(-1, 1, 1, 1)
+        error = (got - want).square().sum(1, keepdim=True) * inside
+        return error.sum() / inside.sum().clamp(min=1e-6)
 
     def parts(self, logits: Tensor, target: Tensor, weights: Tensor | None = None, valid: Tensor | None = None) -> Tensor:
         """The three losses (interior, border, vector) before their weights, to see their magnitudes."""

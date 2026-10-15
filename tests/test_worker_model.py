@@ -67,13 +67,22 @@ def test_a_sample_with_weight_zero_counts_for_nothing():
     assert loss(logits, target, torch.zeros(2, 3)) == 0
 
 
-def test_a_lower_weight_lowers_the_loss_of_that_output_only():
+def test_the_weights_make_a_weighted_mean_so_the_same_weight_everywhere_changes_nothing():
     torch.manual_seed(0)
     logits, target = torch.randn(2, 4, 16, 16), torch.rand(2, 4, 16, 16)
     loss = Loss()
     plain = loss.parts(logits, target)
-    half_border = loss.parts(logits, target, torch.tensor([[1.0, 0.5, 1.0]] * 2))
-    assert half_border[0] == plain[0] and half_border[2] == plain[2] and half_border[1] < plain[1]
+    quarter = loss.parts(logits, target, torch.full((2, 3), 0.25))
+    assert torch.allclose(quarter[2], plain[2], atol=1e-6)  # the vector: exact
+    assert torch.allclose(quarter[:2], plain[:2], atol=5e-3)  # bce + dice: only the smoothing of the dice sees the scale (more on a tiny batch)
+
+
+def test_with_weight_zero_on_one_sample_the_loss_is_that_of_the_others():
+    torch.manual_seed(0)
+    logits, target = torch.randn(2, 4, 16, 16), torch.rand(2, 4, 16, 16)
+    loss = Loss()
+    weights = torch.tensor([[1.0, 1.0, 1.0], [0.0, 0.0, 0.0]])
+    assert torch.allclose(loss.parts(logits, target, weights), loss.parts(logits[:1], target[:1]), atol=1e-6)
 
 
 def test_pixels_that_are_not_valid_count_for_nothing():
