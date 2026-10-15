@@ -35,8 +35,11 @@ def moved(value: float, step: float) -> float:
     return round(min(max(value + step, 0.05), 0.95), 3)
 
 
-def tune(score: Callable[[Thresholds], Score], start: Thresholds, log: RunLog) -> tuple[Thresholds, Score, list[dict[str, Any]]]:
+def tune(
+    score: Callable[[Thresholds], Score], start: Thresholds, log: RunLog, rounds: int = SWEEP_ROUNDS
+) -> tuple[Thresholds, Score, list[dict[str, Any]]]:
     """Coordinate descent: move one setting at a time and keep the move if the panoptic quality gains more than MIN_GAIN.
+    It stops after `rounds` rounds over the settings, or sooner when a round changes nothing.
 
     Returns the best settings and their score, and every setting tried with its score.
     """
@@ -44,7 +47,7 @@ def tune(score: Callable[[Thresholds], Score], start: Thresholds, log: RunLog) -
     best = score(current)
     log(f"sweep: start PQ {best['pq']:.4f} at {current}")
     trail: list[dict[str, Any]] = [{"th": dict(current), **best}]
-    for _ in range(SWEEP_ROUNDS):
+    for _ in range(rounds):
         changed = False
         for name in start:  # in the order of the start, which is the order of TUNABLE
             for step in SWEEP_STEPS:
@@ -158,6 +161,17 @@ class Validator:
                 return summary(np.sum(pool.map(jobs), 0), count)
 
             return tune(score, {name: getattr(DEFAULT, name) for name in TUNABLE}, self.log)
+
+    @torch.no_grad()
+    def maps_of(self, tiles: Tiles) -> np.ndarray:
+        """The model's maps of every tile as uint8 (tiles, 4, S, S) in shared memory. The batches are not kept: this is for a sample read once."""
+        self.nets.decoder.eval()
+        maps = shared_array(np.uint8, (len(tiles), OUTPUTS, self.cfg.img_size, self.cfg.img_size))
+        done = 0
+        for images, _ in make_loader(tiles, self.cfg, shuffle=False):
+            maps[done : done + len(images)] = np.rint(torch.sigmoid(self.logits(images)).cpu().numpy() * 255)
+            done += len(images)
+        return maps
 
     def _pq_tile_count(self, tiles: Tiles) -> int:
         """The tiles that get a panoptic quality: the first cfg.pq_tiles of the split, or all of them."""

@@ -14,6 +14,7 @@ format. The modules, from the data to the loop:
     metrics     pixel metrics and the panoptic quality of the predicted buildings
     validate    the validation pass, and the sweep over the watershed settings
     schedule    the learning rate at each optimizer step
+    tune        the sweep on a weighted sample of the training tiles, checked on another
     checkpoint  the files a run writes, resuming, and the push to the hub
     trainer     the epochs
     cli         everything above, in order

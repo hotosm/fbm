@@ -11,7 +11,7 @@ from hot_worker.trainer import SlowHost, Trainer, seed_everything
 from worker_data import SIZE, TILE, FakeVit, solid, write_split, write_tiles
 
 EXPECTED_FILES = {
-    "dinov3_decoder_last.pt", "dinov3_decoder_best.pt", "epoch1.pt", "epoch2.pt", "metrics.json", "loss_history.json", "resume.pt", "pq_sweep.json", "perf.jsonl",
+    "dinov3_decoder_last.pt", "dinov3_decoder_best.pt", "epoch1.pt", "epoch2.pt", "metrics.json", "loss_history.json", "resume.pt", "pq_sweep.json", "pq_sweep_weighted.json", "perf.jsonl",
 }  # fmt: skip
 
 
@@ -50,8 +50,10 @@ def test_a_run_writes_its_files_and_the_metrics_of_the_best_epoch(setup):
     assert metrics["epoch"] in (1, 2) and metrics["val_loss"] == min(history["val_loss"])
     assert {"interior", "border", "vector", "loss_parts", "timing", "panoptic", "panoptic_tuned"} <= metrics.keys()
     assert {"thresholds", "pq"} <= metrics["panoptic_tuned"].keys()
+    weighted = metrics["panoptic_tuned_weighted"]
+    assert {"thresholds", "tuned_on", "checked_on"} <= weighted.keys() and {"defaults", "tuned"} <= weighted["checked_on"].keys()
     kinds = {json.loads(line)["kind"] for line in (out / "perf.jsonl").read_text().splitlines()}
-    assert {"epoch", "sweep"} <= kinds
+    assert {"epoch", "sweep", "tune"} <= kinds
 
 
 def test_a_run_learns_something(setup):

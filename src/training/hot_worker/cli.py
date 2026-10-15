@@ -36,7 +36,7 @@ def run(cfg: Config, log: RunLog) -> None:
 
 
 def train(cfg: Config, log: RunLog, nets: Networks, train_tiles: WindowedTiles, val_tiles: Tiles) -> None:
-    """Train `nets` on the dataset of `cfg`, sweep the watershed with the best epoch, and push the results."""
+    """Train `nets` on the dataset of `cfg`, sweep the watershed settings with the best epoch, and push the results."""
     loss = Loss(cfg.lambda_interior, cfg.lambda_border, cfg.lambda_vector).to(nets.device)
     validator = Validator(cfg, nets, loss, log)
     trainer = Trainer(
@@ -46,11 +46,12 @@ def train(cfg: Config, log: RunLog, nets: Networks, train_tiles: WindowedTiles, 
     log(f"training: {len(train_tiles)} train / {len(val_tiles)} val, params {parameters / 1e6:.2f}M")
     log_inputs(cfg, log, train_tiles)
     trainer.fit()
-    try:
-        trainer.sweep_best()
-    except Exception:  # the trained weights are worth more than the sweep
-        traceback.print_exc()
-        log("sweep failed, continuing to the push")
+    for sweep in (trainer.sweep_best, trainer.tune_best):
+        try:
+            sweep()
+        except Exception:  # the trained weights are worth more than the sweeps
+            traceback.print_exc()
+            log(f"{sweep.__name__} failed, continuing")
     push_to_hub(cfg, log)
 
 

@@ -1,4 +1,4 @@
-"""The training loop: epochs of steps, a validation pass after each, and the sweep at the end."""
+"""The training loop: epochs of steps, a validation pass after each, and the sweeps of the watershed settings at the end."""
 
 import json
 import random
@@ -21,7 +21,9 @@ from .metrics import NAMES
 from .model import Networks, normalise
 from .runlog import RunLog
 from .schedule import lr_at
+from .tune import TUNE_TILES, Sample, defaults, draw_samples, score_weighted, tune_weighted
 from .validate import Metrics, Validator
+from .weights import NEUTRAL
 
 EXIT_SLOW_HOST = 3  # also in train.py
 STEPS_PER_WINDOW = 50  # steps between two log lines
@@ -121,6 +123,37 @@ class Trainer:
         write_json(out / "metrics.json", metrics)
         write_json(out / "pq_sweep.json", trail)
         self.log(f"sweep: PQ {metrics['panoptic']['pq']:.4f} at the defaults -> {best['pq']:.4f} at {thresholds}")
+
+    def tune_best(self) -> None:
+        """Tune the watershed settings with the best epoch's weights on a sample of the training tiles, each counted by the weight of
+        its project, and check them against the defaults on another sample. The result goes into metrics.json."""
+        out = self.cfg.out
+        started = time.time()
+        self.nets.decoder.load_state_dict(torch.load(out / "dinov3_decoder_best.pt", map_location=self.device))
+        tune_at, check_at = draw_samples(len(self.train), TUNE_TILES, self.cfg.seed)
+        thresholds, best, trail = tune_weighted(self._sample(tune_at), self.cfg.procs, self.log)
+        before, after = score_weighted(self._sample(check_at), [defaults(), thresholds], self.cfg.procs)
+        self.log.perf(
+            kind="tune", s=round(time.time() - started, 1), evals=len(trail), pq=round(best["pq"], 4), checked_pq=round(after["pq"], 4)
+        )
+        metrics = json.loads((out / "metrics.json").read_text())
+        metrics["panoptic_tuned_weighted"] = {
+            "thresholds": thresholds,
+            "tuned_on": best,
+            "checked_on": {"defaults": before, "tuned": after},
+        }
+        write_json(out / "metrics.json", metrics)
+        write_json(out / "pq_sweep_weighted.json", trail)
+        self.log(
+            f"weighted sweep on {len(tune_at)} training tiles: PQ {trail[0]['pq']:.4f} at the defaults -> {best['pq']:.4f} at {thresholds};"
+            f" on {len(check_at)} others: {before['pq']:.4f} -> {after['pq']:.4f}"
+        )
+
+    def _sample(self, positions: np.ndarray) -> Sample:
+        """The maps, the labels and the project weights of the training tiles at `positions`, as the tiles are stored (not windowed)."""
+        tiles = Tiles(self.train.ds, self.train.indices[positions], self.cfg)
+        weights = np.array([self.train.weights.get(self.train.keys[i][0], NEUTRAL)[0] for i in positions])
+        return Sample(self.validator.maps_of(tiles), tiles.labels_of(0, len(tiles)), weights)
 
     def _resume(self) -> tuple[int, History, float]:
         first, step, history = load_resume(self.cfg.out, self.nets.decoder, self.optimizer, self.device)
