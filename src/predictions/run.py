@@ -5,6 +5,7 @@ reading), the polygons of the previous batches are made in worker processes mean
 picks up at the first missing part.
 """
 
+import json
 import multiprocessing as mp
 import sys
 import time
@@ -45,7 +46,7 @@ def _polygons(task: tuple[np.ndarray, int, int]) -> Vectorised:
     work, x, y = task
     assert _worker_model is not None
     found = _worker_model.instances(work)
-    return vectorise(found.labels, found.score, x, y, _worker_model.simplify_px)
+    return vectorise(found.labels, found.score, x, y, _worker_model.simplify_px, regularise=_worker_model.regularise)
 
 
 @dataclass(frozen=True)
@@ -117,6 +118,7 @@ def run(model: PredictionModel, stream: TileStream, out: Path, prediction_id: st
     provenance = model.provenance()
     folder = out / "predictions" / prediction_id
     common = {"model": f"{provenance['repo']}@{provenance['revision']}", "src": source}
+    shape = {"regularise": json.dumps(model.regularise.describe())} if model.regularise else {}
     parts.merge("channels", starts, folder / "channels.parquet", {"size": SIZE, "levels": LEVELS, "channels": ",".join(model.channels), **common})
-    parts.merge("polygons", starts, folder / "polygons.parquet", {"crs": "EPSG:4326", "zoom": Z, "grid_px": model.grid, "simplify_px": model.simplify_px, "postprocess": provenance["postprocess"], "score": provenance["score"], **common})
+    parts.merge("polygons", starts, folder / "polygons.parquet", {"crs": "EPSG:4326", "zoom": Z, "grid_px": model.grid, "simplify_px": model.simplify_px, "postprocess": provenance["postprocess"], "score": provenance["score"], **shape, **common})
     return Report(len(stream), totals[0], totals[1], totals[2], totals[3], time.time() - t0, folder / "channels.parquet", folder / "polygons.parquet")

@@ -15,6 +15,7 @@ from huggingface_hub import HfApi
 
 import predictions.models  # noqa: F401  registers the models
 from pipeline.layout import Dataset, open_dataset
+from predictions import regular
 from predictions.manifest import add_metrics, add_prediction
 from predictions.model import REGISTRY
 from predictions.run import run, worker_pool
@@ -38,6 +39,7 @@ def _parser() -> argparse.ArgumentParser:
     common.add_argument("--model-id", help="key of the model in the manifest (default: the id)")
     common.add_argument("--trained-on", help="key of the dataset the model was trained on, in the manifest's `datasets` (default: the dataset it runs on)")
     common.add_argument("--labels", help="where the scores' labels come from: a version like v0.1, hub:<repo>@<revision>, or a folder (default: the newest version tag of the dataset)")
+    common.add_argument("--regularise", action="store_true", help="regular polygons: sub-pixel walls snapped square to each building's axis, round huts kept round, no overlaps (predictions.regular)")
     common.add_argument("--no-score", action="store_true", help="do not score the set against the labels (see predictions.score)")
     common.add_argument("--no-verify", action="store_true", help="skip reading the files back")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -82,6 +84,8 @@ def score_main(argv: list[str] | None = None) -> None:
 def main(argv: list[str] | None = None) -> None:
     args = _parser().parse_args(argv)
     model = REGISTRY[args.model].from_args(args)
+    if args.regularise:
+        model.regularise = regular.DEFAULT
     with worker_pool(model, args.workers) as pool:  # before the dataset is opened: reading parquet starts threads
         dataset = open_dataset(args.dataset)
         stream = TileStream(dataset, args.sample)

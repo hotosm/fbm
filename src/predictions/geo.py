@@ -8,6 +8,7 @@ from rasterio.features import shapes
 from shapely.geometry import MultiPolygon, Polygon, shape
 
 from pipeline.tile import Z
+from predictions import regular
 
 
 class Vectorised(NamedTuple):
@@ -41,9 +42,10 @@ def mercator(coords: np.ndarray) -> np.ndarray:
     return np.column_stack([6378137.0 * np.radians(c[:, 0]), 6378137.0 * np.log(np.tan(np.pi / 4 + np.radians(c[:, 1]) / 2))])
 
 
-def vectorise(labels: np.ndarray, score: np.ndarray, x: int, y: int, simplify_px: float, min_hole_px: float = 2.0) -> Vectorised:
+def vectorise(labels: np.ndarray, score: np.ndarray, x: int, y: int, simplify_px: float, min_hole_px: float = 2.0, regularise: regular.Settings | None = None) -> Vectorised:
     """One polygon (or multipolygon) per instance of `labels` (0 = background), simplified by `simplify_px` pixels (1 px removes the staircase of a pixel outline), holes
-    under `min_hole_px` pixels filled, in lon/lat of tile (x, y). The mean of `score` inside the instance is its score."""
+    under `min_hole_px` pixels filled, in lon/lat of tile (x, y). The mean of `score` inside the instance is its score.
+    With `regularise`, the outlines are `regular.outlines` instead (squared walls, round huts, no overlaps) and `simplify_px` is not used."""
     grid = labels.shape[0]
     n = int(labels.max())
     if n == 0:
@@ -51,10 +53,15 @@ def vectorise(labels: np.ndarray, score: np.ndarray, x: int, y: int, simplify_px
     counts = np.bincount(labels.ravel(), minlength=n + 1)
     sums = np.bincount(labels.ravel(), weights=score.ravel().astype(np.float64), minlength=n + 1)
     parts: dict[int, list[Polygon]] = {}
-    for geometry, value in shapes(labels.astype(np.int32), mask=labels > 0):
-        poly = shape(geometry)
-        poly = poly.simplify(simplify_px, preserve_topology=True) if simplify_px else poly
-        parts.setdefault(int(value), []).extend(p for p in getattr(poly, "geoms", [poly]) if p.geom_type == "Polygon" and not p.is_empty)
+    if regularise is not None:
+        for value, poly in regular.outlines(labels, regularise).items():
+            poly = shapely.set_precision(poly, 1e-3)  # sub-pixel vertices that nearly touch would make the lon/lat polygon invalid
+            parts[value] = [p for p in shapely.get_parts(poly) if p.geom_type == "Polygon" and not p.is_empty]
+    else:
+        for geometry, value in shapes(labels.astype(np.int32), mask=labels > 0):
+            poly = shape(geometry)
+            poly = poly.simplify(simplify_px, preserve_topology=True) if simplify_px else poly
+            parts.setdefault(int(value), []).extend(p for p in getattr(poly, "geoms", [poly]) if p.geom_type == "Polygon" and not p.is_empty)
 
     def to_lonlat(p: Polygon) -> Polygon:
         holes = [lonlat(np.asarray(h.coords), x, y, grid) for h in p.interiors if Polygon(h).area >= min_hole_px]
