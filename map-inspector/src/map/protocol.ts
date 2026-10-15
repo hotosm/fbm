@@ -9,7 +9,7 @@ import { MAX_VECTOR_ZOOM, MIN_ZOOM, TILE_PX, type TileKey, ZOOM } from "@/core/t
 import { type TileSource } from "@/sources/types";
 
 import { encodePng, renderTile } from "./render";
-import { drawBuildings } from "./vector";
+import { CORNERS_MIN_ZOOM, drawBuildings, drawCorners } from "./vector";
 
 const SCHEME = "mosaic";
 
@@ -18,6 +18,8 @@ interface Registered {
   readonly channel?: ChannelName;
   // geometry, drawn by the protocol at whatever zoom is asked for instead of being a raster that only exists at z19
   readonly vector?: boolean;
+  // only the vertices of that geometry, a dot on each
+  readonly corners?: boolean;
 }
 
 // layer id -> where its tiles come from; the map only ever sees mosaic://<layer id>/<project>/{z}/{x}/{y} URLs
@@ -27,7 +29,7 @@ let empty: Promise<ArrayBuffer> | undefined;
 export function registerSource(
   layerId: string,
   source: TileSource,
-  options: { channel?: ChannelName; vector?: boolean } = {},
+  options: { channel?: ChannelName; vector?: boolean; corners?: boolean } = {},
 ): void {
   registry.set(layerId, { source, ...options });
 }
@@ -77,6 +79,10 @@ function z19Keys(projectId: number, z: number, x: number, y: number): TileKey[] 
   return Array.from({ length: n * n }, (_, i) => ({ projectId, x: x * n + (i % n), y: y * n + Math.floor(i / n) }));
 }
 
+// geometry is drawn at twice the tile's size, so its edges stay sharp on a high-density screen; MapLibre shows the 512 px image in the
+// tile's 256 px
+const VECTOR_RES = 2;
+
 // ground-truth geometry drawn straight onto the tile asked for; null when the project has nothing there
 async function drawVector(
   reg: Registered,
@@ -86,13 +92,16 @@ async function drawVector(
   y: number,
   signal: AbortSignal,
 ): Promise<Uint8ClampedArray | null> {
+  if (reg.corners && z < CORNERS_MIN_ZOOM) return null;
   const found = await Promise.all(z19Keys(projectId, z, x, y).map((key) => reg.source.getTile(key, signal)));
   const tiles = found.filter((t) => t?.kind === "vector");
   if (tiles.length === 0 || signal.aborted) return null;
-  const ctx = new OffscreenCanvas(TILE_PX, TILE_PX).getContext("2d");
+  const size = TILE_PX * VECTOR_RES;
+  const ctx = new OffscreenCanvas(size, size).getContext("2d");
   if (!ctx) throw new Error("2d canvas unavailable");
-  drawBuildings(ctx, tiles, z, x, y);
-  return ctx.getImageData(0, 0, TILE_PX, TILE_PX).data;
+  ctx.scale(VECTOR_RES, VECTOR_RES);
+  (reg.corners ? drawCorners : drawBuildings)(ctx, tiles, z, x, y);
+  return ctx.getImageData(0, 0, size, size).data;
 }
 
 // a tile at z < 19 is its 2^d x 2^d z19 descendants drawn into one 256 px tile; absent descendants stay transparent
@@ -179,8 +188,9 @@ export function installTileProtocol(): void {
     if (!reg || level > (reg.vector ? MAX_VECTOR_ZOOM : ZOOM) || level < MIN_ZOOM)
       return { data: (await empty).slice(0) };
     const pid = Number(project);
+    const vector = reg.vector === true;
     const rgba = await counted(() =>
-      reg.vector
+      vector
         ? drawVector(reg, pid, level, Number(x), Number(y), abort.signal)
         : level === ZOOM
           ? reg.source
@@ -188,6 +198,6 @@ export function installTileProtocol(): void {
               .then((t) => (t ? renderTile(t, reg.channel) : null))
           : composite(reg, pid, level, Number(x), Number(y), abort.signal),
     );
-    return { data: rgba ? await encodePng(rgba) : (await empty).slice(0) };
+    return { data: rgba ? await encodePng(rgba, vector ? TILE_PX * VECTOR_RES : TILE_PX) : (await empty).slice(0) };
   });
 }

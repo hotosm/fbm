@@ -5,7 +5,7 @@ import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { useEffect, useRef } from "react";
 
 import { MAX_VECTOR_ZOOM, MIN_ZOOM, ZOOM } from "@/core/tile";
-import { layerKey, type LayerSpec, type PaneLayer } from "@/state/layers";
+import { isVector, layerKey, type LayerSpec, type PaneLayer } from "@/state/layers";
 import { type Camera } from "@/state/session";
 
 import { installTileProtocol, tileUrl } from "./protocol";
@@ -57,8 +57,9 @@ function sourceFor(
             tiles: [tileUrl(layerKey(spec), projectId)],
             tileSize: 256,
             minzoom: MIN_ZOOM,
-            // ground truth is geometry, drawn afresh at every zoom down to the map's last; the rest are z19 rasters enlarged past it
-            maxzoom: spec.kind === "gt" ? MAX_VECTOR_ZOOM : ZOOM,
+            // ground truth and predicted polygons are geometry, drawn afresh at every zoom down to the map's last; the rest are z19
+            // rasters enlarged past it
+            maxzoom: isVector(spec) ? MAX_VECTOR_ZOOM : ZOOM,
           };
   }
 }

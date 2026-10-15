@@ -22,7 +22,7 @@ export interface Prefs {
 
 // model channels are remembered by channel name alone, so mask/boundary/contact look the same whichever model is picked
 export const prefKey = (s: LayerSpec): string =>
-  s.kind === "pred" ? `pred:${s.channel}` : s.kind === "polygons" ? "polygons" : layerKey(s);
+  s.kind === "pred" ? `pred:${s.channel}` : s.kind === "polygons" || s.kind === "corners" ? s.kind : layerKey(s);
 
 const isLayerPref = (v: unknown): v is LayerPref =>
   typeof v === "object" &&

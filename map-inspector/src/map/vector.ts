@@ -49,3 +49,33 @@ export function drawBuildings(ctx: Context, tiles: readonly VectorTile[], z: num
     }
   }
 }
+
+// the corners layer: below this zoom a z19 tile is a quarter of its size or less and its dots would cover the buildings
+export const CORNERS_MIN_ZOOM = 18;
+const CORNER_RADIUS = 2.5; // canvas px, the same on screen at every zoom
+
+// a dot on every vertex of the buildings' outlines, white ringed in black so it shows on any imagery. Only the vertices of the real
+// outline (`edges`) are marked, not the ones the tile border cut in
+export function drawCorners(ctx: Context, tiles: readonly VectorTile[], z: number, x: number, y: number): void {
+  const scale = 2 ** (z - ZOOM);
+  const dots = new Path2D();
+  for (const t of tiles) {
+    const ox = t.x * TILE_PX * scale - x * TILE_PX;
+    const oy = t.y * TILE_PX * scale - y * TILE_PX;
+    for (const b of t.buildings) {
+      for (const line of b.edges) {
+        for (const [px, py] of line) {
+          const cx = px * scale + ox;
+          const cy = py * scale + oy;
+          dots.moveTo(cx + CORNER_RADIUS, cy);
+          dots.arc(cx, cy, CORNER_RADIUS, 0, 2 * Math.PI);
+        }
+      }
+    }
+  }
+  ctx.fillStyle = "#ffffff";
+  ctx.fill(dots);
+  ctx.strokeStyle = "#000000";
+  ctx.lineWidth = 1;
+  ctx.stroke(dots);
+}

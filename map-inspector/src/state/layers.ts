@@ -10,6 +10,7 @@ export type LayerSpec =
   | { readonly kind: "coverage"; readonly dataset?: string }
   | { readonly kind: "pred"; readonly set: string; readonly channel: ChannelName }
   | { readonly kind: "polygons"; readonly set: string }
+  | { readonly kind: "corners"; readonly set: string }
   | { readonly kind: "diff"; readonly a: LayerSpec; readonly b: LayerSpec };
 
 export interface PaneLayer {
@@ -24,6 +25,8 @@ export function layerKey(s: LayerSpec): string {
       return `pred:${s.set}:${s.channel}`;
     case "polygons":
       return `polygons:${s.set}`;
+    case "corners":
+      return `corners:${s.set}`;
     case "imagery":
     case "gt":
     case "coverage":
@@ -45,12 +48,17 @@ export const LAYER_GROUPS: readonly { readonly id: LayerGroup; readonly title: s
 ];
 
 export function layerGroup(s: LayerSpec): LayerGroup {
-  if (s.kind === "pred" || s.kind === "polygons" || s.kind === "diff") return "model";
+  if (s.kind === "pred" || s.kind === "polygons" || s.kind === "corners" || s.kind === "diff") return "model";
   return s.kind === "gt" || s.kind === "coverage" ? "dataset" : "map";
 }
 
 // predicted polygons are geometry like the ground truth, drawn the same way
 export const POLYGONS_OPACITY = 0.5;
+// the vertices of those polygons, a dot on each, for seeing where the outline turns
+export const CORNERS_OPACITY = 1;
+
+// layers drawn as geometry at every zoom rather than z19 rasters enlarged past it
+export const isVector = (s: LayerSpec): boolean => s.kind === "gt" || s.kind === "polygons" || s.kind === "corners";
 
 // the tiles themselves are opaque, so how strong these look by default is set here: the veil shows its stripes and the buildings
 // about as strongly as the translucent tiles they replace

@@ -8,6 +8,7 @@ import {
   Shapes,
   Square,
   SquareDashed,
+  Waypoints,
 } from "lucide-react";
 import { useState } from "react";
 
@@ -24,6 +25,7 @@ const NAMES: Record<string, string> = {
   gt: "Ground truth",
   coverage: "Outside dataset",
   polygons: "Polygons",
+  corners: "Corners",
 };
 // a prediction channel is named by its set: the third slot holds a depth map, or a vector's x, in some sets
 const labeller =
@@ -50,6 +52,8 @@ function LayerIcon({ layer }: { layer: PaneLayer }): React.JSX.Element {
       return <Shapes size={size} />;
     case "polygons":
       return <Pentagon size={size} />;
+    case "corners":
+      return <Waypoints size={size} />;
     case "pred":
       return layer.spec.channel === "boundary" ? (
         <SquareDashed size={size} />

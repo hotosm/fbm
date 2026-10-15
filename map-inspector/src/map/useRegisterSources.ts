@@ -63,8 +63,11 @@ export function useRegisterSources(
           );
       }
       const polygons = predictions.polygons(p.id);
-      if (polygons)
-        registerSource(layerKey({ kind: "polygons", set: p.id }), withCache(polygons, 1024), { vector: true });
+      if (polygons) {
+        const cached = withCache(polygons, 1024);
+        registerSource(layerKey({ kind: "polygons", set: p.id }), cached, { vector: true });
+        registerSource(layerKey({ kind: "corners", set: p.id }), cached, { vector: true, corners: true });
+      }
     }
   }, [predictions, list]);
 }
