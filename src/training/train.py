@@ -43,7 +43,7 @@ ap = argparse.ArgumentParser(description="train the asymmetric segmenter on an H
 ap.add_argument("dataset", nargs="?", help="HF dataset link or id in the pipeline.layout format (project_id, tile_x, tile_y, image, labels)")
 ap.add_argument("--out-repo", default=os.environ.get("OUT_REPO"), help="HF repo for the results (created private); results land in runs/<run>/. env OUT_REPO")
 ap.add_argument("--revision", help="dataset tag / commit to train on, e.g. v1 (default: the main branch)")
-ap.add_argument("--train-split", default="train+validation+test", help="the splits to train on, joined with +"); ap.add_argument("--val-split", default="validation")
+ap.add_argument("--train-split", default="train+validation+test", help="the splits to train on, joined with +")
 ap.add_argument("--max-hours", type=float, default=8, help="hard limit on the pod's lifetime: the worker stops itself ~25 min before, the watchdog deletes the pod at it (+30 min grace)")
 ap.add_argument("--local", action="store_true", help="run the worker on this machine instead of a pod: same job directory, arguments and log, nothing billed; the device defaults to mps on a Mac. --out-repo is optional then (results stay in outputs/local/<run>/job/out)")
 ap.add_argument("--gpu", default="NVIDIA GeForce RTX 4090,NVIDIA GeForce RTX 3090,NVIDIA RTX A5000,NVIDIA RTX A6000,NVIDIA A40,NVIDIA L40S", help="RunPod GPU type ids, comma separated, tried in this order"); ap.add_argument("--cloud", default="COMMUNITY", choices=["SECURE", "COMMUNITY"], help="RunPod cloud; community is about 2.5x cheaper, secure steadier. a pod that is slow or disappears is replaced and the job resumes from its last finished epoch")
@@ -91,7 +91,6 @@ def preflight_hf(ds, token):
         want = ["project_id", "tile_x", "tile_y", "image", "labels"]  # pipeline.layout.SCHEMA
         if [c for c in want if c not in cols]: die(f"dataset columns {sorted(cols)} lack {[c for c in want if c not in cols]}: not the pipeline.layout format")
         if missing := [s for s in A.train_split.split("+") if s not in have]: die(f"no {missing} split (has {sorted(have)}); set --train-split")
-        if A.val_split not in have: die(f"no '{A.val_split}' split (has {sorted(have)}); set --val-split")
         log(f"HF: columns ok, splits {sorted(have)}")
     except SystemExit: raise
     except Exception as e: log(f"HF: couldn't pre-check columns/splits ({type(e).__name__}); the worker will check after the download")
@@ -127,12 +126,20 @@ def rp_key():
     die("no RunPod key: set RUNPOD_API_KEY or put it in ~/.config/runpod/api_key (chmod 600)")
 
 def rp(method, path, body=None, timeout=60):
-    """(status, parsed json or text); an HTTP error is returned, not raised"""
+    """(status, parsed json or text); an HTTP error is returned, not raised. A failed connection (DNS, a timeout) is tried again for
+    about 5 min and then returned as status 0, so a network blip on this machine does not end a run (one once took down two runs);
+    a POST is not tried again, as its first try may have created a pod whose answer was lost"""
     r = urllib.request.Request(RP + path, method=method, data=json.dumps(body).encode() if body is not None else None,
                                headers={"Authorization": f"Bearer {rp_key()}", "Content-Type": "application/json", "User-Agent": "train-hot"})  # cloudflare in front of the API refuses the default python agent
-    try:
-        with urllib.request.urlopen(r, timeout=timeout) as f: raw, code = f.read(), f.status
-    except urllib.error.HTTPError as e: raw, code = e.read(), e.code
+    raw, code = b"", 0
+    for attempt in range(8):
+        try:
+            with urllib.request.urlopen(r, timeout=timeout) as f: raw, code = f.read(), f.status
+            break
+        except urllib.error.HTTPError as e: raw, code = e.read(), e.code; break
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            if method == "POST" or attempt == 7: return 0, f"{type(e).__name__}: {e}"
+            log(f"  RunPod API unreachable ({type(e).__name__}), trying again"); time.sleep(min(10 * 2 ** attempt, 60))
     try: return code, json.loads(raw) if raw else None
     except ValueError: return code, raw.decode(errors="replace")[:300]
 
@@ -167,14 +174,27 @@ class Box:
         try: return subprocess.run(["ssh", "-p", str(self.port), *self.o, f"{self.user}@{self.host}", cmd], input=input, capture_output=True, text=text, timeout=timeout)
         except subprocess.TimeoutExpired: return subprocess.CompletedProcess(cmd, 124, "" if text else b"", "timeout")
     def put(self, src, dst): return subprocess.run(["scp", "-P", str(self.port), *self.o, str(src), f"{self.user}@{self.host}:{dst}"], capture_output=True, text=True, timeout=300)
-    def fetch(self, dst):  # results as a tar stream (no scp path quirks); only plain files with safe names are written
-        r = self.ssh(f"cd {self.home} && tar cf - job/out job/run.log 2>/dev/null", text=False, timeout=300)
-        try:
-            with tarfile.open(fileobj=io.BytesIO(r.stdout)) as t:
-                for m in t:
-                    if m.isfile() and not m.name.startswith("/") and ".." not in Path(m.name).parts:
-                        out = Path(dst) / m.name.removeprefix("job/"); out.parent.mkdir(parents=True, exist_ok=True); out.write_bytes(t.extractfile(m).read())  # pyright: ignore[reportOptionalMemberAccess]
-        except tarfile.TarError as e: log(f"  couldn't read results from the pod: {e}")
+    def fetch(self, dst) -> bool:
+        """copy the results that changed since the last fetch (by size and time), small and resume files first, one file at a time with a
+        timeout from its size, each through a temporary name; True when everything is copied. all of out/ at once outgrew any fixed
+        timeout: it grows by about 60 MB an epoch (ViT-L) and a slow host sends 0.3 MB/s, so the last epochs and the sweep were lost"""
+        r = self.ssh(f"cd {self.home}/job && find out -maxdepth 1 -type f -printf '%p %s %T@\\n'; stat -c 'run.log %s %Y' run.log 2>/dev/null", timeout=60)
+        if r.returncode or not r.stdout.strip(): log(f"  couldn't list the results on the pod ({r.returncode})"); return False
+        state = Path(dst) / ".fetched.json"; seen = json.loads(state.read_text()) if state.exists() else {}
+        todo = []
+        for line in r.stdout.splitlines():
+            name, size, stamp = line.rsplit(" ", 2)
+            safe = name == "run.log" or (name.startswith("out/") and "/" not in name[4:] and name[4:] not in ("", ".", ".."))
+            if safe and seen.get(name) != f"{size} {stamp}":
+                rank = 0 if int(size) < 1e6 else 1 if "resume" in name else 2 if "best" in name else 3 if "last" in name else 4
+                todo.append((rank, name, int(size), f"{size} {stamp}"))
+        for _, name, size, stamp in sorted(todo):
+            got = self.ssh(f"head -c {size} {self.home}/job/{shlex.quote(name)}", text=False, timeout=120 + size // 50_000)  # at least 50 kB/s
+            if got.returncode or len(got.stdout) != size: log(f"  couldn't copy {name} from the pod ({got.returncode}); next time"); return False
+            out = Path(dst) / name; out.parent.mkdir(parents=True, exist_ok=True)
+            part = out.with_name(out.name + ".part"); part.write_bytes(got.stdout); part.replace(out)
+            seen[name] = stamp; state.write_text(json.dumps(seen))
+        return True
 
 def fmt_cost(t0): return f"${(time.time() - t0) / 3600 * A.price:.2f} ({(time.time() - t0) / 60:.0f} min)"
 
@@ -364,7 +384,10 @@ def run_runpod(run, wargs_for, tok, outdir):
         log(f"FAILED: {type(e).__name__}: {e}"); code = code if code not in (0, None) else 1; mark("failed", error=f"{type(e).__name__}: {e}"[:300])
     finally:
         for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP): signal.signal(s, signal.SIG_IGN)
-        if box is not None: log("collecting results"); box.fetch(outdir)
+        if box is not None:
+            log("collecting results")
+            for _ in range(3):
+                if box.fetch(outdir): break
         if not A.dry_run:
             log("tearing down"); ok = rp_teardown(run); mark("torn_down", ok=ok)
             (outdir / "timeline.json").write_text(json.dumps({"run": run, "gpu_requested": A.gpu, "cloud": A.cloud, "price_per_hr": A.price, "events": EVENTS}, indent=1))
@@ -386,7 +409,7 @@ def main() -> None:
     run = f"{PREFIX}{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)[:3]}"
     tok = "<token>" if A.dry_run else hf_token()
     # worker arguments: what we know + whatever the user passed that we don't parse (epochs, lr, ...)
-    def wargs_for(hours: float) -> list[str]: return [ds, "--work", "work", "--out", "out", "--run-id", run, *(["--out-repo", A.out_repo] if A.out_repo else []), "--project-weights", "project_weights.json", "--train-split", A.train_split, "--val-split", A.val_split, "--max-minutes", str(int(hours * 60 - 25)), *(["--revision", A.revision] if A.revision else []), *EXTRA]
+    def wargs_for(hours: float) -> list[str]: return [ds, "--work", "work", "--out", "out", "--run-id", run, *(["--out-repo", A.out_repo] if A.out_repo else []), "--project-weights", "project_weights.json", "--train-split", A.train_split, "--max-minutes", str(int(hours * 60 - 25)), *(["--revision", A.revision] if A.revision else []), *EXTRA]
     parse_args(wargs_for(A.max_hours))  # the worker's own parser: a flag it does not know stops the launcher here, not on the pod after billing has started
     if not A.dry_run: preflight_hf(ds, tok)
     if A.local: run_local(run, wargs_for(A.max_hours), tok)
