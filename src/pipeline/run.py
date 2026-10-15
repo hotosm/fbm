@@ -16,7 +16,7 @@ runs only those steps (by module name), e.g. `--steps nested` to test one cheapl
 
 Outputs in `--out` (default: outputs/pipeline), a dataset version in the layout of `pipeline.layout` made of the tiles
 that were kept, ready for `scripts/upload_hf.py`:
-  manifest.json, README.md   the version, numbered one above the one that was read, and its dataset card
+  manifest.json, README.md   the version, numbered `--version` or one above the one that was read, and its dataset card
   tiles/<split>-<n>.parquet  the kept tiles with their final labels, one file per file of the version that was read
   realign.csv                the shift applied to each tile that has one, in metres (see `pipeline.realign`)
   refine.csv                 the buildings moved on from their tile's shift, and by how much (see `pipeline.refine`)
@@ -69,6 +69,7 @@ from pipeline.steps.align_shift import AlignShift
 from pipeline.steps.mexico_hurricane_filter import MexicoHurricaneFilter
 from pipeline.steps.nested import nested
 from pipeline.steps.nodata import nodata
+from pipeline.steps.regular import regular
 
 KEEP_AS_IS = ("validation",)  # splits copied unchanged: the golden set's labels are corrected by hand
 
@@ -90,7 +91,7 @@ def default_cell_steps(predictions: PredictionSet) -> list[CellStep]:
 
 def default_final_steps() -> list[Step]:
     """The steps that run last, on every kept tile with its labels where they end up."""
-    return [nodata]  # last: a shift could otherwise move a label back onto the padding
+    return [regular, nodata]  # nodata last: a shift or a snapped wall could otherwise put a label back onto the padding
 
 
 def _name(step: Step | CellStep) -> str:
@@ -183,11 +184,13 @@ def run(
     cell_steps: list[CellStep] | None = None,
     workers: int | None = None,
     final_steps: list[Step] | None = None,
+    version: float | None = None,
 ) -> dict[str, Any]:
     """Run the steps over `rows` (global row numbers of the dataset at `source`; default all) and write the next version
     to `out_dir`, skipping the tile files already finished there, on up to `workers` processes (default: one per CPU, 1
     runs in this process). Then move the labels (corrected against the ensemble of `pipeline.refine`), run `cell_steps` over
-    the shared cells and `final_steps` over every kept tile. Returns the manifest."""
+    the shared cells and `final_steps` over every kept tile. The version is numbered `version` (default: one above the one
+    read). Returns the manifest."""
     ds = dataset(source)
     steps = default_steps(PredictionSet(), ds.projects) if steps is None else steps
     cell_steps = default_cell_steps(PredictionSet()) if cell_steps is None else cell_steps
@@ -226,7 +229,7 @@ def run(
         copy_as_is(ds, file, file_rows, out_dir / "tiles")
     if as_is:
         print(f"copied {sum(len(r) for _, r in as_is)} tiles of {', '.join(KEEP_AS_IS)} unchanged", flush=True)
-    manifest = finish_version(out_dir, ds, [_name(s) for s in [*steps, *cell_steps, *final_steps]])
+    manifest = finish_version(out_dir, ds, [_name(s) for s in [*steps, *cell_steps, *final_steps]], version)
     print(f"wrote version {manifest['dataset']['version']} ({manifest['dataset']['tiles']} tiles kept) to {out_dir}")
     return manifest
 
@@ -242,6 +245,7 @@ def main() -> None:
     parser.add_argument("--batch", type=int, default=64, help="Tiles per chunk")
     parser.add_argument("--workers", type=int, default=None, help="Processes running tile files in parallel (default: one per CPU)")
     parser.add_argument("--steps", default=None, help="Comma-separated step names to run (default: all of default_steps, default_cell_steps and default_final_steps)")
+    parser.add_argument("--version", type=float, default=None, help="Number of the version written, e.g. 0.4 (default: one above the one read)")
     parser.add_argument("--predictions", default=PREDICTION_SET, help="Prediction set the steps compare the labels with (see pipeline.predictions)")
     args = parser.parse_args()
     ds = dataset(args.dataset)
@@ -260,7 +264,7 @@ def main() -> None:
         rows = rows[: args.limit]
     if args.sample is not None:
         rows = random.Random(args.seed).sample(rows, args.sample)
-    run(args.out, steps=steps, source=args.dataset, rows=rows, batch=args.batch, cell_steps=cell_steps, final_steps=final_steps, workers=args.workers)
+    run(args.out, steps=steps, source=args.dataset, rows=rows, batch=args.batch, cell_steps=cell_steps, final_steps=final_steps, workers=args.workers, version=args.version)
 
 
 if __name__ == "__main__":

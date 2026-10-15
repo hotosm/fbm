@@ -25,8 +25,9 @@ from pipeline.layout import (
 )
 
 
-def finish_version(out_dir: Path, src: Dataset, steps: list[str]) -> dict[str, Any]:
-    """Write the manifest and card of the tile files in `out_dir`, made from `src` by `steps`; returns the manifest."""
+def finish_version(out_dir: Path, src: Dataset, steps: list[str], version: float | None = None) -> dict[str, Any]:
+    """Write the manifest and card of the tile files in `out_dir`, made from `src` by `steps`, as `version` (default: one
+    above `src`'s); returns the manifest."""
     projects: dict[int, dict[str, Any]] = {}
     for split in SPLITS:
         for path in sorted((out_dir / "tiles").glob(f"{split}-*.parquet")):
@@ -34,7 +35,7 @@ def finish_version(out_dir: Path, src: Dataset, steps: list[str]) -> dict[str, A
                 info = src.projects[project_id]
                 p = projects.setdefault(project_id, project_entry(info["name"], info["country"], info["organisation"], info["imagery_url"]))
                 add_tile_to_project(p, x, y)
-    version = src.version + 1
+    version = src.version + 1 if version is None else version
     manifest = write_manifest(
         out_dir,
         projects,
