@@ -1,18 +1,13 @@
-"""What regularising changes: a self-contained HTML report (and the numbers as JSON and CSV) comparing outlines before and after.
+"""What regularising changes in predictions: a self-contained HTML report (and the numbers as JSON and CSV) comparing outlines before and after.
 
-Labels: the labels of `--before` against the labels of `--after`, a dataset version made with the `regular` step (e.g. v0.3 against outputs/v0.4), on the
-tiles both have; without `--after`, the step is applied to the labels of `--before` here (a test before the pipeline has run). `--sample N` picks N random
-tiles of `--before` (seeded by `--seed`; 200 with seed 0 are the tiles the step was tested on).
-
-Predictions: `--predictions PLAIN REGULAR`, two prediction folders (`<root>/predictions/<id>`) of the same model on the same tiles, without and with
-`make-predictions --regularise`, both scored against the labels of `--before` (the labels of each tile come from there).
+`--predictions PLAIN REGULAR`, two prediction folders (`<root>/predictions/<id>`) of the same model on the same tiles, with
+`make-predictions --no-regularise` and without (regular is the default), both scored against the labels of `--labels` (the labels of each tile come from there).
 
 For each set of outlines it reports vertices per building (exterior, closing vertex not counted), orthogonality (polymetrics: share of exterior edges within
 its tolerance of the main axis), area, and against a reference: PQ, SQ, RQ (one-to-one matches at IoU >= 0.5), PoLiS in metres, and pixel IoU and F1 of the
 outlines rasterised on a 512 px grid.
 
-    uv run python scripts/regular_report.py --before v0.3 --sample 200 --predictions outputs/regular_report/sample_predictions/predictions/{plain,regular}
-    uv run python scripts/regular_report.py --before v0.3 --after outputs/v0.4 --out outputs/regular_report_full
+    uv run python scripts/regular_report.py --labels v0.3 --predictions outputs/regular_report/sample_predictions/predictions/{plain,regular}
 """
 
 import argparse
@@ -42,7 +37,6 @@ from PIL import Image
 from rasterio.features import rasterize
 
 from pipeline.layout import Dataset, from_pieces, open_dataset
-from pipeline.steps.regular import regular
 from predictions.geo import mercator, pixels
 from predictions.score import IOU_THRESHOLD, polis
 
@@ -133,29 +127,6 @@ def _row_of(ds: Dataset) -> dict[Key, int]:
 
 def _wkb(buildings) -> list[bytes]:
     return [shapely.to_wkb(b.geometry) for b in buildings]
-
-
-def label_pairs(before: Dataset, after: Dataset | None, rows: list[int]) -> tuple[list[Key], list[list[bytes]], list[list[bytes]]]:
-    """Keys, and the labels before and after of each tile in `rows` of `before` (that `after` has)."""
-    keys, a, b = [], [], []
-    if after is None:
-        for tile in before.tiles(rows):
-            keys.append(tile.meta.key)
-            b.append(_wkb(tile.buildings))
-            a.append(_wkb(regular(tile.image, tile.buildings, tile.meta).buildings))
-        return keys, a, b
-    row_after = _row_of(after)
-    found = {}
-    for row in before.rows(rows):
-        key = (row["project_id"], row["tile_x"], row["tile_y"])
-        if key in row_after:
-            found[key] = _wkb(from_pieces(row["labels"]))
-    by_after = sorted(found, key=row_after.__getitem__)
-    for key, row in zip(by_after, after.rows(row_after[k] for k in by_after), strict=True):
-        keys.append(key)
-        b.append(found[key])
-        a.append(_wkb(from_pieces(row["labels"])))
-    return keys, a, b
 
 
 def prediction_wkb(folder: Path) -> dict[Key, list[bytes]]:
@@ -329,98 +300,63 @@ def write_tiles_csv(path: Path, keys: list[Key], results: list[dict]) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--before", default="v0.3", help="dataset version with the labels before (a tag, hub:<repo>@<revision> or a folder); also the labels the predictions are scored on")
-    parser.add_argument("--after", help="dataset version made with the regular step (default: apply the step to --before here)")
-    parser.add_argument("--sample", type=int, default=0, help="N random tiles of --before (default: all)")
-    parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--predictions", nargs=2, type=Path, metavar=("PLAIN", "REGULAR"), help="prediction folders without and with --regularise")
-    parser.add_argument("--examples", type=int, default=6, help="example tiles per section")
+    parser.add_argument("--labels", default="v0.3", help="dataset version the predictions are scored on (a tag, hub:<repo>@<revision> or a folder)")
+    parser.add_argument("--predictions", nargs=2, type=Path, required=True, metavar=("PLAIN", "REGULAR"), help="prediction folders made with --no-regularise and with the default (regular)")
+    parser.add_argument("--examples", type=int, default=6, help="example tiles")
+    parser.add_argument("--seed", type=int, default=0, help="seed of the example picks")
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--out", type=Path, default=Path("outputs/regular_report"))
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
 
-    before = dataset(args.before)
-    after = dataset(args.after) if args.after else None
-    rows = sorted(random.Random(args.seed).sample(range(len(before)), args.sample)) if args.sample else list(range(len(before)))
-    after_name = args.after or f"{args.before} + regular step"
-    print(f"labels: {len(rows)} tiles of {args.before} against {after_name}", flush=True)
-    keys, a, b = label_pairs(before, after, rows)
-    numbers: dict[str, Any] = {"before": args.before, "after": after_name, "sample": args.sample, "seed": args.seed}
+    before = dataset(args.labels)
+    numbers: dict[str, Any] = {"labels": args.labels}
     sections = []
     with mp.get_context("spawn").Pool(args.workers) as pool:
-        labels = pool.map(compare, [(ai, bi, k[1], k[2]) for ai, bi, k in zip(a, b, keys, strict=True)], chunksize=16)
-        write_tiles_csv(args.out / "labels_tiles.csv", keys, labels)
-        numbers["labels"] = {"before": shape_summary(labels, "b"), "after": shape_summary(labels, "a"), "after_vs_before": score_summary(labels)}
-        removed = sum(r["n_b"] for r in labels) - sum(r["n_a"] for r in labels)
-        cols = {f"before ({args.before})": numbers["labels"]["before"], "after (regular)": {**numbers["labels"]["after"], **numbers["labels"]["after_vs_before"]}}
-        area_ratio = [x / y for r in labels for x, y in [(sum(r["a"]["area"]), sum(r["b"]["area"]))] if y > 0]
+        plain, reg = (prediction_wkb(f) for f in args.predictions)
+        pkeys = sorted(set(plain) & set(reg))
+        truth = labels_of(before, pkeys)
+        pkeys = [k for k in pkeys if k in truth]
+        print(f"predictions: {len(pkeys)} tiles", flush=True)
+        vs_plain = pool.map(compare, [(plain[k], truth[k], k[1], k[2]) for k in pkeys], chunksize=8)
+        vs_reg = pool.map(compare, [(reg[k], truth[k], k[1], k[2]) for k in pkeys], chunksize=8)
+        reg_plain = pool.map(compare, [(reg[k], plain[k], k[1], k[2]) for k in pkeys], chunksize=8)
+        write_tiles_csv(args.out / "predictions_plain_tiles.csv", pkeys, vs_plain)
+        write_tiles_csv(args.out / "predictions_regular_tiles.csv", pkeys, vs_reg)
+        numbers["predictions"] = {
+            "labels": shape_summary(vs_plain, "b"),
+            "plain": shape_summary(vs_plain, "a"),
+            "regular": shape_summary(vs_reg, "a"),
+            "plain_vs_labels": score_summary(vs_plain),
+            "regular_vs_labels": score_summary(vs_reg),
+            "regular_vs_plain": score_summary(reg_plain),
+        }
+        p = numbers["predictions"]
+        cols = {
+            f"labels ({args.labels})": p["labels"],
+            "plain vs labels": {**p["plain"], **p["plain_vs_labels"]},
+            "regular vs labels": {**p["regular"], **p["regular_vs_labels"]},
+            "regular vs plain": {**p["regular"], **p["regular_vs_plain"]},
+        }
         figs = [
-            histograms({"before": _flat(labels, "b", "vertices"), "after": _flat(labels, "a", "vertices")}, "vertices per building", np.arange(3, 41), "vertices (clipped at 40)"),
-            histograms({"before": _flat(labels, "b", "orthogonality"), "after": _flat(labels, "a", "orthogonality")}, "orthogonality per building", np.linspace(0, 1, 21), "share of edges on the main axis"),
-            histograms({"matched buildings": np.array([v for r in labels for v in r["pair_iou"]])}, "IoU of each building with its old outline", np.linspace(0.5, 1, 26), "IoU"),
-            histograms({"tiles with labels": np.array(area_ratio)}, "label area after / before, per tile", np.linspace(0.8, 1.2, 41), "ratio (clipped)"),
+            histograms({"labels": _flat(vs_plain, "b", "vertices"), "plain": _flat(vs_plain, "a", "vertices"), "regular": _flat(vs_reg, "a", "vertices")}, "vertices per building", np.arange(3, 41), "vertices (clipped at 40)"),
+            histograms({"labels": _flat(vs_plain, "b", "orthogonality"), "plain": _flat(vs_plain, "a", "orthogonality"), "regular": _flat(vs_reg, "a", "orthogonality")}, "orthogonality per building", np.linspace(0, 1, 21), "share of edges on the main axis"),
         ]
-        pick = _pick(labels, args.examples, args.seed)
-        pics = images(before, [keys[i] for i in pick])
+        pick = _pick(reg_plain, args.examples, args.seed)
+        pics = images(before, [pkeys[i] for i in pick])
         examples = [
-            example(pics[keys[i]], keys[i], [("before", b[i], "#ff3030"), ("after", a[i], "#00e5ff")], f"{keys[i]}  PQ after vs before {labels[i]['pq']:.3f}, vertices {sum(labels[i]['b']['vertices'])} → {sum(labels[i]['a']['vertices'])}")
+            example(pics[pkeys[i]], pkeys[i], [("labels", truth[pkeys[i]], "#ffd400"), ("plain", plain[pkeys[i]], "#ff3030"), ("regular", reg[pkeys[i]], "#00e5ff")], f"{pkeys[i]}  PQ vs labels: plain {vs_plain[i]['pq'] or 0:.3f}, regular {vs_reg[i]['pq'] or 0:.3f}")
             for i in pick
+            if pkeys[i] in pics
         ]
         sections.append(
-            f"<h2>Labels: {html.escape(args.before)} → {html.escape(after_name)}</h2>"
-            f"<p class=note>The after outlines are scored against the before outlines as the reference. {removed:,} of {numbers['labels']['before']['buildings']:,} buildings were removed (slivers under the recipe's minimum area, or covered by others).</p>"
+            f"<h2>Predictions: {html.escape(args.predictions[0].name)} vs {html.escape(args.predictions[1].name)}</h2>"
+            f"<p class=note>{html.escape(str(args.predictions[0]))} and {html.escape(str(args.predictions[1]))}, scored against the labels of {html.escape(args.labels)}. The pixel IoU here is of the polygons, not the mask channel (which regularising does not change).</p>"
             + _table(cols, SHAPE + SCORE)
             + "".join(f"<img src='data:image/png;base64,{f}'>" for f in figs)
-            + "<h3>Examples (red before, cyan after; the first ones changed most)</h3>"
+            + "<h3>Examples (yellow labels, red plain, cyan regular; the first ones changed most)</h3>"
             + "".join(f"<img src='data:image/png;base64,{e}'>" for e in examples)
         )
-
-        if args.predictions:
-            plain, reg = (prediction_wkb(f) for f in args.predictions)
-            pkeys = sorted(set(plain) & set(reg))
-            truth = labels_of(before, pkeys)
-            pkeys = [k for k in pkeys if k in truth]
-            print(f"predictions: {len(pkeys)} tiles", flush=True)
-            vs_plain = pool.map(compare, [(plain[k], truth[k], k[1], k[2]) for k in pkeys], chunksize=8)
-            vs_reg = pool.map(compare, [(reg[k], truth[k], k[1], k[2]) for k in pkeys], chunksize=8)
-            reg_plain = pool.map(compare, [(reg[k], plain[k], k[1], k[2]) for k in pkeys], chunksize=8)
-            write_tiles_csv(args.out / "predictions_plain_tiles.csv", pkeys, vs_plain)
-            write_tiles_csv(args.out / "predictions_regular_tiles.csv", pkeys, vs_reg)
-            numbers["predictions"] = {
-                "labels": shape_summary(vs_plain, "b"),
-                "plain": shape_summary(vs_plain, "a"),
-                "regular": shape_summary(vs_reg, "a"),
-                "plain_vs_labels": score_summary(vs_plain),
-                "regular_vs_labels": score_summary(vs_reg),
-                "regular_vs_plain": score_summary(reg_plain),
-            }
-            p = numbers["predictions"]
-            cols = {
-                f"labels ({args.before})": p["labels"],
-                "plain vs labels": {**p["plain"], **p["plain_vs_labels"]},
-                "regular vs labels": {**p["regular"], **p["regular_vs_labels"]},
-                "regular vs plain": {**p["regular"], **p["regular_vs_plain"]},
-            }
-            figs = [
-                histograms({"labels": _flat(vs_plain, "b", "vertices"), "plain": _flat(vs_plain, "a", "vertices"), "regular": _flat(vs_reg, "a", "vertices")}, "vertices per building", np.arange(3, 41), "vertices (clipped at 40)"),
-                histograms({"labels": _flat(vs_plain, "b", "orthogonality"), "plain": _flat(vs_plain, "a", "orthogonality"), "regular": _flat(vs_reg, "a", "orthogonality")}, "orthogonality per building", np.linspace(0, 1, 21), "share of edges on the main axis"),
-            ]
-            pick = _pick(reg_plain, args.examples, args.seed)
-            pics = images(before, [pkeys[i] for i in pick])
-            examples = [
-                example(pics[pkeys[i]], pkeys[i], [("labels", truth[pkeys[i]], "#ffd400"), ("plain", plain[pkeys[i]], "#ff3030"), ("regular", reg[pkeys[i]], "#00e5ff")], f"{pkeys[i]}  PQ vs labels: plain {vs_plain[i]['pq'] or 0:.3f}, regular {vs_reg[i]['pq'] or 0:.3f}")
-                for i in pick
-                if pkeys[i] in pics
-            ]
-            sections.append(
-                f"<h2>Predictions: {html.escape(args.predictions[0].name)} vs {html.escape(args.predictions[1].name)}</h2>"
-                f"<p class=note>{html.escape(str(args.predictions[0]))} and {html.escape(str(args.predictions[1]))}, scored against the labels of {html.escape(args.before)}. The pixel IoU here is of the polygons, not the mask channel (which regularising does not change).</p>"
-                + _table(cols, SHAPE + SCORE)
-                + "".join(f"<img src='data:image/png;base64,{f}'>" for f in figs)
-                + "<h3>Examples (yellow labels, red plain, cyan regular; the first ones changed most)</h3>"
-                + "".join(f"<img src='data:image/png;base64,{e}'>" for e in examples)
-            )
 
     (args.out / "metrics.json").write_text(json.dumps(numbers, indent=1))
     page = f"<!doctype html><meta charset=utf-8><title>What regularising changes</title><style>{CSS}</style><h1>What regularising changes</h1>" + "".join(sections)

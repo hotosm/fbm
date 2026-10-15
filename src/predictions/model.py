@@ -35,7 +35,7 @@ class PredictionModel(ABC):
     channel_names: ClassVar[dict[str, str]] = {}  # what the viewer calls a channel that holds something else than its slot is named for ({"contact": "vector pull"})
     grid: ClassVar[int] = SIZE  # px per side at which `instances` finds the buildings (the model's native output size)
     simplify_px: ClassVar[float] = 1.0  # polygon simplification in px of that grid: about 1 removes the staircase of a pixel outline
-    regularise: regular.Settings | None = None  # regular outlines (squared walls, round huts) instead of simplified pixel outlines: `make-predictions --regularise`
+    regularise: regular.Settings | None = None  # regular outlines (squared walls, round huts) instead of simplified pixel outlines: `make-predictions` sets it unless `--no-regularise`
 
     @classmethod
     def add_arguments(cls, parser: argparse.ArgumentParser) -> None:

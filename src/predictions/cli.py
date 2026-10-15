@@ -39,7 +39,7 @@ def _parser() -> argparse.ArgumentParser:
     common.add_argument("--model-id", help="key of the model in the manifest (default: the id)")
     common.add_argument("--trained-on", help="key of the dataset the model was trained on, in the manifest's `datasets` (default: the dataset it runs on)")
     common.add_argument("--labels", help="where the scores' labels come from: a version like v0.1, hub:<repo>@<revision>, or a folder (default: the newest version tag of the dataset)")
-    common.add_argument("--regularise", action="store_true", help="regular polygons: sub-pixel walls snapped square to each building's axis, round huts kept round, no overlaps (predictions.regular)")
+    common.add_argument("--regularise", action=argparse.BooleanOptionalAction, default=True, help="regular polygons: sub-pixel walls snapped square to each building's axis, round huts kept round, no overlaps (predictions.regular); --no-regularise keeps the simplified pixel outlines (default: regular)")
     common.add_argument("--no-score", action="store_true", help="do not score the set against the labels (see predictions.score)")
     common.add_argument("--no-verify", action="store_true", help="skip reading the files back")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
