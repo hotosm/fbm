@@ -10,7 +10,7 @@ def quiet_log(tmp_path) -> RunLog:
 def test_a_probability_moves_by_an_amount_and_stays_inside_the_range():
     assert moved(0.28, 0.1) == 0.38
     assert moved(0.9, 0.2) == 0.95
-    assert moved(0.1, -0.2) == 0.05
+    assert moved(0.1, -0.2) == 0.01
 
 
 def test_a_count_moves_by_a_share_of_itself_and_stays_positive():

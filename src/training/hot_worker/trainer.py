@@ -242,6 +242,7 @@ class Trainer:
             epoch=epoch + 1,
             step=steps,
             loss=round(value, 4),
+            lr=self.optimizer.param_groups[0]["lr"],
             samples_per_s=round(samples_per_s, 1),
             window_s=round(seconds, 2),
             data_wait_frac=round(window.loader_wait / seconds, 3),

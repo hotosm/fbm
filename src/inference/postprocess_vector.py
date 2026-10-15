@@ -18,9 +18,11 @@ _K3 = np.ones((3, 3), np.uint8)
 
 @dataclass(frozen=True)
 class Settings:
-    footprint_interior: float = 0.28  # interior probability that already counts as building
-    footprint_border: float = 0.30  # perimeter probability that counts as building when it touches the interior
-    flow_steps: int = 60  # px a pixel may travel along the vectors (one per step)
+    # the defaults are about where the weighted sweeps of the v0.3 models ended (ViT-S 0.83 / 0.05 / 162 / 12, ViT-B 0.83 / 0.05 / 101 / 12);
+    # the v0.2-vector model was published with 0.28 / 0.30 / 60 / 12
+    footprint_interior: float = 0.83  # interior probability that already counts as building
+    footprint_border: float = 0.05  # perimeter probability that counts as building when it touches the interior
+    flow_steps: int = 130  # px a pixel may travel along the vectors (one per step)
     flow_min_px: int = 12  # pixels whose paths end in the same place that make a building
     min_instance_area: int = 25  # px, smaller instances are dropped
 

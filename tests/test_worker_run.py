@@ -4,7 +4,7 @@ import pytest
 import torch
 from hot_worker.cli import train
 from hot_worker.config import Config
-from hot_worker.data import SHARP, load_split, load_windowed
+from hot_worker.data import SHARP, load_windowed, training_sample
 from hot_worker.model import Decoder, Networks
 from hot_worker.runlog import RunLog
 from hot_worker.trainer import SlowHost, Trainer, seed_everything
@@ -16,7 +16,8 @@ EXPECTED_FILES = {
 
 
 def splits(cfg: Config):
-    return load_windowed(cfg, cfg.train_split), load_split(cfg, cfg.val_split)
+    train = load_windowed(cfg, cfg.train_split)
+    return train, training_sample(train, cfg.val_tiles, cfg.seed)
 
 
 @pytest.fixture
@@ -29,7 +30,7 @@ def setup(tmp_path):
     def make(**changes) -> tuple[Config, Networks, RunLog]:
         settings = {
             "dataset": str(tmp_path / "data"), "work": tmp_path / "work", "out": out, "img_size": SIZE, "batch_size": 4, "procs": 2,
-            "device": "cpu", "epochs": 2, "pq_tiles": 4, "train_split": "train",
+            "device": "cpu", "epochs": 2, "val_tiles": 4, "train_split": "train", "warmup_steps": 1,
         }  # fmt: skip
         cfg = Config(**{**settings, **changes})
         seed_everything(0)

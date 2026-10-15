@@ -29,10 +29,10 @@ MIN_GAIN = 1e-4  # panoptic quality that a change has to add to be kept
 
 
 def moved(value: float, step: float) -> float:
-    """A setting moved by `step`: a count by a share of itself, a probability by an amount, kept within [.05, .95]."""
+    """A setting moved by `step`: a count by a share of itself, a probability by an amount, kept within [.01, .95]."""
     if isinstance(value, int):
         return max(1, round(value * (1 + 2 * step)))
-    return round(min(max(value + step, 0.05), 0.95), 3)
+    return round(min(max(value + step, 0.01), 0.95), 3)  # the sweeps of the v0.3 models all ended at the old floor of .05 for the border
 
 
 def tune(
@@ -104,7 +104,7 @@ class Validator:
         """The mean loss over the split, and its metrics: pixel IoU and F1, the loss parts, the timing and the panoptic quality."""
         started = time.time()
         self.nets.decoder.eval()
-        pq_tiles = self._pq_tile_count(tiles)
+        pq_tiles = len(tiles)
         if self._maps is None or len(self._maps) != pq_tiles:
             self._maps = shared_array(np.float32, (pq_tiles, OUTPUTS, self.cfg.img_size, self.cfg.img_size))
         pixels = PixelMetrics()
@@ -137,13 +137,13 @@ class Validator:
 
     @torch.no_grad()
     def sweep(self, tiles: Tiles) -> tuple[Thresholds, Score, list[dict[str, Any]]]:
-        """Tune the watershed settings on the validation tiles, to see how much panoptic quality the defaults cost.
+        """Tune the watershed settings on the tiles validated on, to see how much panoptic quality the defaults cost.
 
         The maps of the model are kept as uint8. The winner is optimistic: it is picked on the tiles it is scored on.
         """
         self.nets.decoder.eval()
         self._maps = None  # the float maps of the validation pass are 4 times the size of the uint8 ones below
-        count = self._pq_tile_count(tiles)
+        count = len(tiles)
         maps = shared_array(np.uint8, (count, OUTPUTS, self.cfg.img_size, self.cfg.img_size))
         done = 0
         for images, targets in self.batches(tiles):
@@ -172,7 +172,3 @@ class Validator:
             maps[done : done + len(images)] = np.rint(torch.sigmoid(self.logits(images)).cpu().numpy() * 255)
             done += len(images)
         return maps
-
-    def _pq_tile_count(self, tiles: Tiles) -> int:
-        """The tiles that get a panoptic quality: the first cfg.pq_tiles of the split, or all of them."""
-        return min(len(tiles), self.cfg.pq_tiles or len(tiles))

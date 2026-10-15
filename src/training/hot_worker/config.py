@@ -32,8 +32,10 @@ class Config:
     out_repo: str | None = option(None, "hub repo (created private) that gets runs/<run-id>/ at the end")
     revision: str | None = option(None, "dataset tag or commit")
     train_split: str = option("train+validation+test", "the splits to train on, joined with + (all of them: nothing is held out)")
-    val_split: str = option(
-        "validation", "the split whose loss and metrics are logged; it is in the training data unless --train-split leaves it out"
+    val_tiles: int = option(
+        2000,
+        "training tiles whose loss and panoptic quality are logged after each epoch: a fixed sample, drawn in proportion to the"
+        " weights of their projects (every tile is trained on, so this measures fit, not generalisation)",
     )
     seed: int = option(0, "the weights, the shuffling and the augmentation draws; the GPU kernels are still not deterministic")
     epochs: int = option(15, "epochs")
@@ -50,7 +52,6 @@ class Config:
     )
     img_size: int = option(512, "px; the images are this large when the ViT sees them (a multiple of 16)")
     limit: int = option(0, "the first N tiles of each split, for a smoke test; 0 = all")
-    pq_tiles: int = option(2000, "validation tiles that get a panoptic quality, which is CPU work; 0 = all")
     border_radius: float = option(2.0, "px; the border target falls from 1 on the outline to 0 this far away, on both sides")
     interior_margin: float = option(1.0, "px; the interior target stops this far inside the outline")
     context: str | None = option(
