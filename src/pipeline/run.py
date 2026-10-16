@@ -26,6 +26,8 @@ that were kept, ready for `scripts/upload_hf.py`:
                              the dropped tiles are the ones missing from the version
   cells.csv                  every copy of every shared cell: key, split, dropped_by, and the cell steps' info as JSON
   final.csv                  one row per kept tile: key, the final steps' confidence and info as JSON
+  ignore.parquet             the areas of tiles that training leaves out of the loss, where the labels likely miss a
+                             building (`pipeline.steps.missing`): project_id, tile_x, tile_y, ignore (WKB, lon/lat)
 A tile is identified by its key (project_id, tile_x, tile_y): the tile name repeats across projects.
 
 The steps work on one tile at a time; once every tile is done, `pipeline.realign` moves the labels by the shifts the
@@ -67,6 +69,7 @@ from pipeline.realign import realign
 from pipeline.refine import Ensemble
 from pipeline.steps.align_shift import AlignShift
 from pipeline.steps.mexico_hurricane_filter import MexicoHurricaneFilter
+from pipeline.steps.missing import Missing
 from pipeline.steps.nested import nested
 from pipeline.steps.nodata import nodata
 
@@ -88,9 +91,9 @@ def default_cell_steps(predictions: PredictionSet) -> list[CellStep]:
     return []
 
 
-def default_final_steps() -> list[Step]:
-    """The steps that run last, on every kept tile with its labels where they end up."""
-    return [nodata]  # last: a shift could otherwise move a label back onto the padding
+def default_final_steps(predictions: PredictionSet) -> list[Step]:
+    """The steps that run last, on every kept tile with its labels where they end up; `missing` compares them with `predictions`."""
+    return [Missing(predictions), nodata]  # nodata last: a shift could otherwise move a label back onto the padding
 
 
 def _name(step: Step | CellStep) -> str:
@@ -193,7 +196,7 @@ def run(
     ds = dataset(source)
     steps = default_steps(PredictionSet(), ds.projects) if steps is None else steps
     cell_steps = default_cell_steps(PredictionSet()) if cell_steps is None else cell_steps
-    final_steps = default_final_steps() if final_steps is None else final_steps
+    final_steps = default_final_steps(PredictionSet()) if final_steps is None else final_steps
     (out_dir / "stage" / "tiles").mkdir(parents=True, exist_ok=True)
     todo = ds.rows_by_file(range(len(ds)) if rows is None else sorted(rows))
     as_is = [(file, file_rows) for file, file_rows in todo if ds.files[file]["split"] in KEEP_AS_IS]
@@ -249,7 +252,7 @@ def main() -> None:
     args = parser.parse_args()
     ds = dataset(args.dataset)
     predictions = PredictionSet(args.predictions)
-    steps, cell_steps, final_steps = default_steps(predictions, ds.projects), default_cell_steps(predictions), default_final_steps()
+    steps, cell_steps, final_steps = default_steps(predictions, ds.projects), default_cell_steps(predictions), default_final_steps(predictions)
     if args.steps is not None:
         by_name = {_name(s): s for s in [*steps, *cell_steps, *final_steps]}
         unknown = set(args.steps.split(",")) - by_name.keys()

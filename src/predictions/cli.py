@@ -21,6 +21,7 @@ from predictions.model import REGISTRY
 from predictions.run import run, worker_pool
 from predictions.score import Labels, describe, label_dataset, label_source, score_set
 from predictions.tiles import TileStream
+from predictions.tta import TRANSFORMS
 from predictions.verify import verify
 
 DEFAULT_DATASET = "hub:LundAISociety/hot-building-segmentation@v0.0"
@@ -40,6 +41,7 @@ def _parser() -> argparse.ArgumentParser:
     common.add_argument("--trained-on", help="key of the dataset the model was trained on, in the manifest's `datasets` (default: the dataset it runs on)")
     common.add_argument("--labels", help="where the scores' labels come from: a version like v0.1, hub:<repo>@<revision>, or a folder (default: the newest version tag of the dataset)")
     common.add_argument("--regularise", action=argparse.BooleanOptionalAction, default=True, help="regular polygons: sub-pixel walls snapped square to each building's axis, round huts kept round, no overlaps (predictions.regular); --no-regularise keeps the simplified pixel outlines (default: regular)")
+    common.add_argument("--tta", type=int, choices=sorted(TRANSFORMS), default=2, help="average the maps over this many turned and mirrored copies of each tile (predictions.tta); costs that many times the model's time; 1 is a single plain pass (default: 2, the tile and its mirror)")
     common.add_argument("--no-score", action="store_true", help="do not score the set against the labels (see predictions.score)")
     common.add_argument("--no-verify", action="store_true", help="skip reading the files back")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -86,6 +88,7 @@ def main(argv: list[str] | None = None) -> None:
     model = REGISTRY[args.model].from_args(args)
     if args.regularise:
         model.regularise = regular.DEFAULT
+    model.tta = args.tta
     with worker_pool(model, args.workers) as pool:  # before the dataset is opened: reading parquet starts threads
         dataset = open_dataset(args.dataset)
         stream = TileStream(dataset, args.sample)

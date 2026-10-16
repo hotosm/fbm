@@ -2,12 +2,15 @@
 
 The validation split is read tile by tile (`Tiles`). The training split is read through windows (`WindowedTiles`): each sample
 is a view of the map around a tile that is shifted, zoomed and rotated at random, made from that tile and its neighbours.
+With `--ignore`, the areas of the dataset's `ignore.parquet` (where the labels likely miss a building, see the pipeline step
+`missing`) are not valid in a window, like the pixels that see no tile: the loss leaves them out.
 """
 
 import faulthandler
 import os
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from itertools import chain
+from pathlib import Path
 from typing import Any, NamedTuple
 
 import cv2
@@ -17,6 +20,9 @@ import torch
 import torch.nn.functional as F
 from datasets import Dataset as HFDataset
 from datasets import Image, concatenate_datasets, load_dataset
+from huggingface_hub import hf_hub_download
+from shapely import wkb
+from shapely.geometry.base import BaseGeometry
 from torch import Tensor
 from torch.utils.data import DataLoader, Dataset
 
@@ -46,6 +52,7 @@ from .windows import (
 STORE = 256  # tiles are kept at this size, the native one; a validation batch is scaled up on the GPU, a training image is rendered at the size of the model's input
 SHARP = 512  # the size of the tiles of the context: the same z19 tile from imagery twice as sharp
 COLUMNS = ("tile_x", "tile_y", "image", "labels")
+IGNORE_FILE = "ignore.parquet"  # next to the manifest: project_id, tile_x, tile_y, ignore (WKB polygons, lon/lat)
 
 type Key = tuple[int, int, int]  # project_id, tile_x, tile_y
 
@@ -70,6 +77,34 @@ def _keys(ds: HFDataset, rows: Iterable[int]) -> list[Key]:
     """(project_id, tile_x, tile_y) of the rows."""
     columns = ds.select_columns(["project_id", "tile_x", "tile_y"])[[int(i) for i in rows]]
     return list(zip(columns["project_id"], columns["tile_x"], columns["tile_y"], strict=True))
+
+
+def load_ignore(cfg: Config) -> dict[Key, list[bytes]]:
+    """The ignore areas of the dataset's tiles, by key: WKB polygons in lon/lat. A dataset without the file is an error, as
+    `--ignore` asks for it."""
+    local = Path(cfg.dataset)
+    if local.is_dir():
+        path = local / IGNORE_FILE
+    else:
+        path = Path(hf_hub_download(cfg.dataset, IGNORE_FILE, repo_type="dataset", revision=cfg.revision, cache_dir=str(cfg.work / "hf")))
+    table = HFDataset.from_parquet(str(path), cache_dir=str(cfg.work / "hf"))
+    columns = (table[c] for c in ("project_id", "tile_x", "tile_y", "ignore"))
+    return {(p, x, y): areas for p, x, y, areas in zip(*columns, strict=True) if areas}
+
+
+def paint(polygons: Iterable[BaseGeometry], size: int) -> np.ndarray:
+    """(size, size) bool: the pixels inside one of `polygons` (in pixels of the image, centres at i + .5), with their holes
+    filled; cv2 counts the pixels on the outline too, so an area comes out up to a pixel larger, which is the safe side."""
+    out = np.zeros((size, size), np.uint8)
+    rings = [
+        np.round((np.asarray(part.exterior.coords) - 0.5) * 16).astype(np.int32)  # cv2's pixel centres are at integers; 4 bits of sub-pixel
+        for polygon in polygons
+        for part in shapely.get_parts(polygon)
+        if part.geom_type == "Polygon" and not part.is_empty
+    ]
+    if rings:
+        cv2.fillPoly(out, rings, 1, shift=4)
+    return out.astype(bool)
 
 
 class Tiles(Dataset[tuple[Tensor, Tensor]]):
@@ -130,6 +165,7 @@ class WindowedTiles(Dataset[tuple[Tensor, Tensor, Tensor, Tensor]]):
         ranges: Ranges,
         weights: dict[int, Weights],
         context: Context | None,
+        ignore: Mapping[Key, Sequence[bytes]] | None = None,
     ) -> None:
         self.ds = ds
         self.indices = indices
@@ -137,6 +173,7 @@ class WindowedTiles(Dataset[tuple[Tensor, Tensor, Tensor, Tensor]]):
         self.ranges = ranges
         self.weights = weights
         self.context = context
+        self.ignore = ignore  # the ignore areas by tile key (`load_ignore`), or None
         self.keys = _keys(ds, indices)
         self.row_of = {key: int(row) for key, row in zip(self.keys, indices, strict=True)}  # the tiles a window may look at: this split's
         self._rng: np.random.Generator | None = None
@@ -184,7 +221,12 @@ class WindowedTiles(Dataset[tuple[Tensor, Tensor, Tensor, Tensor]]):
         image = render_image(window, images, size, per_tile)
         targets = self._targets(window, rows)
         weights = np.array(self.weights.get(project, NEUTRAL), np.float32)
-        return Sample(image, targets, seen_pixels(window, seen, size).astype(np.uint8), weights, per_tile == SHARP)
+        valid = seen_pixels(window, seen, size)
+        if self.ignore:
+            areas = [to_pixels(wkb.loads(area), window, size) for tile in seen for area in self.ignore.get((project, *tile), ())]
+            if areas:
+                valid &= ~paint(areas, size)
+        return Sample(image, targets, valid.astype(np.uint8), weights, per_tile == SHARP)
 
     def _targets(self, window: Window, rows: dict[TileXY, dict[str, Any]]) -> np.ndarray:
         """The target maps of the window, from the labels of the tiles in `rows`, which are the tiles it sees."""
@@ -230,7 +272,7 @@ def load_windowed(cfg: Config, split: str) -> WindowedTiles:
         Context(concatenate_datasets([_load(cfg, source, "train", None) for source in cfg.context.split(",")])) if cfg.context else None
     )
     ranges = Ranges(shift=cfg.shift, min_side=cfg.min_side, max_side=cfg.max_side, max_angle=cfg.max_angle, mirror=cfg.mirror)
-    return WindowedTiles(ds, _indices(ds, cfg), cfg, ranges, weights, context)
+    return WindowedTiles(ds, _indices(ds, cfg), cfg, ranges, weights, context, load_ignore(cfg) if cfg.ignore else None)
 
 
 def _init_worker(_: int) -> None:

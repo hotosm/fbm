@@ -19,6 +19,7 @@ class Watershed(ABC):
     outputs: ClassVar[int]  # maps the decoder predicts
     channel_names: ClassVar[dict[str, str]] = {}  # what the viewer calls the stored channels that hold something else than their slot is named for
     module: ClassVar[ModuleType]  # the code that finds the buildings, for the provenance
+    vectors: ClassVar[tuple[int, int] | None] = None  # the maps that are the x and y of a vector, if any
 
     @classmethod
     @abstractmethod
@@ -77,6 +78,7 @@ class Vector(Watershed):
     """Interior, perimeter and the vector from each pixel towards its building's centre, followed to find the buildings."""
 
     name, outputs, module = "vector", 4, postprocess_vector
+    vectors: ClassVar[tuple[int, int] | None] = (2, 3)
     # the format has no channels for a vector: the third slot holds how hard it pulls, which peaks at a building's centre like a depth map
     channel_names: ClassVar[dict[str, str]] = {"contact": "vector pull"}
 

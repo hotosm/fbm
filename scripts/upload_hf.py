@@ -34,7 +34,8 @@ def main() -> None:
     if tag in tags and not args.replace_tag:
         parser.error(f"tag {tag} already exists; pass --replace-tag to move it")
 
-    added = sorted([*tile_files, "manifest.json", "README.md"])
+    extras = [f for f in ("ignore.parquet",) if (args.folder / f).exists()]  # the areas training leaves out (pipeline.steps.missing)
+    added = sorted([*tile_files, "manifest.json", "README.md", *extras])
     # everything else in the repo goes in the same commit (the .gitattributes that makes the hub store the shards stays)
     removed = sorted(f for f in api.list_repo_files(DATASET_REPO, repo_type="dataset") if f not in added and f != ".gitattributes")
     print(f"target: {DATASET_REPO} (dataset), tag {tag}")

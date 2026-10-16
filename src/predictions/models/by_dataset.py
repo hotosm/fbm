@@ -25,6 +25,7 @@ class ByDataset(PredictionModel):
     def __init__(self, weights: Weights, watershed: Watershed):
         self.weights, self.watershed = weights, watershed
         self.channel_names = watershed.channel_names
+        self.vector_work = watershed.vectors  # `work` is the decoder's maps as they are
 
     @classmethod
     def add_arguments(cls, parser: argparse.ArgumentParser) -> None:

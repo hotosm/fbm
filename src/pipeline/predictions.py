@@ -33,9 +33,9 @@ class PredictionSet:
         self.id, self.repo, self.revision = prediction_id, repo, revision
 
     @cached_property
-    def _tiles(self) -> tuple[dict[tuple[int, int, int], int], np.ndarray, pa.BinaryArray, np.ndarray]:
+    def _tiles(self) -> tuple[dict[tuple[int, int, int], int], np.ndarray, pa.BinaryArray, np.ndarray, np.ndarray]:
         """Row of each tile key, and the buildings of all tiles as one flat WKB array (and whether the tile border cut
-        each) with the offsets that cut it per tile. The WKB stays in arrow's buffers, a fraction of the memory of a
+        each, and its score) with the offsets that cut it per tile. The WKB stays in arrow's buffers, a fraction of the memory of a
         Python object per building, and is read per tile."""
         path = hf_hub_download(self.repo, f"predictions/{self.id}/polygons.parquet", repo_type="dataset", revision=self.revision)
         table = pq.read_table(path, columns=["project_id", "tile_x", "tile_y", "instances"])
@@ -43,7 +43,8 @@ class PredictionSet:
         instances = table["instances"].combine_chunks()
         wkb = pc.struct_field(instances.values, "geometry")
         clipped = pc.struct_field(instances.values, "is_clipped").to_numpy(zero_copy_only=False)
-        return {key: row for row, key in enumerate(keys)}, instances.offsets.to_numpy(), wkb, clipped
+        score = pc.struct_field(instances.values, "score").to_numpy(zero_copy_only=False)
+        return {key: row for row, key in enumerate(keys)}, instances.offsets.to_numpy(), wkb, clipped, score
 
     def __getstate__(self) -> dict:
         """Without the loaded polygons, so a set sent to a worker process is small; the worker loads them itself."""
@@ -58,11 +59,21 @@ class PredictionSet:
 
     def pieces(self, key: tuple[int, int, int]) -> tuple[list[BaseGeometry], list[bool]]:
         """The buildings on tile `key` as `buildings` gives them, and for each whether the tile border cut it."""
-        rows, offsets, wkb, clipped = self._tiles
+        start, end = self._span(key)
+        _, _, wkb, clipped, _ = self._tiles
+        return list(shapely.from_wkb(wkb[start:end].to_numpy(zero_copy_only=False))), [bool(c) for c in clipped[start:end]]
+
+    def scored(self, key: tuple[int, int, int]) -> tuple[list[BaseGeometry], list[float]]:
+        """The buildings on tile `key` as `buildings` gives them, and the model's score of each (its mean probability)."""
+        start, end = self._span(key)
+        _, _, wkb, _, score = self._tiles
+        return list(shapely.from_wkb(wkb[start:end].to_numpy(zero_copy_only=False))), [float(s) for s in score[start:end]]
+
+    def _span(self, key: tuple[int, int, int]) -> tuple[int, int]:
+        rows, offsets, *_ = self._tiles
         if key not in rows:
             raise KeyError(f"prediction set {self.id!r} has no tile {key}: make predictions for this dataset version first")
-        start, end = offsets[rows[key]], offsets[rows[key] + 1]
-        return list(shapely.from_wkb(wkb[start:end].to_numpy(zero_copy_only=False))), [bool(c) for c in clipped[start:end]]
+        return int(offsets[rows[key]]), int(offsets[rows[key] + 1])
 
     def mask(self, meta: TileMeta) -> np.ndarray:
         """True where the model sees a building, on the pixel grid of the tile."""

@@ -51,6 +51,7 @@ ap.add_argument("--fallback-secure", action=argparse.BooleanOptionalAction, defa
 ap.add_argument("--min-vcpu", type=int, default=16, help="RunPod: vCPUs per GPU wanted; the targets are computed on the CPU in the loader workers. 12 and 8 are tried when nothing has that many"); ap.add_argument("--budget", type=float, default=10, help="RunPod: dollars the pod may cost; the job is stopped before that (pod price x time, setup included)")
 ap.add_argument("--runpod-image", default="runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu22.04"); ap.add_argument("--pod-disk-gb", type=int, default=60)
 ap.add_argument("--runpod", action="store_true", help=argparse.SUPPRESS)  # RunPod is the default now; kept so old command lines are not passed on to the worker, which would stop on it after the pod is already billing
+ap.add_argument("--resume-from", help="RunPod: an earlier run (trn-..., a folder in outputs/runpod) to continue from its last finished epoch: its out/resume.pt is copied to the pod. --epochs is the total, not the epochs added")
 ap.add_argument("--dry-run", action="store_true", help="print the plan, run nothing")
 ap.add_argument("--reap", action="store_true", help="list the leftover pods of runs (trn-*) and delete them")
 ap.add_argument("--watchdog", help=argparse.SUPPRESS); ap.add_argument("--parent", type=int, help=argparse.SUPPRESS); ap.add_argument("--deadline", type=float, help=argparse.SUPPRESS)
@@ -309,6 +310,9 @@ def connect(pod, keydir, hours):
 
 def restore(box, outdir):
     """copy the resume files an earlier pod left in outdir to this one; whether there were any"""
+    if not (outdir / "out" / "resume.pt").exists() and A.resume_from:  # nothing of this run yet: start from the earlier run's last epoch
+        if not (out_root() / A.resume_from / "out" / "resume.pt").exists(): raise RuntimeError(f"no out/resume.pt in {out_root() / A.resume_from}")
+        outdir = out_root() / A.resume_from
     files = [f for f in (outdir / "out" / n for n in RESUME_FILES) if f.exists()]
     if not any(f.name == "resume.pt" for f in files): return False
     buf = io.BytesIO()

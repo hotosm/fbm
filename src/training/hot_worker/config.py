@@ -49,6 +49,9 @@ class Config:
         None, "dataset of sharper images of the tiles (build-context): a folder or a hub repo; several, joined with a comma"
     )
     project_weights: Path | None = option(None, "json file of loss weights per project (project_weights.json)")
+    ignore: bool = option(
+        False, "leave the areas of the dataset's ignore.parquet (buildings the labels likely miss, pipeline step `missing`) out of the loss"
+    )
     shift: float = option(0.25, "tiles; how far the window of a training image may be moved against its tile, in x and in y")
     min_side: float = option(0.84, "tiles; the smallest window, a crop (0.84 is a crop of 70% of the area)")
     max_side: float = option(1.5, "tiles; the largest window, zooming out")

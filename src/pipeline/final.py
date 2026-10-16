@@ -3,7 +3,9 @@
 A final step is a tile step (`pipeline.base.Step`) that must see the labels where they end up, such as `nodata`, which
 cuts labels out of the no-data padding: run before the labels are moved, a shift could put a label back onto it. Final
 steps change labels but never drop a tile. A file whose labels no step changed is left as it is. `final.csv` has a row
-per tile: key, <step>_confidence..., <step>_info... as in results.csv.
+per tile: key, <step>_confidence..., <step>_info... as in results.csv. The `ignore` areas the steps give (see
+`pipeline.steps.missing`) are cut to the tile and written to `ignore.parquet`, a row per tile that has any, sorted by key;
+the tile files do not change for them, so the dataset's schema stays the same.
 """
 
 import csv
@@ -13,10 +15,13 @@ from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+import shapely
 
 from pipeline.base import Step
 from pipeline.cells import _tile
-from pipeline.layout import BUILDING, KEY, SCHEMA, to_pieces, write_part
+from pipeline.layout import BUILDING, KEY, SCHEMA, clip_to_tile, to_pieces, write_part
+
+IGNORE_SCHEMA = pa.schema([("project_id", pa.int32()), ("tile_x", pa.int32()), ("tile_y", pa.int32()), ("ignore", pa.list_(pa.binary()))])
 
 
 def run_final(out_dir: Path, steps: list[Step]) -> int:
@@ -26,18 +31,21 @@ def run_final(out_dir: Path, steps: list[Step]) -> int:
         return 0
     names = [step.__module__.rsplit(".", 1)[-1] for step in steps]
     rows_out = [["project_id", "tile_x", "tile_y", *(f"{n}_confidence" for n in names), *(f"{n}_info" for n in names)]]
-    changed = 0
+    changed, ignored = 0, []
     for path in sorted((out_dir / "tiles").glob("*.parquet")):
         table = pq.read_table(path)
         labels, file_changed = [], False
         for row in table.select([*KEY, "image", "labels"]).to_pylist():
             tile = _tile(row, path.stem.split("-")[0])
-            buildings, confidences, infos = tile.buildings, [], []
+            buildings, confidences, infos, ignore = tile.buildings, [], [], []
             for step in steps:
                 result = step(tile.image, buildings, tile.meta)
                 buildings = result.buildings
                 confidences.append(result.confidence)
                 infos.append(json.dumps(result.info))
+                ignore += [g for g in (clip_to_tile(a, tile.meta.tile_x, tile.meta.tile_y) for a in result.ignore) if g is not None]
+            if ignore:
+                ignored.append({**dict(zip(KEY, tile.meta.key, strict=True)), "ignore": [shapely.to_wkb(g) for g in ignore]})
             pieces = to_pieces(buildings, tile.meta.tile_x, tile.meta.tile_y) if buildings is not tile.buildings else row["labels"]
             if pieces != row["labels"]:
                 file_changed = True
@@ -50,4 +58,10 @@ def run_final(out_dir: Path, steps: list[Step]) -> int:
             os.replace(path.with_suffix(".tmp"), path)
     with (out_dir / "final.csv").open("w", newline="") as f:
         csv.writer(f).writerows(rows_out)
+    if ignored:
+        table = pa.Table.from_pylist(ignored, schema=IGNORE_SCHEMA).sort_by([(k, "ascending") for k in KEY])
+        pq.write_table(table, out_dir / "ignore.tmp")
+        os.replace(out_dir / "ignore.tmp", out_dir / "ignore.parquet")
+    else:
+        (out_dir / "ignore.parquet").unlink(missing_ok=True)
     return changed

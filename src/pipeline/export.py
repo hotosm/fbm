@@ -94,6 +94,14 @@ def write_card(hf_dir: Path, manifest: dict[str, Any]) -> None:
         "  `image` is the picture and `labels` lists the buildings on the tile:",
         "  `osm_id`, `geometry` (WKB polygon, lon/lat, cut to the tile) and `is_clipped` (the tile border cut the building).",
         "  A building that spans several tiles is one piece per tile with the same `osm_id`.",
+        *(
+            [
+                "- `ignore.parquet`: where the labels likely miss a building that a model sees, per tile (`project_id`, `tile_x`,",
+                "  `tile_y`, `ignore`: WKB polygons, lon/lat, cut to the tile); training can leave these areas out of the loss.",
+            ]
+            if (hf_dir / "ignore.parquet").exists()
+            else []
+        ),
         "",
         "## Statistics",
         "",

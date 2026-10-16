@@ -20,7 +20,15 @@ import numpy as np
 import pyarrow as pa
 
 from pipeline.tile import Z
-from predictions.format import LEVELS, SIZE, Parts, channel_table, polygon_table, to_levels
+from predictions import tta
+from predictions.format import (
+    LEVELS,
+    SIZE,
+    Parts,
+    channel_table,
+    polygon_table,
+    to_levels,
+)
 from predictions.geo import Vectorised, vectorise
 from predictions.model import PredictionModel
 from predictions.tiles import TileStream
@@ -103,7 +111,7 @@ def run(model: PredictionModel, stream: TileStream, out: Path, prediction_id: st
         if current is not None and item.part != current:
             flush(current)
         current = item.part
-        prediction = model.predict(item.images)
+        prediction = tta.predict(model, item.images, model.tta)
         levels = {c: to_levels(prediction.channels[c]).reshape(len(item.rows), -1) for c in model.channels}
         channel_tables.append(channel_table(stream.keys(item.rows), levels))
         xy = stream.tile_xy(item.rows)
@@ -119,6 +127,7 @@ def run(model: PredictionModel, stream: TileStream, out: Path, prediction_id: st
     folder = out / "predictions" / prediction_id
     common = {"model": f"{provenance['repo']}@{provenance['revision']}", "src": source}
     shape = {"regularise": json.dumps(model.regularise.describe())} if model.regularise else {}
+    common |= {"tta": json.dumps(tta.TRANSFORMS[model.tta])} if model.tta > 1 else {}  # (quarter turns, mirrored) of the copies averaged
     parts.merge("channels", starts, folder / "channels.parquet", {"size": SIZE, "levels": LEVELS, "channels": ",".join(model.channels), **common})
     parts.merge("polygons", starts, folder / "polygons.parquet", {"crs": "EPSG:4326", "zoom": Z, "grid_px": model.grid, "simplify_px": model.simplify_px, "postprocess": provenance["postprocess"], "score": provenance["score"], **shape, **common})
     return Report(len(stream), totals[0], totals[1], totals[2], totals[3], time.time() - t0, folder / "channels.parquet", folder / "polygons.parquet")

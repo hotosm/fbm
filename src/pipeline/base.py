@@ -68,6 +68,9 @@ class StepResult:
     confidence: float
     drop: bool = False
     info: dict[str, Any] = field(default_factory=dict)  # extra per-tile values, written to results.csv as JSON
+    # areas (lon/lat) where the labels are likely incomplete, which training leaves out of the loss; only final steps give
+    # them (`pipeline.final` writes them to ignore.parquet)
+    ignore: list[BaseGeometry] = field(default_factory=list)
 
 
 # A step gets the RGB image (HWC uint8), the current labels and the tile metadata.
