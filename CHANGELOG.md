@@ -23,6 +23,15 @@ Made from `main` (c0691a7). Not yet run on the full dataset.
   found. Vector maps are turned with the image. The copies used are recorded as `tta` in the metadata of
   `channels.parquet` and `polygons.parquet`. Model time grows by the number of copies. Default 2 (the tile and its mirror); `--tta 1` is the old single pass, the
   behaviour before.
+- **Training flags `--schedule {constant,cosine}`, `--warmup-steps` (500), `--min-lr` (1e-5)**
+  (`hot_worker/schedule.py`, branch `feat/lr-schedule`): with `cosine`, the learning rate rises linearly from 1% of
+  `--lr` to `--lr` over the warmup steps, then falls on a cosine to `--min-lr` at the last optimizer step of the last
+  epoch. It is set before every optimizer step. The step count is saved in `resume.pt`, so a run that goes on on
+  another pod goes on at the same point; an older `resume.pt` goes on at epochs × steps per epoch. The epoch log line,
+  `perf.jsonl` and `loss_history.json` (`lr`) record the rate. Default `constant`, as before.
+- **Training flag `--decoder-width {normal,wide}`** (temporary, branch `feat/lr-schedule`): `wide` doubles the channels
+  of the decoder's stages at 1/4, 1/2 and full size (2.25M → 2.93M parameters), keeping the part names.
+  `make-predictions by-dataset` reads the width from the checkpoint, so wide weights load without a flag.
 - `PredictionSet.scored(key)`: the predicted buildings of a tile with their scores.
 - `PredictionModel.vector_work` / `tta`, and `Watershed.vectors`, which the by-dataset vector models set to the vector
   maps' positions.

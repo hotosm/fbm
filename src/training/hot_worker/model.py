@@ -20,6 +20,7 @@ TAPS = (2, 5, 8, 11)  # the blocks of the ViT whose output goes to the decoder
 DIM = 384  # channels of the ViT
 REGISTERS = 4  # tokens after the class token that are no patches
 OUTPUTS = 4  # maps the decoder predicts: interior, border, and the x and y of the vector
+FINE = {"normal": 1, "wide": 2}  # --decoder-width: the multiplier of the fine stages' channels
 
 
 class ConvBlock(nn.Module):
@@ -63,19 +64,22 @@ class Decoder(nn.Module):
         hidden: int = 128,
         taps: int = len(TAPS),
         out: int = OUTPUTS,
+        fine: int = 1,
     ) -> None:
+        """`fine` multiplies the channels of the stages at 1/4, 1/2 and full size (`--decoder-width wide` is 2, temporary)."""
         super().__init__()
+        c1, c2, c3 = 64 * fine, 32 * fine, 16 * fine
         self.projections = nn.ModuleList(nn.Conv2d(dim, hidden, 1, bias=False) for _ in range(taps))
         self.fusion_blocks = nn.ModuleList(ConvBlock(hidden, hidden) for _ in range(taps))
         self.trunk = nn.Sequential(ConvBlock(hidden, hidden), ConvBlock(hidden, hidden))
-        self.up1 = Up(hidden, 64)
-        self.up2 = Up(64, 32)
-        self.final_up = Up(32, 16)
-        self.head = nn.Conv2d(16, out, 1)
-        self.stem1 = nn.Sequential(nn.Conv2d(3, 16, 3, 2, 1, bias=False), nn.GroupNorm(8, 16), nn.GELU())
-        self.stem2 = nn.Sequential(nn.Conv2d(16, 32, 3, 2, 1, bias=False), nn.GroupNorm(8, 32), nn.GELU())
-        self.merge1 = ConvBlock(64 + 32, 64)
-        self.merge2 = ConvBlock(32 + 16, 32)
+        self.up1 = Up(hidden, c1)
+        self.up2 = Up(c1, c2)
+        self.final_up = Up(c2, c3)
+        self.head = nn.Conv2d(c3, out, 1)
+        self.stem1 = nn.Sequential(nn.Conv2d(3, c3, 3, 2, 1, bias=False), nn.GroupNorm(8, c3), nn.GELU())
+        self.stem2 = nn.Sequential(nn.Conv2d(c3, c2, 3, 2, 1, bias=False), nn.GroupNorm(8, c2), nn.GELU())
+        self.merge1 = ConvBlock(c1 + c2, c1)
+        self.merge2 = ConvBlock(c2 + c3, c2)
 
     def forward(self, features: Tensor, size: tuple[int, int], image: Tensor) -> Tensor:
         """`features` (B, 4, 384, g, g); `size` the (H, W) of the logits; `image` (B, 3, H, W), normalised."""
@@ -133,7 +137,7 @@ class Networks:
     @classmethod
     def load(cls, cfg: Config, device: torch.device) -> "Networks":
         """The ViT from the hub and a new decoder. NCHW: channels_last was 20% slower for this decoder, whose convs have 16-64 channels."""
-        return cls(cfg, device, load_vit(device), Decoder().to(device))
+        return cls(cfg, device, load_vit(device), Decoder(fine=FINE[cfg.decoder_width]).to(device))
 
     def logits(self, x: Tensor) -> Tensor:
         """Logits (B, 4, S, S) of a normalised batch (B, 3, S, S), computed in bf16."""

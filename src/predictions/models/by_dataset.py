@@ -45,8 +45,10 @@ class ByDataset(PredictionModel):
         self._torch, self._net = torch, _dinov3
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"))
         self.vit = _dinov3.load_vit(self.device)
-        self.decoder = _dinov3.Decoder(out=self.watershed.outputs).to(self.device).eval()
-        self.decoder.load_state_dict(torch.load(self.weights.path, map_location=self.device))
+        state = torch.load(self.weights.path, map_location=self.device)
+        fine = state["up1.conv.block.0.weight"].shape[0] // 64  # 2 for a decoder trained with --decoder-width wide
+        self.decoder = _dinov3.Decoder(out=self.watershed.outputs, fine=fine).to(self.device).eval()
+        self.decoder.load_state_dict(state)
         self.mean = torch.tensor(_dinov3.MEAN, device=self.device).view(1, 3, 1, 1)
         self.std = torch.tensor(_dinov3.STD, device=self.device).view(1, 3, 1, 1)
 

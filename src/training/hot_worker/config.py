@@ -39,7 +39,15 @@ class Config:
     epochs: int = option(15, "epochs")
     batch_size: int = option(32, "samples per step")
     grad_accum: int = option(1, "batches per optimizer step, for a machine that cannot fit --batch-size at once")
-    lr: float = option(5e-4, "the learning rate of AdamW")
+    lr: float = option(5e-4, "the learning rate of AdamW; with --schedule cosine, the peak")
+    schedule: str = option(
+        "constant", "the learning rate over the run: constant, or cosine (a linear warmup to --lr, then a cosine decay to --min-lr at the last step)"
+    )
+    warmup_steps: int = option(500, "optimizer steps of the warmup of --schedule cosine, from 1% of --lr up to it")
+    min_lr: float = option(1e-5, "the learning rate at the last step of --schedule cosine")
+    decoder_width: str = option(
+        "normal", "normal, or wide: twice the channels at 1/4, 1/2 and full size (2.25M -> 2.93M parameters); temporary, to compare the two"
+    )
     img_size: int = option(512, "px; the images are this large when the ViT sees them (a multiple of 16)")
     limit: int = option(0, "the first N tiles of each split, for a smoke test; 0 = all")
     pq_tiles: int = option(2000, "validation tiles that get a panoptic quality, which is CPU work; 0 = all")
@@ -77,6 +85,10 @@ class Config:
             raise ValueError("the window sides must satisfy 0 < min-side <= 1 <= max-side")
         if not 0 <= self.max_angle <= 180 or self.shift < 0 or not 0 <= self.sharp_share <= 1 or not 0 <= self.mirror <= 1:
             raise ValueError("max-angle must be in [0, 180], shift at least 0, and sharp-share and mirror in [0, 1]")
+        if self.schedule not in ("constant", "cosine") or self.warmup_steps < 0 or not 0 <= self.min_lr <= self.lr:
+            raise ValueError("schedule must be constant or cosine, warmup-steps at least 0, and min-lr in [0, lr]")
+        if self.decoder_width not in ("normal", "wide"):
+            raise ValueError("decoder-width must be normal or wide")
 
     @property
     def torch_device(self) -> "torch.device":

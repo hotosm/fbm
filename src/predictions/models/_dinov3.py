@@ -36,15 +36,16 @@ class Up(nn.Module):  # bilinear to an explicit size, then a ConvBlock
 
 
 class Decoder(nn.Module):
-    def __init__(self, dim: int = DIM, h: int = 128, n: int = 4, out: int = 3):
+    def __init__(self, dim: int = DIM, h: int = 128, n: int = 4, out: int = 3, fine: int = 1):  # fine: 2 for train-hot --decoder-width wide
         super().__init__()
+        c1, c2, c3 = 64 * fine, 32 * fine, 16 * fine
         self.projections = nn.ModuleList(nn.Conv2d(dim, h, 1, bias=False) for _ in range(n))
         self.fusion_blocks = nn.ModuleList(ConvBlock(h, h) for _ in range(n))
         self.trunk = nn.Sequential(ConvBlock(h, h), ConvBlock(h, h))
-        self.up1, self.up2, self.final_up, self.head = Up(h, 64), Up(64, 32), Up(32, 16), nn.Conv2d(16, out, 1)
-        self.stem1 = nn.Sequential(nn.Conv2d(3, 16, 3, 2, 1, bias=False), nn.GroupNorm(8, 16), nn.GELU())
-        self.stem2 = nn.Sequential(nn.Conv2d(16, 32, 3, 2, 1, bias=False), nn.GroupNorm(8, 32), nn.GELU())
-        self.merge1, self.merge2 = ConvBlock(64 + 32, 64), ConvBlock(32 + 16, 32)
+        self.up1, self.up2, self.final_up, self.head = Up(h, c1), Up(c1, c2), Up(c2, c3), nn.Conv2d(c3, out, 1)
+        self.stem1 = nn.Sequential(nn.Conv2d(3, c3, 3, 2, 1, bias=False), nn.GroupNorm(8, c3), nn.GELU())
+        self.stem2 = nn.Sequential(nn.Conv2d(c3, c2, 3, 2, 1, bias=False), nn.GroupNorm(8, c2), nn.GELU())
+        self.merge1, self.merge2 = ConvBlock(c1 + c2, c1), ConvBlock(c2 + c3, c2)
 
     def forward(self, feats, hw, img):  # feats: (B, 4, 384, g, g); img: (B, 3, H, W) normalised
         f = feats.unbind(1)

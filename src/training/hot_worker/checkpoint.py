@@ -26,6 +26,7 @@ class History:
     val_loss: list[float] = field(default_factory=list)
     val_pq: list[float] = field(default_factory=list)
     samples_per_s: list[float] = field(default_factory=list)
+    lr: list[float] = field(default_factory=list)  # at the end of each epoch; missing in runs from before the schedule
 
     @classmethod
     def read(cls, path: Path) -> "History":
@@ -52,8 +53,10 @@ def save_epoch(
     optimizer: torch.optim.Optimizer,
     history: History,
     best: dict[str, Any] | None,
+    step: int,
 ) -> None:
-    """Write the files of a finished epoch. `best` is the metrics.json of the epoch if it has the lowest validation loss so far."""
+    """Write the files of a finished epoch. `best` is the metrics.json of the epoch if it has the lowest validation loss so far;
+    `step` the optimizer steps done, where the learning-rate schedule goes on from."""
     save(decoder.state_dict(), out / "dinov3_decoder_last.pt")
     save(decoder.state_dict(), out / f"epoch{epoch}.pt")  # every epoch is kept: the best loss is not the best panoptic quality
     if best is not None:
@@ -61,7 +64,7 @@ def save_epoch(
         write_json(out / "metrics.json", best)
     write_json(out / "loss_history.json", history.__dict__)
     save(
-        {"dec": decoder.state_dict(), "opt": optimizer.state_dict(), "epoch": epoch}, out / "resume.pt"
+        {"dec": decoder.state_dict(), "opt": optimizer.state_dict(), "epoch": epoch, "step": step}, out / "resume.pt"
     )  # the history is in loss_history.json
 
 
@@ -70,12 +73,13 @@ def load_resume(
     decoder: nn.Module,
     optimizer: torch.optim.Optimizer,
     device: torch.device,
-) -> tuple[int, History]:
-    """Restore the weights and the optimizer from resume.pt; returns the epochs already done and the history."""
+) -> tuple[int, int | None, History]:
+    """Restore the weights and the optimizer from resume.pt; returns the epochs and the optimizer steps already done (None in
+    a resume.pt from before the schedule), and the history."""
     state = torch.load(out / "resume.pt", map_location=device)
     decoder.load_state_dict(state["dec"])
     optimizer.load_state_dict(state["opt"])
-    return state["epoch"], History.read(out / "loss_history.json")
+    return state["epoch"], state.get("step"), History.read(out / "loss_history.json")
 
 
 def push_to_hub(cfg: Config, log: RunLog) -> None:

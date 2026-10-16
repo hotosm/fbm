@@ -86,3 +86,16 @@ def test_pixels_that_are_not_valid_count_for_nothing():
     loss = Loss()
     assert torch.allclose(loss(logits, target, valid=valid), loss(changed, target, valid=valid))
     assert loss(logits, target, valid=torch.zeros(2, 1, 16, 16)) == 0  # and a batch with nothing known is not a NaN
+
+
+def test_a_wide_decoder_keeps_the_parts_and_loads_in_the_prediction_copy():
+    from predictions.models._dinov3 import Decoder as PredictionDecoder
+
+    wide = Decoder(fine=2)
+    assert {key.split(".")[0] for key in wide.state_dict()} == CHECKPOINT_PARTS
+    assert sum(p.numel() for p in wide.parameters()) > sum(p.numel() for p in Decoder().parameters())
+    state = wide.state_dict()
+    fine = state["up1.conv.block.0.weight"].shape[0] // 64  # as predictions.models.by_dataset reads it
+    PredictionDecoder(out=OUTPUTS, fine=fine).load_state_dict(state)  # strict: every key and shape matches
+    with torch.no_grad():
+        assert wide.eval()(torch.randn(1, 4, 384, 4, 4), (64, 64), torch.randn(1, 3, 64, 64)).shape == (1, OUTPUTS, 64, 64)

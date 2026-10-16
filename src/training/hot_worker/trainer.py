@@ -20,6 +20,7 @@ from .loss import Loss
 from .metrics import NAMES
 from .model import Networks, normalise
 from .runlog import RunLog
+from .schedule import lr_at
 from .validate import Metrics, Validator
 
 EXIT_SLOW_HOST = 3  # also in train.py
@@ -80,6 +81,9 @@ class Trainer:
         self.optimizer = torch.optim.AdamW(nets.decoder.parameters(), lr=cfg.lr, weight_decay=1e-4, fused=self.device.type == "cuda")
         self._seed = cfg.seed
         self._loader = self._new_loader()
+        self._steps_per_epoch = len(self._loader) // cfg.grad_accum
+        self._total_steps = cfg.epochs * self._steps_per_epoch  # of the learning-rate schedule
+        self._opt_step = 0  # optimizer steps done
 
     def fit(self) -> None:
         """Train for cfg.epochs, or from the epoch of out/resume.pt with cfg.resume. Each epoch writes its files, see `checkpoint`."""
@@ -94,11 +98,12 @@ class Trainer:
             history.val_loss.append(val_loss)
             history.val_pq.append(metrics["panoptic"]["pq"])
             history.samples_per_s.append(stats.samples_per_s)
+            history.lr.append(self._lr())
             self._log_epoch(epoch, stats, val_loss, metrics)
             is_best = val_loss < best
             best = min(best, val_loss)
             best_metrics = {"epoch": epoch + 1, "val_loss": val_loss, **metrics} if is_best else None
-            save_epoch(self.cfg.out, epoch + 1, self.nets.decoder, self.optimizer, history, best_metrics)
+            save_epoch(self.cfg.out, epoch + 1, self.nets.decoder, self.optimizer, history, best_metrics, self._opt_step)
             self.log(f"saved epoch {epoch + 1}")  # train.py copies the results off the machine when it sees this
             if self.cfg.max_minutes and self.log.elapsed() / 60 + max(epoch_seconds) / 60 > self.cfg.max_minutes:
                 self.log("time budget reached, stopping")
@@ -118,12 +123,13 @@ class Trainer:
         self.log(f"sweep: PQ {metrics['panoptic']['pq']:.4f} at the defaults -> {best['pq']:.4f} at {thresholds}")
 
     def _resume(self) -> tuple[int, History, float]:
-        first, history = load_resume(self.cfg.out, self.nets.decoder, self.optimizer, self.device)
+        first, step, history = load_resume(self.cfg.out, self.nets.decoder, self.optimizer, self.device)
+        self._opt_step = first * self._steps_per_epoch if step is None else step
         torch.manual_seed(self.cfg.seed + first)  # not the draws of an uninterrupted run, but fresh ones for the epochs still to run
         torch.cuda.manual_seed_all(self.cfg.seed + first)
         self._seed = self.cfg.seed + first
         self._loader = self._new_loader()
-        self.log(f"resumed after epoch {first}")
+        self.log(f"resumed after epoch {first}, at optimizer step {self._opt_step} of {self._total_steps}")
         return first, history, min(history.val_loss)
 
     def _new_loader(self) -> DataLoader[Batch]:
@@ -158,7 +164,10 @@ class Trainer:
                 loader_wait += waited
                 window.loader_wait += waited
                 if steps % self.cfg.grad_accum == 0:
+                    for group in self.optimizer.param_groups:
+                        group["lr"] = lr_at(self._opt_step, self._total_steps, self.cfg)
                     self.optimizer.step()
+                    self._opt_step += 1
                     self.optimizer.zero_grad(set_to_none=True)
                 if steps % STEPS_PER_WINDOW == 0:
                     self._report_window(epoch, first_epoch, steps, seen, started, window, loss, size)
@@ -208,6 +217,10 @@ class Trainer:
         )
         window.start, window.loader_wait = now, 0.0
 
+    def _lr(self) -> float:
+        """The learning rate of the last optimizer step."""
+        return float(self.optimizer.param_groups[0]["lr"])
+
     def _validate(self) -> tuple[float, Metrics]:
         try:
             return self.validator.run(self.val)
@@ -221,7 +234,7 @@ class Trainer:
         pq = metrics["panoptic"]
         ious = "  ".join(f"{name} iou {metrics[name]['iou']:.3f}" for name in NAMES)
         self.log(
-            f"epoch {epoch + 1}/{self.cfg.epochs}  train {stats.loss:.4f}  val {val_loss:.4f}  {stats.samples_per_s:.0f} samples/s  {ious}"
+            f"epoch {epoch + 1}/{self.cfg.epochs}  lr {self._lr():.2e}  train {stats.loss:.4f}  val {val_loss:.4f}  {stats.samples_per_s:.0f} samples/s  {ious}"
             f"  PQ {pq['pq']:.3f} (SQ {pq['sq']:.3f} RQ {pq['rq']:.3f})"
         )
         self.log.perf(
@@ -230,6 +243,7 @@ class Trainer:
             train_s=round(stats.seconds, 1),
             data_wait_s=round(stats.loader_wait, 1),
             steps=stats.steps,
+            lr=self._lr(),
             train_samples_per_s=round(stats.samples_per_s, 1),
             val_loss=round(val_loss, 4),
             pq=round(pq["pq"], 4),

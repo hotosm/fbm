@@ -13,6 +13,7 @@ format. The modules, from the data to the loop:
     loss        BCE + dice for interior and border, squared error for the vector
     metrics     pixel metrics and the panoptic quality of the predicted buildings
     validate    the validation pass, and the sweep over the watershed settings
+    schedule    the learning rate at each optimizer step
     checkpoint  the files a run writes, resuming, and the push to the hub
     trainer     the epochs
     cli         everything above, in order

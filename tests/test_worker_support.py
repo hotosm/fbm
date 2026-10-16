@@ -21,6 +21,12 @@ def test_the_command_line_sets_the_config():
     assert str(cfg.out) == "somewhere" and cfg.grid == 16
 
 
+@pytest.mark.parametrize("change", [{"schedule": "linear"}, {"warmup_steps": -1}, {"min_lr": 1e-3}])
+def test_a_schedule_that_makes_no_sense_is_refused(change):
+    with pytest.raises(ValueError, match="schedule"):
+        Config(dataset="d", **change)
+
+
 def test_an_image_size_that_is_not_a_multiple_of_the_patch_size_is_refused():
     with pytest.raises(ValueError, match="divisible"):
         Config(dataset="d", img_size=100)
@@ -47,23 +53,38 @@ def test_a_saved_epoch_can_be_resumed(tmp_path):
     model(torch.ones(1, 3)).sum().backward()
     optimizer.step()
     history = History(train_loss=[3.0], val_loss=[2.5], val_pq=[0.1], samples_per_s=[10.0])
-    save_epoch(tmp_path, 1, model, optimizer, history, best={"epoch": 1, "val_loss": 2.5})
+    save_epoch(tmp_path, 1, model, optimizer, history, best={"epoch": 1, "val_loss": 2.5}, step=1734)
     assert {p.name for p in tmp_path.iterdir()} == {
         "dinov3_decoder_last.pt", "epoch1.pt", "dinov3_decoder_best.pt", "metrics.json", "loss_history.json", "resume.pt",
     }  # fmt: skip
 
     fresh = nn.Linear(3, 2)
-    epoch, restored = load_resume(tmp_path, fresh, torch.optim.Adam(fresh.parameters()), torch.device("cpu"))
-    assert epoch == 1 and restored == history
+    epoch, step, restored = load_resume(tmp_path, fresh, torch.optim.Adam(fresh.parameters()), torch.device("cpu"))
+    assert epoch == 1 and step == 1734 and restored == history
     assert all(torch.equal(a, b) for a, b in zip(model.parameters(), fresh.parameters(), strict=True))
 
 
 def test_an_epoch_that_is_not_the_best_leaves_the_best_files_alone(tmp_path):
     model = nn.Linear(3, 2)
     optimizer = torch.optim.Adam(model.parameters())
-    save_epoch(tmp_path, 2, model, optimizer, History(), best=None)
+    save_epoch(tmp_path, 2, model, optimizer, History(), best=None, step=0)
     assert not (tmp_path / "dinov3_decoder_best.pt").exists() and not (tmp_path / "metrics.json").exists()
     assert (tmp_path / "epoch2.pt").exists() and (tmp_path / "resume.pt").exists()
+
+
+def test_a_resume_file_from_before_the_schedule_has_no_step(tmp_path):
+    model = nn.Linear(3, 2)
+    optimizer = torch.optim.Adam(model.parameters())
+    save_epoch(tmp_path, 1, model, optimizer, History(), best=None, step=5)
+    state = torch.load(tmp_path / "resume.pt")
+    del state["step"]
+    torch.save(state, tmp_path / "resume.pt")
+    assert load_resume(tmp_path, model, optimizer, torch.device("cpu"))[1] is None
+
+
+def test_a_loss_history_from_before_the_schedule_is_read(tmp_path):
+    (tmp_path / "loss_history.json").write_text(json.dumps({"train_loss": [1.0], "val_loss": [2.0], "val_pq": [0.5], "samples_per_s": [9.0]}))
+    assert History.read(tmp_path / "loss_history.json").lr == []
 
 
 @pytest.mark.parametrize("flag", ["--profile", "--no-image-skips", "--val-frac", "--pq-thresh"])
