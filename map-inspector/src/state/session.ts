@@ -19,9 +19,12 @@ export interface Camera {
 }
 
 export type View = "explore" | "compare";
+// what the Explore view is for: looking, editing labels (not built yet), or searching the dataset by example
+export type ExploreMode = "view" | "edit" | "search";
 
 interface Session {
   view: View;
+  exploreMode: ExploreMode;
   datasetId: string;
   dataset: DatasetProvider | null;
   projects: readonly ProjectInfo[];
@@ -39,6 +42,7 @@ interface Session {
   selectProject: (id: number, camera?: Camera) => void;
   toggleStar: (projectId: number) => void;
   setView: (view: View) => void;
+  setExploreMode: (mode: ExploreMode) => void;
   selectModel: (id: string) => void;
   openFolder: () => Promise<void>;
   setCamera: (camera: Camera) => void;
@@ -71,6 +75,7 @@ const saved = loadPrefs();
 
 export const useSession = create<Session>((set, get) => ({
   view: "explore",
+  exploreMode: "view",
   datasetId: saved.datasetId ?? "",
   dataset: null,
   projects: [],
@@ -129,6 +134,10 @@ export const useSession = create<Session>((set, get) => ({
   setView: (view) => {
     markAction();
     set({ view });
+  },
+
+  setExploreMode: (exploreMode) => {
+    set({ exploreMode });
   },
 
   selectModel: (id) => {

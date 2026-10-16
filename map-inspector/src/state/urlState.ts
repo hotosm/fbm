@@ -14,13 +14,15 @@ export function useUrlState(): void {
       s.setCamera({ lat: la, lon: lo, zoom: z });
     if (Number.isFinite(p) && p > 0) s.selectProject(p);
     if (h.get("v") === "compare") s.setView("compare");
+    if (h.get("m") === "search") s.setExploreMode("search");
 
     let timer: ReturnType<typeof setTimeout> | undefined;
-    return useSession.subscribe(({ projectId, camera, view }) => {
+    return useSession.subscribe(({ projectId, camera, view, exploreMode }) => {
       clearTimeout(timer);
       timer = setTimeout(() => {
         const next = new URLSearchParams();
-        if (view === "compare") next.set("v", "compare");
+        if (view !== "explore") next.set("v", view);
+        if (view === "explore" && exploreMode === "search") next.set("m", "search");
         if (projectId !== null) next.set("p", String(projectId));
         next.set("c", [camera.lat.toFixed(6), camera.lon.toFixed(6), camera.zoom.toFixed(2)].join(","));
         history.replaceState(null, "", `#${next.toString()}`);

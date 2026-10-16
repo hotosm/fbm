@@ -56,17 +56,19 @@ export function TopBar({ onPickProject }: { onPickProject: (id: number) => void 
         noneLabel={projects.length === 0 ? "Loading…" : "Choose a map"}
         width="w-96"
       />
+      {view !== "compare" && (
+        <Dropdown
+          icon={Database}
+          title="Labels"
+          noun={{ one: "labels", many: "labels" }}
+          options={datasets}
+          value={datasetId}
+          onChange={(id) => void selectDataset(id)}
+          width="w-64"
+        />
+      )}
       {view === "explore" && (
         <>
-          <Dropdown
-            icon={Database}
-            title="Labels"
-            noun={{ one: "labels", many: "labels" }}
-            options={datasets}
-            value={datasetId}
-            onChange={(id) => void selectDataset(id)}
-            width="w-64"
-          />
           <Dropdown
             icon={Box}
             title="Predictions"

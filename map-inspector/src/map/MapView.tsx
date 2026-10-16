@@ -24,6 +24,8 @@ export interface MapViewProps {
   readonly oamUrl: string | undefined;
   readonly camera: Camera;
   readonly onCamera: (c: Camera) => void;
+  // the map once it exists (and null when it is gone), for views that draw their own sources on it; their layers are named `overlay:...`
+  readonly onMap?: (m: MapLibre | null) => void;
 }
 
 const sourceId = (key: string): string => `src:${key}`;
@@ -112,11 +114,14 @@ export function MapView(props: MapViewProps): React.JSX.Element {
       center: [props.camera.lon, props.camera.lat],
       zoom: props.camera.zoom,
       maxZoom: 22,
+      // a double click never zooms, in any view: in Search two quick clicks mark a patch positive and then negative
+      doubleClickZoom: false,
       attributionControl: { compact: true },
     });
     map.current = m;
     m.once("load", () => {
       ready.current = true;
+      latest.current.onMap?.(m);
     });
     m.on("move", (e) => {
       // only user gestures drive the shared camera; programmatic jumps from other panes carry no originalEvent
@@ -125,6 +130,7 @@ export function MapView(props: MapViewProps): React.JSX.Element {
       latest.current.onCamera({ lat: c.lat, lon: c.lng, zoom: m.getZoom() });
     });
     return () => {
+      latest.current.onMap?.(null);
       m.remove();
       map.current = null;
       layersMounted.clear();
@@ -174,6 +180,7 @@ export function MapView(props: MapViewProps): React.JSX.Element {
       // new layers land on top, so restack bottom to top in the order asked for
       if (restack) {
         for (const { key } of wanted) m.moveLayer(`lyr:${key}`);
+        for (const l of m.getStyle().layers) if (l.id.startsWith("overlay:")) m.moveLayer(l.id);
       }
       for (const { layer, key, opacity } of wanted) {
         m.setLayoutProperty(`lyr:${key}`, "visibility", layer.visible ? "visible" : "none");
