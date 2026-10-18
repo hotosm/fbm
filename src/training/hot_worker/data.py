@@ -3,7 +3,7 @@
 The tiles that are validated on are read tile by tile (`Tiles`). The training split is read through windows (`WindowedTiles`): each sample
 is a view of the map around a tile that is shifted, zoomed and rotated at random, made from that tile and its neighbours.
 With `--ignore`, the areas of the dataset's `ignore.parquet` (where the labels likely miss a building, see the pipeline step
-`missing`) are not valid in a window, like the pixels that see no tile: the loss leaves them out.
+`missing`) count for IGNORE_WEIGHT of a pixel in the loss; the pixels that see no tile count for nothing.
 """
 
 import faulthandler
@@ -53,6 +53,7 @@ STORE = 256  # tiles are kept at this size, the native one; a validation batch i
 SHARP = 512  # the size of the tiles of the context: the same z19 tile from imagery twice as sharp
 COLUMNS = ("tile_x", "tile_y", "image", "labels")
 IGNORE_FILE = "ignore.parquet"  # next to the manifest: project_id, tile_x, tile_y, ignore (WKB polygons, lon/lat)
+IGNORE_WEIGHT = 0.5  # the loss share of a pixel in an ignore area: the labels there are doubtful, not known to be wrong
 
 type Key = tuple[int, int, int]  # project_id, tile_x, tile_y
 
@@ -147,7 +148,7 @@ class Context:
 class Sample(NamedTuple):
     image: np.ndarray  # (S, S, 3) uint8
     targets: np.ndarray  # (4, S, S) uint8
-    valid: np.ndarray  # (S, S) uint8, 1 where the window sees a tile
+    valid: np.ndarray  # (S, S) float32, each pixel's share of the loss: 1 where the window sees a tile, IGNORE_WEIGHT in an ignore area, 0 elsewhere
     weights: np.ndarray  # (3,) float32, the project's loss weights
     sharp: bool  # whether the image is from the context
 
@@ -221,12 +222,12 @@ class WindowedTiles(Dataset[tuple[Tensor, Tensor, Tensor, Tensor]]):
         image = render_image(window, images, size, per_tile)
         targets = self._targets(window, rows)
         weights = np.array(self.weights.get(project, NEUTRAL), np.float32)
-        valid = seen_pixels(window, seen, size)
+        valid = seen_pixels(window, seen, size).astype(np.float32)
         if self.ignore:
             areas = [to_pixels(wkb.loads(area), window, size) for tile in seen for area in self.ignore.get((project, *tile), ())]
             if areas:
-                valid &= ~paint(areas, size)
-        return Sample(image, targets, valid.astype(np.uint8), weights, per_tile == SHARP)
+                valid[paint(areas, size).astype(bool)] *= IGNORE_WEIGHT
+        return Sample(image, targets, valid, weights, per_tile == SHARP)
 
     def _targets(self, window: Window, rows: dict[TileXY, dict[str, Any]]) -> np.ndarray:
         """The target maps of the window, from the labels of the tiles in `rows`, which are the tiles it sees."""

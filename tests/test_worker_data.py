@@ -247,7 +247,7 @@ def test_several_context_folders_are_one_context(tmp_path):
     assert tiles.context is not None and set(tiles.context.rows) == {(1, x, y), (1, x + 1, y)}
 
 
-def test_the_ignore_areas_are_not_valid_and_the_rest_is(tmp_path):
+def test_the_ignore_areas_count_for_half_and_the_rest_in_full(tmp_path):
     import pyarrow as pa
     import pyarrow.parquet as pq
     import shapely
@@ -259,6 +259,6 @@ def test_the_ignore_areas_are_not_valid_and_the_rest_is(tmp_path):
     pq.write_table(table, tmp_path / "data" / "ignore.parquet")
     with_ignore = load_windowed(make_config(tmp_path, ignore=True, **PLAIN), "train")
     sample = with_ignore.render(1, tile_window(TILE), sharp=False)
-    assert sample.valid[4:28, 36:60].sum() == 0 and SIZE * SIZE - 26 * 26 <= sample.valid.sum() <= SIZE * SIZE - 24 * 24  # a pixel more at most
+    assert (sample.valid[4:28, 36:60] == 0.5).all() and SIZE * SIZE - 26 * 26 <= (sample.valid == 1).sum() <= SIZE * SIZE - 24 * 24  # a pixel more at most
     assert (with_ignore.render(1, tile_window((TILE[0] + 1, TILE[1])), sharp=False).valid == 1).all()  # the other tile has none
     assert (load_windowed(make_config(tmp_path, **PLAIN), "train").render(1, tile_window(TILE), sharp=False).valid == 1).all()
