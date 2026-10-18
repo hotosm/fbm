@@ -23,7 +23,10 @@ from .validate import Validator
 def run(cfg: Config, log: RunLog) -> None:
     device = cfg.torch_device
     if device.type == "cuda":
-        torch.zeros(1, device=device)  # fail now if cuda does not work on this machine, instead of finding out from a CPU-speed epoch
+        try:
+            torch.zeros(1, device=device)  # fail now if cuda does not work on this machine, instead of finding out from a CPU-speed epoch
+        except RuntimeError as error:  # a broken host ("CUDA unknown error"): train.py replaces it, as it does a slow one
+            raise SlowHost(f"cuda does not work on this machine: {error}") from error
     torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = True
     torch.backends.cudnn.benchmark = True
     seed_everything(cfg.seed)  # before the decoder is created: its initial weights, and the augmentation draws on the GPU
