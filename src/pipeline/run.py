@@ -37,7 +37,8 @@ and buildings where the models of `pipeline.refine.ENSEMBLE` agree that their sh
 
 The labels are only cleaned in train and test. The validation split (`KEEP_AS_IS`) is the golden set, labels corrected
 by hand, so none of this touches it: its tiles are copied to the version as they are, are not in `results.csv`, and are
-neither moved nor dropped by the cell steps or the final steps.
+neither moved nor dropped by the cell steps or the final steps. `--clean-validation` runs the steps on it as well, for a
+version whose validation split is still the original labels (as up to v0.4).
 
 A run takes a while on the whole dataset, so it can be resumed: a file of the version that was read is finished when its
 `results/<file>.csv` exists, and a run started again with the same `--out` skips those. Delete `--out` to start over,
@@ -187,20 +188,21 @@ def run(
     workers: int | None = None,
     final_steps: list[Step] | None = None,
     version: float | None = None,
+    keep_as_is: tuple[str, ...] = KEEP_AS_IS,
 ) -> dict[str, Any]:
     """Run the steps over `rows` (global row numbers of the dataset at `source`; default all) and write the next version
     to `out_dir`, skipping the tile files already finished there, on up to `workers` processes (default: one per CPU, 1
     runs in this process). Then move the labels (corrected against the ensemble of `pipeline.refine`), run `cell_steps` over
     the shared cells and `final_steps` over every kept tile. The version is numbered `version` (default: one above the one
-    read). Returns the manifest."""
+    read). The splits in `keep_as_is` are copied unchanged. Returns the manifest."""
     ds = dataset(source)
     steps = default_steps(PredictionSet(), ds.projects) if steps is None else steps
     cell_steps = default_cell_steps(PredictionSet()) if cell_steps is None else cell_steps
     final_steps = default_final_steps(PredictionSet()) if final_steps is None else final_steps
     (out_dir / "stage" / "tiles").mkdir(parents=True, exist_ok=True)
     todo = ds.rows_by_file(range(len(ds)) if rows is None else sorted(rows))
-    as_is = [(file, file_rows) for file, file_rows in todo if ds.files[file]["split"] in KEEP_AS_IS]
-    todo = [(file, file_rows) for file, file_rows in todo if ds.files[file]["split"] not in KEEP_AS_IS]
+    as_is = [(file, file_rows) for file, file_rows in todo if ds.files[file]["split"] in keep_as_is]
+    todo = [(file, file_rows) for file, file_rows in todo if ds.files[file]["split"] not in keep_as_is]
     names = [Path(ds.files[file]["path"]).stem for file, _ in todo]
     pending = [(name, file_rows) for name, (_, file_rows) in zip(names, todo, strict=True) if not (out_dir / "results" / f"{name}.csv").exists()]
     pending_names, done = {name for name, _ in pending}, 0
@@ -230,7 +232,7 @@ def run(
     for file, file_rows in as_is:  # after the final steps, which would change them
         copy_as_is(ds, file, file_rows, out_dir / "tiles")
     if as_is:
-        print(f"copied {sum(len(r) for _, r in as_is)} tiles of {', '.join(KEEP_AS_IS)} unchanged", flush=True)
+        print(f"copied {sum(len(r) for _, r in as_is)} tiles of {', '.join(keep_as_is)} unchanged", flush=True)
     manifest = finish_version(out_dir, ds, [_name(s) for s in [*steps, *cell_steps, *final_steps]], version)
     print(f"wrote version {manifest['dataset']['version']} ({manifest['dataset']['tiles']} tiles kept) to {out_dir}")
     return manifest
@@ -248,6 +250,7 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=None, help="Processes running tile files in parallel (default: one per CPU)")
     parser.add_argument("--steps", default=None, help="Comma-separated step names to run (default: all of default_steps, default_cell_steps and default_final_steps)")
     parser.add_argument("--version", type=float, default=None, help="Number of the version written, e.g. 0.4 (default: one above the one read)")
+    parser.add_argument("--clean-validation", action="store_true", help="Run the steps on the validation split too, instead of copying it unchanged")
     parser.add_argument("--predictions", default=PREDICTION_SET, help="Prediction set the steps compare the labels with (see pipeline.predictions)")
     args = parser.parse_args()
     ds = dataset(args.dataset)
@@ -266,7 +269,8 @@ def main() -> None:
         rows = rows[: args.limit]
     if args.sample is not None:
         rows = random.Random(args.seed).sample(rows, args.sample)
-    run(args.out, steps=steps, source=args.dataset, rows=rows, batch=args.batch, cell_steps=cell_steps, final_steps=final_steps, workers=args.workers, version=args.version)
+    run(args.out, steps=steps, source=args.dataset, rows=rows, batch=args.batch, cell_steps=cell_steps, final_steps=final_steps, workers=args.workers, version=args.version,
+        keep_as_is=() if args.clean_validation else KEEP_AS_IS)
 
 
 if __name__ == "__main__":
