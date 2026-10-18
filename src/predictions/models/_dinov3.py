@@ -13,6 +13,10 @@ import torch.nn.functional as F
 VIT = "facebook/dinov3-vits16-pretrain-lvd1689m"  # gated: the token must have accepted its licence
 LAYERS, DIM, REGISTERS, SIZE = (2, 5, 8, 11), 384, 4, 512
 GRID = SIZE // 16
+ENCODERS = {  # the ViT, its tapped blocks and channels, as ENCODERS in src/training/hot_worker/model.py (train-hot --encoder)
+    "vits16": (VIT, LAYERS, DIM),
+    "vitl16": ("facebook/dinov3-vitl16-pretrain-lvd1689m", (5, 11, 17, 23), 1024),
+}
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
 
 
@@ -62,14 +66,15 @@ class Decoder(nn.Module):
         return self.head(self.final_up(y, (h, w)))
 
 
-def load_vit(device):
+def load_vit(device, encoder="vits16"):
     from transformers import AutoModel
 
-    return AutoModel.from_pretrained(VIT, dtype=torch.bfloat16, attn_implementation="sdpa").to(device).eval().requires_grad_(False)
+    return AutoModel.from_pretrained(ENCODERS[encoder][0], dtype=torch.bfloat16, attn_implementation="sdpa").to(device).eval().requires_grad_(False)
 
 
 @torch.no_grad()
-def encode(vit, x):
-    """Normalised (B, 3, 512, 512) -> (B, 4, 384, 32, 32): the final LayerNorm on each tapped block, class and register tokens dropped."""
+def encode(vit, x, encoder="vits16"):
+    """Normalised (B, 3, 512, 512) -> (B, 4, dim, 32, 32): the final LayerNorm on each tapped block, class and register tokens dropped."""
+    _, layers, dim = ENCODERS[encoder]
     hidden = vit(pixel_values=x.to(torch.bfloat16), output_hidden_states=True).hidden_states
-    return torch.stack([vit.norm(hidden[i + 1])[:, 1 + REGISTERS :].reshape(len(x), GRID, GRID, DIM).permute(0, 3, 1, 2) for i in LAYERS], 1)
+    return torch.stack([vit.norm(hidden[i + 1])[:, 1 + REGISTERS :].reshape(len(x), GRID, GRID, dim).permute(0, 3, 1, 2) for i in layers], 1)

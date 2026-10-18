@@ -6,7 +6,7 @@ The benchmark masks are binary, so ground-truth instances are the 8-connected co
 pixel metrics are pooled as well. Predictions are scored at 512 px against the mask upsampled by nearest neighbour. Each run scores
 the model twice: with the settings of its postprocess.json and with the defaults of postprocess_vector.
 
-Usage: uv run python scripts/benchmark_vhr.py <folder in the model repo, e.g. v0.4> [--out benchmark.json] [--revision <model repo rev>]
+Usage: uv run python scripts/benchmark_vhr.py <folder in the model repo, e.g. v0.4> [--out benchmark.json] [--revision <model repo rev>] [--encoder vitl16]
 """
 
 import argparse
@@ -97,12 +97,13 @@ def main() -> None:
     parser.add_argument("--revision", default=None, help="revision of the model repo (default main)")
     parser.add_argument("--out", type=Path, help="where to write the benchmark.json (default: print only)")
     parser.add_argument("--batch", type=int, default=16)
+    parser.add_argument("--encoder", choices=("vits16", "vitl16"), default="vits16", help="the frozen DINOv3 of the model (train-hot --encoder)")
     args = parser.parse_args()
 
     rev = f"@{args.revision}" if args.revision else ""
     pp = json.loads(Path(hf_hub_download(MODELS, f"{args.folder}/postprocess.json", revision=args.revision)).read_text())
     tuned = Settings.from_pairs([f"{k}={v}" for k, v in pp["settings_used"].items()])
-    model = ByDataset(fetch(f"hub:{MODELS}/{args.folder}/dinov3_decoder.pt{rev}"), Vector(tuned))
+    model = ByDataset(fetch(f"hub:{MODELS}/{args.folder}/dinov3_decoder.pt{rev}"), Vector(tuned), args.encoder)
     model.load()
 
     table = pq.read_table(hf_hub_download(BENCH, "data/train-00000-of-00001.parquet", repo_type="dataset", revision=BENCH_REV)).to_pylist()

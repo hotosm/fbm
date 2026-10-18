@@ -50,6 +50,7 @@ class Config:
     decoder_width: str = option(
         "normal", "normal, or wide: twice the channels at 1/4, 1/2 and full size (2.25M -> 2.93M parameters); temporary, to compare the two"
     )
+    encoder: str = option("vits16", "the frozen DINOv3 ViT: vits16 (21M parameters, the published models), or vitl16 (300M)")
     img_size: int = option(512, "px; the images are this large when the ViT sees them (a multiple of 16)")
     limit: int = option(0, "the first N tiles of each split, for a smoke test; 0 = all")
     border_radius: float = option(2.0, "px; the border target falls from 1 on the outline to 0 this far away, on both sides")
@@ -59,7 +60,7 @@ class Config:
     )
     project_weights: Path | None = option(None, "json file of loss weights per project (project_weights.json)")
     ignore: bool = option(
-        False, "leave the areas of the dataset's ignore.parquet (buildings the labels likely miss, pipeline step `missing`) out of the loss"
+        False, "count the areas of the dataset's ignore.parquet (buildings the labels likely miss, pipeline step `missing`) for half in the loss"
     )
     shift: float = option(0.25, "tiles; how far the window of a training image may be moved against its tile, in x and in y")
     min_side: float = option(0.84, "tiles; the smallest window, a crop (0.84 is a crop of 70% of the area)")
@@ -90,6 +91,8 @@ class Config:
             raise ValueError("schedule must be constant or cosine, warmup-steps at least 0, and min-lr in [0, lr]")
         if self.decoder_width not in ("normal", "wide"):
             raise ValueError("decoder-width must be normal or wide")
+        if self.encoder not in ("vits16", "vitl16"):
+            raise ValueError("encoder must be vits16 or vitl16")
 
     @property
     def torch_device(self) -> "torch.device":

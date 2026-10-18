@@ -18,6 +18,10 @@ MEAN, STD = (
 VIT = "facebook/dinov3-vits16-pretrain-lvd1689m"  # gated: the HF token must have accepted the licence
 TAPS = (2, 5, 8, 11)  # the blocks of the ViT whose output goes to the decoder
 DIM = 384  # channels of the ViT
+ENCODERS = {  # --encoder: the ViT on the hub, the blocks that are tapped, and its channels; both web-trained, so ImageNet's MEAN, STD
+    "vits16": (VIT, TAPS, DIM),
+    "vitl16": ("facebook/dinov3-vitl16-pretrain-lvd1689m", (5, 11, 17, 23), 1024),
+}
 REGISTERS = 4  # tokens after the class token that are no patches
 OUTPUTS = 4  # maps the decoder predicts: interior, border, and the x and y of the vector
 FINE = {"normal": 1, "wide": 2}  # --decoder-width: the multiplier of the fine stages' channels
@@ -97,22 +101,22 @@ class Decoder(nn.Module):
         return self.head(self.final_up(y, (height, width)))
 
 
-def load_vit(device: torch.device) -> Any:
+def load_vit(device: torch.device, encoder: str = "vits16") -> Any:
     """The frozen ViT in bf16. Typed as Any: the transformers model has no useful type for `.norm` and the call."""
     from transformers import AutoModel
 
-    return AutoModel.from_pretrained(VIT, dtype=torch.bfloat16, attn_implementation="sdpa").to(device).eval().requires_grad_(False)
+    return AutoModel.from_pretrained(ENCODERS[encoder][0], dtype=torch.bfloat16, attn_implementation="sdpa").to(device).eval().requires_grad_(False)
 
 
 @torch.no_grad()
-def encode(vit: Any, x: Tensor, grid: int) -> Tensor:
-    """Normalised images (B, 3, S, S) -> (B, 4, 384, grid, grid).
+def encode(vit: Any, x: Tensor, grid: int, taps: tuple[int, ...] = TAPS, dim: int = DIM) -> Tensor:
+    """Normalised images (B, 3, S, S) -> (B, 4, dim, grid, grid).
 
     The final LayerNorm is applied to each tapped block and the class and register tokens are dropped, which is what the
     shipped checkpoint was trained on.
     """
     hidden = vit(pixel_values=x.to(torch.bfloat16), output_hidden_states=True).hidden_states
-    maps = [vit.norm(hidden[tap + 1])[:, 1 + REGISTERS :].reshape(len(x), grid, grid, DIM).permute(0, 3, 1, 2) for tap in TAPS]
+    maps = [vit.norm(hidden[tap + 1])[:, 1 + REGISTERS :].reshape(len(x), grid, grid, dim).permute(0, 3, 1, 2) for tap in taps]
     return torch.stack(maps, 1)
 
 
@@ -137,10 +141,12 @@ class Networks:
     @classmethod
     def load(cls, cfg: Config, device: torch.device) -> "Networks":
         """The ViT from the hub and a new decoder. NCHW: channels_last was 20% slower for this decoder, whose convs have 16-64 channels."""
-        return cls(cfg, device, load_vit(device), Decoder(fine=FINE[cfg.decoder_width]).to(device))
+        _, _, dim = ENCODERS[cfg.encoder]
+        return cls(cfg, device, load_vit(device, cfg.encoder), Decoder(dim=dim, fine=FINE[cfg.decoder_width]).to(device))
 
     def logits(self, x: Tensor) -> Tensor:
         """Logits (B, 4, S, S) of a normalised batch (B, 3, S, S), computed in bf16."""
         size = (self.cfg.img_size, self.cfg.img_size)
         with torch.autocast(self.device.type, torch.bfloat16):
-            return self._decoder(encode(self._encoder, x, self.cfg.grid).to(torch.bfloat16), size, x)
+            _, taps, dim = ENCODERS[self.cfg.encoder]
+            return self._decoder(encode(self._encoder, x, self.cfg.grid, taps, dim).to(torch.bfloat16), size, x)

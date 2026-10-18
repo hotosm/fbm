@@ -37,7 +37,7 @@ from training.hot_worker.config import parse_args
 HERE = Path(__file__).resolve().parent
 OUTPUTS = HERE.parents[1] / "outputs"  # gitignored; a run lands in outputs/<runpod|local>/<run>
 PREFIX = "trn-"
-VIT_REPO = "facebook/dinov3-vits16-pretrain-lvd1689m"  # gated: the token's account must have accepted the licence
+VIT_REPO = "facebook/dinov3-{}-pretrain-lvd1689m"  # gated: the token's account must have accepted the licence; {} is --encoder
 
 ap = argparse.ArgumentParser(description="train the asymmetric segmenter on an HF dataset on a RunPod GPU pod; flags it doesn't know are passed to train_worker.py (--epochs, --batch-size, --lr, --img-size, ...)")
 ap.add_argument("dataset", nargs="?", help="HF dataset link or id in the pipeline.layout format (project_id, tile_x, tile_y, image, labels)")
@@ -400,7 +400,7 @@ def run_runpod(run, wargs_for, tok, outdir):
 
 
 def main() -> None:
-    global A, EXTRA
+    global A, EXTRA, VIT_REPO
     A, EXTRA = ap.parse_known_args()
     if A.watchdog: return watchdog(A.watchdog, A.parent, A.deadline)
     if A.reap: return reap()
@@ -410,7 +410,8 @@ def main() -> None:
     tok = "<token>" if A.dry_run else hf_token()
     # worker arguments: what we know + whatever the user passed that we don't parse (epochs, lr, ...)
     def wargs_for(hours: float) -> list[str]: return [ds, "--work", "work", "--out", "out", "--run-id", run, *(["--out-repo", A.out_repo] if A.out_repo else []), "--project-weights", "project_weights.json", "--train-split", A.train_split, "--max-minutes", str(int(hours * 60 - 25)), *(["--revision", A.revision] if A.revision else []), *EXTRA]
-    parse_args(wargs_for(A.max_hours))  # the worker's own parser: a flag it does not know stops the launcher here, not on the pod after billing has started
+    cfg = parse_args(wargs_for(A.max_hours))  # the worker's own parser: a flag it does not know stops the launcher here, not on the pod after billing has started
+    VIT_REPO = VIT_REPO.format(cfg.encoder)
     if not A.dry_run: preflight_hf(ds, tok)
     if A.local: run_local(run, wargs_for(A.max_hours), tok)
     else: run_runpod(run, wargs_for, tok, out_root() / run)
