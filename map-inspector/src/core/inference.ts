@@ -13,21 +13,21 @@ export type PostMode = "rust" | "rust-exact" | "pyodide" | "hybrid";
 
 export const VARIANTS: readonly Variant[] = ["fp32", "fp16", "int8", "int8conv"];
 export const POST_MODES: readonly { readonly id: PostMode; readonly label: string; readonly hint: string }[] = [
-  { id: "rust", label: "Rust simplified", hint: "Rust/wasm instances + coverage-aware simplified polygons" },
   {
-    id: "rust-exact",
-    label: "Rust exact",
-    hint: "Rust/wasm instances + exact pixel-edge polygons (= rasterio shapes)",
+    id: "hybrid",
+    label: "Regularised",
+    hint: "Rust instances (bit-identical) + Pyodide regular.outlines: the server's GeoJSON, faster than all-Pyodide",
   },
   {
     id: "pyodide",
-    label: "Pyodide regular.py",
+    label: "Regularised (Pyodide)",
     hint: "Pyodide: postprocess_vector + regular.py unchanged (the server's GeoJSON)",
   },
+  { id: "rust", label: "Rust simplified", hint: "Rust/wasm instances + coverage-aware simplified polygons, not regularised" },
   {
-    id: "hybrid",
-    label: "Rust + Pyodide outlines",
-    hint: "Rust instances (bit-identical) + Pyodide regular.outlines: same output as Pyodide",
+    id: "rust-exact",
+    label: "Rust exact",
+    hint: "Rust/wasm instances + exact pixel-edge polygons (= rasterio shapes), not regularised",
   },
 ];
 export const usesPyodide = (p: PostMode): boolean => p === "pyodide" || p === "hybrid";

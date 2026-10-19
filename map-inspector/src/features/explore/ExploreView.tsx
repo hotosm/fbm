@@ -40,6 +40,8 @@ export function ExploreView({ pm }: { pm: ProjectMap }): React.JSX.Element {
     });
   }, [pm.oamUrl, project]);
   const oamUrl = inferring && custom ? custom.template : pm.oamUrl;
+  // Inference shows only what the browser computed, over the basemaps: no labels and no predictions from the server
+  const shown = inferring ? layers.filter((l) => l.spec.kind === "osm" || l.spec.kind === "oam") : layers;
 
   const init = useVector((s) => s.init);
   useEffect(() => {
@@ -53,16 +55,18 @@ export function ExploreView({ pm }: { pm: ProjectMap }): React.JSX.Element {
       {searching && <ResultStrip />}
       <div className="relative min-h-0 flex-1">
         <MapView
-          layers={layers}
+          layers={shown}
           projectId={projectId}
           oamUrl={oamUrl}
           camera={camera}
           onCamera={setCamera}
           onMap={setMap}
         />
-        <div className="absolute right-0 top-1/2 z-10 -translate-y-1/2">
-          <LayerPanel />
-        </div>
+        {!inferring && (
+          <div className="absolute right-0 top-1/2 z-10 -translate-y-1/2">
+            <LayerPanel />
+          </div>
+        )}
         {inferring && (
           <div className="absolute bottom-8 left-3 z-10">
             <InferencePanel />

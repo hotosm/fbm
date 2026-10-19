@@ -79,7 +79,7 @@ const defaultThreads = (): number =>
   Math.max(1, Math.min(8, (globalThis.navigator as Navigator | undefined)?.hardwareConcurrency ?? 4));
 
 export const useInference = create<InferenceState>((set) => ({
-  config: { variant: "fp16", runtime: "webgpu", threads: defaultThreads(), post: "rust" },
+  config: { variant: "fp16", runtime: "webgpu", threads: defaultThreads(), post: "hybrid" }, // regularised, the server's polygons
   limit: 3,
   minZoom: 17,
   custom: null,
