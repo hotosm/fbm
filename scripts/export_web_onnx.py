@@ -34,6 +34,14 @@ def eager32(module, query, key, value, attention_mask, scaling=None, dropout=0.0
     return torch.matmul(w, value).transpose(1, 2).contiguous(), w
 
 
+class Layers(tuple):
+    """The tapped layers as they are, for Decoder.forward, which only unbinds them: stacked, they make a 5-d Concat whose WebGPU shader
+    Firefox (naga, Metal) fails to compile."""
+
+    def unbind(self, dim):
+        return self
+
+
 class Full(nn.Module):
     def __init__(self, vit, decoder):
         super().__init__()
@@ -46,7 +54,7 @@ class Full(nn.Module):
         xn = (F.interpolate(x, size=(512, 512), mode="bilinear", align_corners=False) - self.mean) / self.std
         hidden = self.vit(pixel_values=xn, output_hidden_states=True).hidden_states
         g = _dinov3.GRID
-        feats = torch.stack([self.vit.norm(hidden[i + 1])[:, 1 + _dinov3.REGISTERS :].reshape(1, g, g, _dinov3.DIM).permute(0, 3, 1, 2) for i in _dinov3.LAYERS], 1)
+        feats = Layers(self.vit.norm(hidden[i + 1])[:, 1 + _dinov3.REGISTERS :].reshape(1, g, g, _dinov3.DIM).permute(0, 3, 1, 2) for i in _dinov3.LAYERS)
         p = torch.sigmoid(self.decoder(feats, (512, 512), xn))
         return torch.round(p * 255).to(torch.uint8)
 
