@@ -1,6 +1,8 @@
 // Serves the benchmark page (cross-origin isolated, so WASM threads work) and drives it in Playwright Chromium, on the VHR benchmark chips
 // that reference.py wrote to DATA (default outputs/browser_poc/data, gitignored; HOT_WEB_DATA overrides). Results go to DATA/browser/TAG.
-//   node bench/run.mjs "model=fp32&ep=wasm&n=400&tag=wasm-fp32" [--headed]          (from map-inspector/, after pnpm install)
+//   node bench/run.mjs "model=fp32&ep=wasm&n=400&tag=wasm-fp32" [--headed] [--firefox]   (from map-inspector/, after pnpm install)
+// --firefox drives the installed Firefox (FIREFOX, default the macOS app) with puppeteer-core, always headed: Playwright's own Firefox
+// build has no WebGPU, and headless Firefox gets no GPU adapter
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -59,8 +61,17 @@ await new Promise(r => server.listen(8765, r));
 
 const query = process.argv[2] || "", headed = process.argv.includes("--headed");
 const tag = new URLSearchParams(query).get("tag") || "run";
-const browser = await chromium.launch({ channel: "chromium", headless: !headed, args: ["--enable-unsafe-webgpu", "--enable-features=WebGPU", "--ignore-gpu-blocklist"] });
-const page = await browser.newPage();
+const firefox = process.argv.includes("--firefox");
+let browser, page;
+if (firefox) {
+  const puppeteer = (await import("puppeteer-core")).default;
+  browser = await puppeteer.launch({ browser: "firefox", headless: false, executablePath: process.env.FIREFOX ?? "/Applications/Firefox.app/Contents/MacOS/firefox",
+    extraPrefsFirefox: { "dom.webgpu.enabled": true, "gfx.webgpu.ignore-blocklist": true } });
+  page = await browser.newPage();
+} else {
+  browser = await chromium.launch({ channel: "chromium", headless: !headed, args: ["--enable-unsafe-webgpu", "--enable-features=WebGPU", "--ignore-gpu-blocklist"] });
+  page = await browser.newPage();
+}
 page.on("console", m => console.log(`[page] ${m.text()}`));
 page.on("pageerror", e => console.log(`[pageerror] ${e}`));
 const t0 = Date.now();

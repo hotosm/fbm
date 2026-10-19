@@ -48,6 +48,7 @@
     "globals": "^17.13.0",
     "playwright": "1.64.1",
     "prettier": "^3.9.9",
+    "puppeteer-core": "^25.14.0",
     "tailwindcss": "^4.3.3",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.71.1",

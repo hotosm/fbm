@@ -5,6 +5,8 @@
   ort NAME  an ONNX variant with onnxruntime CPU -> DATA/maps/NAME.npy, and its time per chip
   score     every DATA/maps/*.npy: instances with the model's tuned settings, then polygons (geo.vectorise, regularised as make-predictions does)
             rasterised back; strict/component PQ and pixel F1 against the ground truth, and the agreement with torch.npy
+  score-rust  the Rust/wasm postprocessing (rust/run_node.mjs, Node) on torch.npy: its polygons, simplified (tolerance 1, the app's
+            "Rust simplified") and exact (tolerance 0), rasterised back and scored like `score` -> scores.json "rust-tol1", "rust-tol0"
 """
 
 import argparse
@@ -112,13 +114,63 @@ def polygons_back(labels: np.ndarray) -> tuple[np.ndarray, list]:
     return burnt, geoms
 
 
-def score_all(data: Path, only: list[str]) -> None:
-    from benchmark_vhr import match
-    from inference.postprocess_vector import Settings
-    from predictions.models.watersheds import Vector
+def _row(gt: np.ndarray, lab: np.ndarray, meta: dict) -> dict:
+    """one chip's counts for benchmark_vhr.summary: pixels, and component and strict instance matches against the ground truth."""
+    from benchmark_vhr import EIGHT, match
     from scipy import ndimage
 
-    from benchmark_vhr import EIGHT, summary
+    comp, n_comp = ndimage.label(lab > 0, EIGHT)
+    g, p = gt > 0, lab > 0
+    r = {"px_tp": float((g & p).sum()), "px_fp": float((~g & p).sum()), "px_fn": float((g & ~p).sum()),
+         "pred_instances": len(np.unique(lab)) - 1, "pred_components": n_comp, "gt_components": int(gt.max()),
+         "stated": meta["num_buildings"], "any": float(p.any())}
+    for name, pred in (("comp", comp), ("strict", np.unique(lab, return_inverse=True)[1].reshape(lab.shape))):
+        tp, fp, fn, iou = match(gt, pred)
+        r |= {f"{name}_tp": tp, f"{name}_fp": fp, f"{name}_fn": fn, f"{name}_iou": iou}
+    return r
+
+
+def score_rust(data: Path) -> None:
+    import subprocess
+
+    import shapely
+    from rasterio.features import rasterize
+
+    from benchmark_vhr import summary
+
+    gts = np.load(data / "gt.npy")
+    meta = json.loads((data / "meta.json").read_text())
+    rust = Path(__file__).resolve().parents[1] / "rust"
+    results = json.loads((data / "scores.json").read_text()) if (data / "scores.json").exists() else {}
+    for tol in (1, 0):
+        proc = subprocess.Popen(["node", "run_node.mjs", str(data / "maps" / "torch.npy"), str(tol), "stream"], cwd=rust, stdout=subprocess.PIPE)
+        rows: dict[str, list] = {"instances": [], "polygons": []}
+        ms: dict[str, list] = {"instances": [], "polygons": []}
+        for i, gt in enumerate(gts):
+            n = int.from_bytes(proc.stdout.read(4), "little")
+            head = json.loads(proc.stdout.read(n))
+            labels = np.frombuffer(proc.stdout.read(gt.size * 4), np.int32).reshape(gt.shape)
+            geoms = [(shapely.geometry.shape(f["geometry"]), f["properties"]["id"]) for f in head["geojson"]["features"]]
+            burnt = rasterize(geoms, out_shape=gt.shape, fill=0, dtype="int32") if geoms else np.zeros(gt.shape, np.int32)
+            rows["instances"].append(_row(gt, labels, meta[i]))
+            rows["polygons"].append(_row(gt, burnt, meta[i]))
+            ms["instances"].append(head["instances_ms"])
+            ms["polygons"].append(head["polygons_ms"])
+        proc.wait()
+        name = f"rust-tol{tol}"
+        results[name] = {"instances": summary(rows["instances"]), "polygons": summary(rows["polygons"]),
+                         "node_wasm_ms_per_chip_median": {k: float(np.median(v)) for k, v in ms.items()}}
+        a, p = results[name]["instances"], results[name]["polygons"]
+        print(f"{name:10s} strict PQ {a['strict_pq_sq_rq'][0]:.4f} (polygons {p['strict_pq_sq_rq'][0]:.4f})  F1 {a['pixel_f1']:.4f} "
+              f"(polygons {p['pixel_f1']:.4f})", flush=True)
+        (data / "scores.json").write_text(json.dumps(results, indent=1))
+
+
+def score_all(data: Path, only: list[str]) -> None:
+    from inference.postprocess_vector import Settings
+    from predictions.models.watersheds import Vector
+
+    from benchmark_vhr import summary
 
     pp = json.loads(Path(__import__("huggingface_hub").hf_hub_download(MODELS, f"{FOLDER}/postprocess.json")).read_text())
     ws = Vector(Settings.from_pairs([f"{k}={v}" for k, v in pp["settings_used"].items()]))
@@ -140,15 +192,7 @@ def score_all(data: Path, only: list[str]) -> None:
             burnt, _ = polygons_back(labels)
             t_poly += time.perf_counter() - t
             for kind, lab in (("instances", labels), ("polygons", burnt)):
-                comp, n_comp = ndimage.label(lab > 0, EIGHT)
-                g, p = gt > 0, lab > 0
-                r = {"px_tp": float((g & p).sum()), "px_fp": float((~g & p).sum()), "px_fn": float((g & ~p).sum()),
-                     "pred_instances": len(np.unique(lab)) - 1, "pred_components": n_comp, "gt_components": int(gt.max()),
-                     "stated": meta[i]["num_buildings"], "any": float(p.any())}
-                for name, pred in (("comp", comp), ("strict", np.unique(lab, return_inverse=True)[1].reshape(lab.shape))):
-                    tp, fp, fn, iou = match(gt, pred)
-                    r |= {f"{name}_tp": tp, f"{name}_fp": fp, f"{name}_fn": fn, f"{name}_iou": iou}
-                rows[kind].append(r)
+                rows[kind].append(_row(gt, lab, meta[i]))
         diff = np.abs(np.asarray(maps).astype(np.int16) - np.asarray(ref).astype(np.int16))
         results[f.stem] = {
             "instances": summary(rows["instances"]),
@@ -164,7 +208,7 @@ def score_all(data: Path, only: list[str]) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=("chips", "torch", "ort", "score"))
+    ap.add_argument("cmd", choices=("chips", "torch", "ort", "score", "score-rust"))
     ap.add_argument("name", nargs="*")
     ap.add_argument("--data", type=Path, default=ROOT / "outputs/browser_poc/data")
     ap.add_argument("--threads", type=int, default=4)
@@ -177,6 +221,8 @@ def main() -> None:
     elif a.cmd == "ort":
         for n in a.name:
             run_ort(a.data, n, a.threads)
+    elif a.cmd == "score-rust":
+        score_rust(a.data)
     else:
         score_all(a.data, a.name)
 
