@@ -1,0 +1,15 @@
+{
+  "name": "hotpost",
+  "type": "module",
+  "version": "0.1.0",
+  "files": [
+    "hotpost_bg.wasm",
+    "hotpost.js",
+    "hotpost.d.ts"
+  ],
+  "main": "hotpost.js",
+  "types": "hotpost.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}
