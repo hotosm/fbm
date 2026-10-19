@@ -1,6 +1,9 @@
 import { type Map as MapLibre } from "maplibre-gl";
 import { useEffect, useState } from "react";
 
+import { InferencePanel } from "@/features/inference/InferencePanel";
+import { useInference } from "@/features/inference/store";
+import { useInferenceOverlay } from "@/features/inference/useInferenceOverlay";
 import { LayerPanel } from "@/features/layers/LayerPanel";
 import { type ProjectMap } from "@/features/project/useProjectMap";
 import { ResultStrip } from "@/features/vector/ResultStrip";
@@ -23,6 +26,20 @@ export function ExploreView({ pm }: { pm: ProjectMap }): React.JSX.Element {
   const hasService = useVector((s) => s.api !== null);
   const searching = mode === "search" && hasService;
   usePatchOverlay(searching ? map : null);
+  // Inference: the map goes anywhere, on the project's OAM imagery or any other picked by hand
+  const inferring = mode === "inference";
+  useInferenceOverlay(inferring ? map : null);
+  const custom = useInference((s) => s.custom);
+  const project = pm.project;
+  useEffect(() => {
+    useInference.setState({
+      projectImagery:
+        pm.oamUrl && project
+          ? { id: `url:${pm.oamUrl}`, label: project.name || `Project ${project.id}`, template: pm.oamUrl }
+          : null,
+    });
+  }, [pm.oamUrl, project]);
+  const oamUrl = inferring && custom ? custom.template : pm.oamUrl;
 
   const init = useVector((s) => s.init);
   useEffect(() => {
@@ -38,7 +55,7 @@ export function ExploreView({ pm }: { pm: ProjectMap }): React.JSX.Element {
         <MapView
           layers={layers}
           projectId={projectId}
-          oamUrl={pm.oamUrl}
+          oamUrl={oamUrl}
           camera={camera}
           onCamera={setCamera}
           onMap={setMap}
@@ -46,6 +63,11 @@ export function ExploreView({ pm }: { pm: ProjectMap }): React.JSX.Element {
         <div className="absolute right-0 top-1/2 z-10 -translate-y-1/2">
           <LayerPanel />
         </div>
+        {inferring && (
+          <div className="absolute bottom-8 left-3 z-10">
+            <InferencePanel />
+          </div>
+        )}
       </div>
     </main>
   );

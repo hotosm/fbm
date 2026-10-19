@@ -1,0 +1,98 @@
+/// <reference lib="webworker" />
+import type * as Ort from "onnxruntime-web";
+
+import type { ModelInit, ModelReady, ModelResult, ModelRun } from "./protocol";
+import { serve } from "./rpc";
+
+// fetches z19 imagery tiles and runs the ONNX model on them (onnxruntime-web, WebGPU or WASM). Fetches overlap; session runs go one at a
+// time, in the order asked for. ORT is loaded from the app's /ort/ folder (tools/ort-assets.ts), not bundled: its threaded wasm starts
+// workers from its own script URL, which must be the plain file
+
+let ort: typeof Ort | null = null;
+let session: Ort.InferenceSession | null = null;
+let queue: Promise<unknown> = Promise.resolve();
+const now = (): number => performance.now();
+
+// one at a time, in call order, whether the previous one failed or not
+function serial<T>(fn: () => Promise<T>): Promise<T> {
+  const run = queue.then(fn, fn);
+  queue = run.catch(() => undefined);
+  return run;
+}
+
+async function init(m: ModelInit): Promise<ModelReady> {
+  let gpu: string | null = null;
+  if (m.runtime === "webgpu") {
+    const adapter = "gpu" in navigator ? await navigator.gpu.requestAdapter() : null;
+    if (!adapter) throw new Error("WebGPU is not available in this browser");
+    gpu = `${adapter.info.vendor} ${adapter.info.architecture}`.trim() || "yes";
+  }
+  const lib = (await import(
+    /* @vite-ignore */ `${m.ortBase}${m.runtime === "webgpu" ? "ort.webgpu.min.mjs" : "ort.wasm.min.mjs"}`
+  )) as typeof Ort;
+  lib.env.wasm.wasmPaths = m.ortBase;
+  lib.env.wasm.numThreads = m.threads;
+  let t = now();
+  const r = await fetch(m.modelUrl);
+  if (!r.ok) throw new Error(`model ${m.variant}: HTTP ${r.status}`);
+  const buf = await r.arrayBuffer();
+  const downloadMs = now() - t;
+  t = now();
+  session = await lib.InferenceSession.create(buf, { executionProviders: [m.runtime], graphOptimizationLevel: "all" });
+  ort = lib;
+  return {
+    modelMb: buf.byteLength / 1e6,
+    downloadMs,
+    sessionMs: now() - t,
+    threads: lib.env.wasm.numThreads,
+    isolated: self.crossOriginIsolated,
+    gpu,
+  };
+}
+
+// RGB bytes of an imagery tile, or null where the imagery has nothing (no tile, or every pixel transparent)
+async function pixels(url: string): Promise<{ rgb: Uint8Array; h: number; w: number } | null> {
+  const r = await fetch(url);
+  if (r.status === 404 || r.status === 204) return null;
+  if (!r.ok) throw new Error(`imagery: HTTP ${r.status}`);
+  const bmp = await createImageBitmap(await r.blob());
+  const c = new OffscreenCanvas(bmp.width, bmp.height);
+  const ctx = c.getContext("2d");
+  if (!ctx) throw new Error("no 2d context");
+  ctx.drawImage(bmp, 0, 0);
+  const rgba = ctx.getImageData(0, 0, bmp.width, bmp.height).data;
+  const rgb = new Uint8Array(bmp.width * bmp.height * 3);
+  let opaque = 0;
+  for (let p = 0, o = 0; p < rgba.length; p += 4) {
+    rgb[o++] = rgba[p] ?? 0;
+    rgb[o++] = rgba[p + 1] ?? 0;
+    rgb[o++] = rgba[p + 2] ?? 0;
+    if (rgba[p + 3] !== 0) opaque++;
+  }
+  return opaque === 0 ? null : { rgb, h: bmp.height, w: bmp.width };
+}
+
+async function run(m: ModelRun): Promise<ModelResult> {
+  const t = now();
+  const px = await pixels(m.url);
+  const fetchMs = now() - t;
+  if (!px) return { maps: null, fetchMs, modelMs: 0 };
+  return serial(async () => {
+    if (!session || !ort) throw new Error("no session");
+    const t0 = now();
+    const out = await session.run({ image: new ort.Tensor("uint8", px.rgb, [1, px.h, px.w, 3]) });
+    const tensor = out.maps;
+    if (!tensor) throw new Error("model has no `maps` output");
+    const data =
+      tensor.data instanceof Uint8Array ? tensor.data : new Uint8Array((await tensor.getData()) as Uint8Array);
+    const maps = new Uint8Array(data); // a copy we own, so it can be transferred
+    tensor.dispose();
+    return { maps, fetchMs, modelMs: now() - t0 };
+  });
+}
+
+serve<ModelInit | ModelRun>(async (m) => {
+  if (m.type === "init") return { value: await init(m) };
+  const r = await run(m);
+  return { value: r, transfer: r.maps ? [r.maps.buffer] : [] };
+});

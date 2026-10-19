@@ -7,5 +7,8 @@ const TITILER = "https://titiler.hotosm.org/cog/tiles/WebMercatorQuad";
 
 export function oamTileUrl(imageryUrl: string): string {
   const id = OAM.exec(imageryUrl)?.[1];
-  return id ? `${TITILER}/{z}/{x}/{y}@1x?url=${BUCKET}/${id}.tif` : imageryUrl;
+  return id ? cogTileUrl(`${BUCKET}/${id}.tif`) : imageryUrl;
 }
+
+// slippy-map template (256 px tiles) of any cloud-optimised GeoTIFF, rendered by HOT's titiler
+export const cogTileUrl = (tif: string): string => `${TITILER}/{z}/{x}/{y}@1x?url=${tif}`;

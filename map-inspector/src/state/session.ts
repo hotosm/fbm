@@ -19,8 +19,8 @@ export interface Camera {
 }
 
 export type View = "explore" | "compare";
-// what the Explore view is for: looking, editing labels (not built yet), or searching the dataset by example
-export type ExploreMode = "view" | "edit" | "search";
+// what the Explore view is for: looking, editing labels (not built yet), searching the dataset by example, or running a model in the browser
+export type ExploreMode = "view" | "edit" | "search" | "inference";
 
 interface Session {
   view: View;

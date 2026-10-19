@@ -14,7 +14,8 @@ export function useUrlState(): void {
       s.setCamera({ lat: la, lon: lo, zoom: z });
     if (Number.isFinite(p) && p > 0) s.selectProject(p);
     if (h.get("v") === "compare") s.setView("compare");
-    if (h.get("m") === "search") s.setExploreMode("search");
+    const m = h.get("m");
+    if (m === "search" || m === "inference") s.setExploreMode(m);
 
     let timer: ReturnType<typeof setTimeout> | undefined;
     return useSession.subscribe(({ projectId, camera, view, exploreMode }) => {
@@ -22,7 +23,7 @@ export function useUrlState(): void {
       timer = setTimeout(() => {
         const next = new URLSearchParams();
         if (view !== "explore") next.set("v", view);
-        if (view === "explore" && exploreMode === "search") next.set("m", "search");
+        if (view === "explore" && (exploreMode === "search" || exploreMode === "inference")) next.set("m", exploreMode);
         if (projectId !== null) next.set("p", String(projectId));
         next.set("c", [camera.lat.toFixed(6), camera.lon.toFixed(6), camera.zoom.toFixed(2)].join(","));
         history.replaceState(null, "", `#${next.toString()}`);
