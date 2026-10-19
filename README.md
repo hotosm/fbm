@@ -229,6 +229,46 @@ The answers are written after each one to `outputs/reviews/<time>.json` (or `--o
 with each tile's IoU, building counts and comment. On Finish (or Ctrl-C) the process prints the file's path, the counts and
 every answered or commented tile, then exits. An agent should run it in the background and read that output when it ends.
 
+## Map inspector: in-browser inference (`map-inspector`, Inference mode)
+
+The map inspector's Explore view has an **Inference** mode (`#m=inference` in the URL). It runs the by-dataset model (frozen DINOv3
+ViT-S/16 + decoder) and the postprocessing in the browser, on the z19 tiles in view. The tiles can be any OAM imagery: the selected
+project's, an image from the OAM catalogue in view, or a pasted OAM id, GeoTIFF URL or `{z}/{x}/{y}` URL. Model and postprocessing
+run in Web Workers. Results are in `map-inspector/INFERENCE_REPORT.md`.
+
+The ONNX models are not committed. Export them into the git-ignored `map-inspector/public/models/` (or copy existing
+`model_<variant>.onnx` files there). Variants that are missing are disabled in the UI:
+
+```bash
+uv run --with onnx --with onnxscript --with onnxconverter-common python scripts/export_web_onnx.py v0.4.1-lr-wide map-inspector/public/models
+# -> model_fp32.onnx (98.5 MB), model_fp16.onnx (49.5), model_int8.onnx (35.0), model_int8conv.onnx (25.4)
+```
+
+Run it (`vite dev` and `vite preview` send `Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: credentialless`; the page has to be cross-origin isolated for WASM threads):
+
+```bash
+cd map-inspector && pnpm install && pnpm dev     # http://localhost:5173/#m=inference , then zoom to 17+ over imagery
+```
+
+`pnpm build` leaves the models out of `dist/` and copies onnxruntime-web's files into `dist/ort/`. A deployed copy sets
+`VITE_INFERENCE_MODELS` to wherever the models are served, and its host must send the two headers above.
+
+The Rust/wasm postprocessing (`map-inspector/rust`, crate `hotpost`) is committed prebuilt in `rust/pkg/` (83 KB of wasm). To rebuild
+it you need Rust with the `wasm32-unknown-unknown` target and wasm-pack:
+
+```bash
+cd map-inspector/rust && wasm-pack build --release --target web --out-dir pkg && rm -f pkg/.gitignore
+```
+
+`rust/RESULTS.md` has the parity checks against the Python. `map-inspector/bench/` holds the benchmark harness: `reference.py`
+(server side, VHR benchmark chips), `run.mjs` (browser runs in Playwright) and `e2e.mjs`, which drives the Inference mode of a
+running `pnpm dev` and writes screenshots and timings to `outputs/web_inference/`:
+
+```bash
+cd map-inspector && ANYWHERE=27.7106,85.2993 node bench/e2e.mjs http://localhost:5173 --pyodide --wasm
+```
+
 ## Golden validation set (`src/golden`, `create-golden-set`)
 
 The labels are too noisy to measure a model against, so the validation split is replaced by tiles whose labels a human
