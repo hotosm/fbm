@@ -17,8 +17,14 @@ export function useUrlState(): void {
     const m = h.get("m");
     if (m === "search" || m === "inference") s.setExploreMode(m);
 
+    // a hash edited by hand in the address bar is read like a fresh link; replaceState below never fires hashchange
+    const reload = (): void => {
+      location.reload();
+    };
+    addEventListener("hashchange", reload);
+
     let timer: ReturnType<typeof setTimeout> | undefined;
-    return useSession.subscribe(({ projectId, camera, view, exploreMode }) => {
+    const unsubscribe = useSession.subscribe(({ projectId, camera, view, exploreMode }) => {
       clearTimeout(timer);
       timer = setTimeout(() => {
         const next = new URLSearchParams();
@@ -29,5 +35,10 @@ export function useUrlState(): void {
         history.replaceState(null, "", `#${next.toString()}`);
       }, 300);
     });
+    return () => {
+      removeEventListener("hashchange", reload);
+      clearTimeout(timer);
+      unsubscribe();
+    };
   }, []);
 }
