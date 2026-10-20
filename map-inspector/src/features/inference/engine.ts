@@ -15,7 +15,7 @@ import {
   viewTiles,
 } from "@/core/inference";
 import { type Imagery, tileUrlOf } from "@/sources/oamCatalog";
-import type { ModelReady, ModelResult, PyReady, PyResult, RustResult } from "@/workers/protocol";
+import type { ModelReady, ModelResult, RustResult } from "@/workers/protocol";
 import { Rpc } from "@/workers/rpc";
 
 import {
@@ -28,8 +28,8 @@ import {
   useInference,
 } from "./store";
 
-// runs the model and the postprocessing on the z19 tiles in view, a few at a time. Three workers: the ONNX model (one per model
-// configuration; a new one replaces it), the Rust postprocessing, and Pyodide (only started when a configuration needs it)
+// runs the model and the postprocessing on the z19 tiles in view, a few at a time. Two workers: the ONNX model (one per model
+// configuration; a new one replaces it) and the Rust postprocessing
 
 const MODELS_URL = new URL(import.meta.env.VITE_INFERENCE_MODELS ?? "models/", document.baseURI).href;
 const ORT_URL = new URL("ort/", document.baseURI).href;
@@ -58,7 +58,6 @@ class Engine {
   private readonly snapshots = new Map<string, Snapshot>();
   private model: Model | null = null;
   private rust: { rpc: Rpc; ready: Promise<void> } | null = null;
-  private py: { rpc: Rpc; ready: Promise<void> } | null = null;
 
   constructor() {
     useInference.subscribe((s, prev) => {
@@ -181,25 +180,12 @@ class Engine {
       let polygonsMs = 0;
       let features: Feature[] = [];
       if (m.maps) {
-        if (config.post === "python") {
-          const py = await this.ensurePy();
-          const r = await py.call<PyResult>(
-            { type: "full", maps: m.maps, x: job.x, y: job.y, regularise: config.regularise },
-            [m.maps.buffer],
-          );
-          instancesMs = r.instancesMs ?? 0;
-          polygonsMs = r.polygonsMs;
-          features = r.features;
-        } else {
-          const rust = await this.ensureRust();
-          const mode = config.regularise ? "regular" : "polygons";
-          const r = await rust.call<RustResult>({ type: "run", maps: m.maps, x: job.x, y: job.y, mode }, [
-            m.maps.buffer,
-          ]);
-          instancesMs = r.instancesMs;
-          polygonsMs = r.polygonsMs;
-          features = r.features;
-        }
+        const rust = await this.ensureRust();
+        const mode = config.regularise ? "regular" : "polygons";
+        const r = await rust.call<RustResult>({ type: "run", maps: m.maps, x: job.x, y: job.y, mode }, [m.maps.buffer]);
+        instancesMs = r.instancesMs;
+        polygonsMs = r.polygonsMs;
+        features = r.features;
       }
       this.store(snap, job, features, {
         config: configKey(config),
@@ -312,28 +298,6 @@ class Engine {
     }
     await this.rust.ready;
     return this.rust.rpc;
-  }
-
-  private async ensurePy(): Promise<Rpc> {
-    if (!this.py) {
-      const rpc = new Rpc(new Worker(new URL("../../workers/pyodide.worker.ts", import.meta.url), { type: "module" }));
-      const ready = (async () => {
-        useInference.setState({ phase: "Starting Pyodide (≈57 MB once)…" });
-        const t = now();
-        try {
-          const r = await rpc.call<PyReady>({ type: "init", settings: POST_SETTINGS });
-          this.oneTime({ what: "pyodide", ms: now() - t, detail: { ...r } });
-        } finally {
-          useInference.setState({ phase: null });
-        }
-      })();
-      ready.catch(() => {
-        this.py = null;
-      });
-      this.py = { rpc, ready };
-    }
-    await this.py.ready;
-    return this.py.rpc;
   }
 
   private oneTime(c: OneTimeCost): void {

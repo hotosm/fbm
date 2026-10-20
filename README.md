@@ -271,7 +271,7 @@ cd rust && wasm-pack build --release --target web --out-dir pkg -- --features wa
 running `pnpm dev` and writes screenshots and timings to `outputs/web_inference/`:
 
 ```bash
-cd map-inspector && ANYWHERE=27.7106,85.2993 node bench/e2e.mjs http://localhost:5173 --pyodide --wasm
+cd map-inspector && ANYWHERE=27.7106,85.2993 node bench/e2e.mjs http://localhost:5173 --wasm
 ```
 
 ## Golden validation set (`src/golden`, `create-golden-set`)

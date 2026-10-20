@@ -7,36 +7,27 @@ import { lat, lon, toTile, ZOOM } from "./tile";
 
 export type Variant = "fp32" | "fp16" | "int8" | "int8conv";
 export type Runtime = "webgpu" | "wasm";
-// where the postprocessing runs: the Rust/wasm port (rust/, the same code as the pipeline's; instance ids bit-identical to
-// postprocess_vector.instance_map) or Pyodide (the Python as it was before the port, the reference). With `regularise` both give regular
-// outlines (make-predictions' default), without it the exact pixel-edge polygons (= rasterio shapes)
-export type PostMode = "rust" | "python";
 
 export const VARIANTS: readonly Variant[] = ["fp32", "fp16", "int8", "int8conv"];
-export const POST_MODES: readonly { readonly id: PostMode; readonly label: string; readonly hint: string }[] = [
-  { id: "rust", label: "Rust", hint: "Rust/wasm: the pipeline's own postprocessing (rust/)" },
-  { id: "python", label: "Python", hint: "Pyodide: postprocess_vector + regular.py, the Python before the Rust port, for reference" },
-];
 
 export interface InferenceConfig {
   readonly variant: Variant;
   readonly runtime: Runtime;
   // WASM threads; WebGPU also runs a few ops on the CPU, but its timing is about the GPU, so the count is not part of its identity there
   readonly threads: number;
-  readonly post: PostMode;
-  // regular.outlines as in the pipeline; otherwise the model's instances as exact pixel polygons
+  // the postprocessing is the pipeline's own, in Rust/wasm (rust/): regular outlines as make-predictions writes them, or else the model's
+  // instances as exact pixel-edge polygons (= rasterio shapes)
   readonly regularise: boolean;
 }
 
 // the model's half of a configuration: a new one needs a new session (and a new worker, since ORT's thread count is fixed at start)
 export const modelKey = (c: InferenceConfig): string =>
   c.runtime === "wasm" ? `${c.variant}/wasm/${c.threads}t` : `${c.variant}/webgpu`;
-export const configKey = (c: InferenceConfig): string => `${modelKey(c)}/${c.post}/${c.regularise ? "regular" : "pixels"}`;
+export const configKey = (c: InferenceConfig): string => `${modelKey(c)}/${c.regularise ? "regular" : "pixels"}`;
 export const configLabel = (c: InferenceConfig): string =>
-  `${c.variant} · ${c.runtime === "wasm" ? `WASM ${c.threads}t` : "WebGPU"} · ${POST_MODES.find((p) => p.id === c.post)?.label ?? c.post}` +
-  (c.regularise ? " · regularised" : "");
+  `${c.variant} · ${c.runtime === "wasm" ? `WASM ${c.threads}t` : "WebGPU"}` + (c.regularise ? " · regularised" : "");
 
-// postprocessing settings of v0.4.1-lr-wide (its settings.json on the model hub); the Rust port and the Python read the same
+// postprocessing settings of v0.4.1-lr-wide (its settings.json on the model hub); what the Rust worker is started with
 export const POST_SETTINGS = {
   FOOTPRINT_INTERIOR: 0.73,
   FOOTPRINT_BORDER: 0.05,

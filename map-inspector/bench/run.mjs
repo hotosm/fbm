@@ -10,17 +10,13 @@ import { chromium } from "playwright";
 
 const HERE = path.dirname(new URL(import.meta.url).pathname), APP = path.resolve(HERE, ".."), ROOT = path.resolve(APP, "..");
 const DATA = path.resolve(process.env.HOT_WEB_DATA ?? path.join(ROOT, "outputs/browser_poc/data"));
-const CDN = "https://cdn.jsdelivr.net/pyodide/v314.0.7/full/";
 const routes = [
   ["/ort/", path.join(APP, "node_modules/onnxruntime-web/dist")],
   ["/models/", path.join(APP, "public/models")],
   ["/data/", DATA],
 ];
-const files = { "/py/postprocess_vector.py": path.join(ROOT, "src/inference/postprocess_vector.py"), "/py/regular.py": path.join(ROOT, "src/predictions/regular.py"),
-  "/py/post.py": path.join(HERE, "post.py"), "/settings.json": path.join(ROOT, "rust/settings.json"), "/": path.join(HERE, "index.html"), "/poc.js": path.join(HERE, "poc.js") };
+const files = { "/": path.join(HERE, "index.html"), "/poc.js": path.join(HERE, "poc.js") };
 const types = { ".mjs": "text/javascript", ".js": "text/javascript", ".wasm": "application/wasm", ".html": "text/html", ".json": "application/json" };
-let npyOffset;
-const fetched = [];
 
 const server = http.createServer(async (req, res) => {
   res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
@@ -33,22 +29,6 @@ const server = http.createServer(async (req, res) => {
       fs.mkdirSync(path.dirname(f), { recursive: true });
       const chunks = []; for await (const c of req) chunks.push(c);
       fs.writeFileSync(f, Buffer.concat(chunks)); return res.end("ok");
-    }
-    if (url.startsWith("/refmaps/")) {
-      const fd = fs.openSync(path.join(DATA, "maps/torch.npy"), "r");
-      if (npyOffset === undefined) { const h = Buffer.alloc(12); fs.readSync(fd, h, 0, 12, 0); npyOffset = 10 + h.readUInt16LE(8); }
-      const n = 4 * 512 * 512, b = Buffer.alloc(n); fs.readSync(fd, b, 0, n, npyOffset + +url.slice(9) * n); fs.closeSync(fd);
-      return res.end(b);
-    }
-    // Pyodide and its packages come from the CDN once, then from a local cache (DATA/pycache)
-    if (url.startsWith("/pycdn/") || url.startsWith("/pyodide/")) {
-      const name = url.slice(url.indexOf("/", 1) + 1), f = path.join(DATA, "pycache", name);
-      if (!fs.existsSync(f)) {
-        const r = await fetch(CDN + name); if (!r.ok) { res.statusCode = r.status; return res.end(); }
-        fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, Buffer.from(await r.arrayBuffer()));
-      }
-      fetched.push([name, fs.statSync(f).size]);
-      return res.end(fs.readFileSync(f));
     }
     let f = files[url];
     if (!f) for (const [p, d] of routes) if (url.startsWith(p)) f = path.join(d, url.slice(p.length));
@@ -80,8 +60,7 @@ await page.goto(`http://localhost:8765/?${query}`);
 if (firefox) await page.waitForFunction(() => window.__done, { timeout: 0, polling: 1000 });
 else await page.waitForFunction(() => window.__done, null, { timeout: 0, polling: 1000 });
 const err = await page.evaluate(() => window.__error);
-const pyBytes = fetched.reduce((s, [, n]) => s + n, 0);
 fs.mkdirSync(path.join(DATA, "browser", tag), { recursive: true });
-fs.writeFileSync(path.join(DATA, "browser", tag, "server.json"), JSON.stringify({ wall_s: (Date.now() - t0) / 1000, pyodide_bytes: pyBytes, pyodide_files: fetched, error: err || null }, null, 1));
-console.log(`wall ${(Date.now() - t0) / 1000}s, pyodide download ${(pyBytes / 1e6).toFixed(1)} MB${err ? ", ERROR" : ""}`);
+fs.writeFileSync(path.join(DATA, "browser", tag, "server.json"), JSON.stringify({ wall_s: (Date.now() - t0) / 1000, error: err || null }, null, 1));
+console.log(`wall ${(Date.now() - t0) / 1000}s${err ? ", ERROR" : ""}`);
 await browser.close(); server.close();

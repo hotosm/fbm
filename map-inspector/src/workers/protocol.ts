@@ -55,26 +55,3 @@ export interface RustResult {
   readonly polygonsMs: number;
   readonly features: Feature[];
 }
-
-// pyodide.worker: the repo's Python
-export interface PyInit {
-  readonly type: "init";
-  readonly settings: Readonly<Record<string, number>>;
-}
-export interface PyReady {
-  readonly bootMs: number;
-  readonly packagesMs: number;
-  readonly importMs: number;
-}
-export interface PyFull {
-  readonly type: "full";
-  readonly maps: Uint8Array;
-  readonly regularise: boolean;
-  readonly x: number;
-  readonly y: number;
-}
-export interface PyResult {
-  readonly instancesMs?: number;
-  readonly polygonsMs: number;
-  readonly features: Feature[];
-}

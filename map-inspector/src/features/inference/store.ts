@@ -23,7 +23,7 @@ export interface TileRecord {
 }
 
 export interface OneTimeCost {
-  readonly what: string; // "model fp16/webgpu", "pyodide", "rust"
+  readonly what: string; // "model fp16/webgpu", "rust"
   readonly ms: number;
   readonly detail: Readonly<Record<string, number | string | boolean | null>>;
 }
@@ -59,7 +59,7 @@ interface InferenceState {
   queued: number;
   dropped: number;
   jobs: readonly JobView[];
-  phase: string | null; // what is loading (model, Pyodide), if anything
+  phase: string | null; // what is loading (the model), if anything
   error: string | null;
   layers: readonly InferenceLayer[];
   records: readonly TileRecord[];
@@ -79,7 +79,7 @@ const defaultThreads = (): number =>
   Math.max(1, Math.min(8, (globalThis.navigator as Navigator | undefined)?.hardwareConcurrency ?? 4));
 
 export const useInference = create<InferenceState>((set) => ({
-  config: { variant: "fp16", runtime: "webgpu", threads: defaultThreads(), post: "rust", regularise: true }, // the server's polygons
+  config: { variant: "fp16", runtime: "webgpu", threads: defaultThreads(), regularise: true }, // the server's polygons
   limit: 3,
   minZoom: 17,
   custom: null,

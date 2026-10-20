@@ -1,6 +1,6 @@
 import { Cpu, Gauge, MonitorCog } from "lucide-react";
 
-import { POST_MODES, type PostMode, type Runtime, type Variant, VARIANTS } from "@/core/inference";
+import { type Runtime, type Variant, VARIANTS } from "@/core/inference";
 import { Segmented } from "@/ui/primitives";
 
 import { ImageryPicker } from "./ImageryPicker";
@@ -91,14 +91,6 @@ export function InferenceControls(): React.JSX.Element {
           }}
         />
       )}
-      <Segmented<PostMode>
-        label="Postprocessing"
-        value={config.post}
-        onChange={(post) => {
-          setConfig({ post });
-        }}
-        options={POST_MODES.map((p) => ({ id: p.id, label: p.label }))}
-      />
       <label
         className="flex items-center gap-1.5 text-xs text-muted"
         title="Regular outlines as make-predictions writes them (squared walls, round huts, no overlaps); off: the model's instances as pixel polygons"

@@ -25,10 +25,10 @@ export default defineConfig(({ mode }) => {
     worker: { format: "es" },
     // public/ holds only the gitignored ONNX models (public/models/, 25-100 MB each), which the build leaves out; see tools/inference-assets
     build: { copyPublicDir: false },
-    // the Pyodide worker imports the repo's Python sources (../src) as text, unchanged; the Rust worker the wasm package (../rust/pkg)
+    // the Rust worker imports the wasm package (../rust/pkg)
     server: {
       headers: ISOLATION,
-      fs: { allow: [".", "../src/inference", "../src/predictions", "../src/pipeline", "../rust"] },
+      fs: { allow: [".", "../rust"] },
     },
     // `vite preview` refuses requests for hostnames it does not know; VIEWER_HOSTS=a.example.org,b.example.org names the public ones
     preview: { headers: ISOLATION, allowedHosts: (process.env.VIEWER_HOSTS ?? "").split(",").filter(Boolean) },

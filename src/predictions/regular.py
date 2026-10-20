@@ -1,7 +1,7 @@
 """Regular outlines for a label map: sub-pixel walls, simplified, edges snapped square to each building's axis; round huts stay round.
 
-The pipeline runs the Rust port (rust/src/regular.rs, through predictions.geo); this is the reference it was ported from, which the browser's Pyodide mode and
-rust/scripts/compare_regular.py still run. `Settings` is what both take.
+The pipeline runs the Rust port (rust/src/regular.rs, through predictions.geo); this is the reference it was ported from, which
+rust/scripts/compare_regular.py still runs. `Settings` is what both take.
 
 The T5 recipe of outputs/watershed_regular (2026-10-15), with a stricter round guard:
 

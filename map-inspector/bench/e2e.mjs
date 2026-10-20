@@ -1,7 +1,7 @@
 // Drives the Inference mode of a running dev server (pnpm dev) in Playwright Chromium (WebGPU on) and checks the scheduling:
 // at most N tiles in flight, layers appearing, timings recorded, and queued tiles dropped when the map pans. Screenshots and the
 // timing JSON go to OUT (default ../outputs/web_inference, gitignored).
-//   [ANYWHERE=lat,lon] node bench/e2e.mjs [http://localhost:5173] [--headed] [--pyodide] [--wasm]
+//   [ANYWHERE=lat,lon] node bench/e2e.mjs [http://localhost:5173] [--headed] [--wasm]
 import fs from "node:fs";
 import path from "node:path";
 import { chromium } from "playwright";
@@ -65,15 +65,14 @@ const waitTiles = async (n, timeout = 180000) => {
     await page.waitForTimeout(500);
   }
 };
-const cfgKey = (c) => (c.runtime === "wasm" ? `${c.variant}/wasm/${c.threads}t` : `${c.variant}/webgpu`) + `/${c.post}/${c.regularise ? "regular" : "pixels"}`;
+const cfgKey = (c) => (c.runtime === "wasm" ? `${c.variant}/wasm/${c.threads}t` : `${c.variant}/webgpu`) + `/${c.regularise ? "regular" : "pixels"}`;
 
 await setLimit(2);
 const configs = [
-  { variant: "fp16", runtime: "webgpu", post: "rust", regularise: true },
-  { variant: "fp16", runtime: "webgpu", post: "rust", regularise: false },
+  { variant: "fp16", runtime: "webgpu", regularise: true },
+  { variant: "fp16", runtime: "webgpu", regularise: false },
 ];
-if (args.includes("--pyodide")) configs.push({ variant: "fp16", runtime: "webgpu", post: "python", regularise: true });
-if (args.includes("--wasm")) configs.push({ variant: "int8", runtime: "wasm", threads: 4, post: "rust", regularise: false });
+if (args.includes("--wasm")) configs.push({ variant: "int8", runtime: "wasm", threads: 4, regularise: false });
 for (const c of configs) {
   await setConfig(c);
   const s = await waitTiles(6);
