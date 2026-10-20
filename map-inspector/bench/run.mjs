@@ -76,7 +76,9 @@ page.on("console", m => console.log(`[page] ${m.text()}`));
 page.on("pageerror", e => console.log(`[pageerror] ${e}`));
 const t0 = Date.now();
 await page.goto(`http://localhost:8765/?${query}`);
-await page.waitForFunction(() => window.__done, null, { timeout: 0, polling: 1000 });
+// Playwright takes (fn, arg, options), puppeteer (fn, options)
+if (firefox) await page.waitForFunction(() => window.__done, { timeout: 0, polling: 1000 });
+else await page.waitForFunction(() => window.__done, null, { timeout: 0, polling: 1000 });
 const err = await page.evaluate(() => window.__error);
 const pyBytes = fetched.reduce((s, [, n]) => s + n, 0);
 fs.mkdirSync(path.join(DATA, "browser", tag), { recursive: true });
