@@ -213,6 +213,7 @@ def main() -> None:
     ap.add_argument("--data", type=Path, default=ROOT / "outputs/browser_poc/data")
     ap.add_argument("--threads", type=int, default=4)
     a = ap.parse_args()
+    a.data = a.data.resolve()  # score-rust runs Node in rust/
     a.data.mkdir(parents=True, exist_ok=True)
     if a.cmd == "chips":
         chips(a.data)
