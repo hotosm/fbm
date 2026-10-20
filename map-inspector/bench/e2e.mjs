@@ -38,8 +38,9 @@ log("view mode", await page.evaluate(() => ({ hash: location.hash, isolated: cro
 const hash = new URLSearchParams((await page.evaluate(() => location.hash)).slice(1));
 const [lat, lon] = hash.get("c").split(",").map(Number);
 const zoom = Number(process.env.ZOOM ?? 18.6);
+// a fresh load, since the viewer reloads itself on a hash change, which would race a page.reload()
+await page.goto("about:blank");
 await page.goto(`${BASE}/#m=inference&p=${hash.get("p")}&c=${lat},${lon},${zoom}`);
-await page.reload(); // the hash is read on load
 await page.waitForFunction(() => window.__inference?.getState().available !== null, null, { timeout: 30000 });
 const st = () => page.evaluate(() => {
   const s = window.__inference.getState();
@@ -116,8 +117,8 @@ const maxInFlight = await page.evaluate(() => window.__maxInFlight);
 let anywhere = null;
 if (process.env.ANYWHERE) {
   const [alat, alon] = process.env.ANYWHERE.split(",").map(Number);
+  await page.goto("about:blank");
   await page.goto(`${BASE}/#m=inference&p=${hash.get("p")}&c=${alat},${alon},18.6`);
-  await page.reload();
   await page.waitForFunction(() => window.__inference?.getState().available !== null, null, { timeout: 30000 });
   await page.getByRole("button", { name: /Project imagery/ }).click();
   await page.getByRole("button", { name: "Find OAM images in view" }).click();
