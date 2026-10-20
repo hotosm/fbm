@@ -4,9 +4,9 @@
 //!
 //! 1. Each instance's indicator is blurred (`sigma`), upsampled `up` times and the argmax against a 0.5 background taken. Its outlines
 //!    are an exact sub-pixel coverage: touching neighbours share their wall vertices. Pieces under `min_area` are dropped.
-//! 2. Round instances (circularity >= `round_circ` and area / minimum rotated rectangle <= `round_rect`) are not squared. They become
-//!    a `round_n`-gon of the ellipse with their second moments (regular.py: cv2.fitEllipse on the outline) when it has IoU >=
-//!    `round_fit` with the outline, else they keep the outline, simplified (`round_tol`, Douglas-Peucker).
+//! 2. Round instances (circularity >= `round_circ` and area / minimum rotated rectangle <= `round_rect`) become a `round_n`-gon of
+//!    the ellipse with their second moments (regular.py: cv2.fitEllipse on the outline) when it has IoU >= `round_fit` with the
+//!    outline; else they are squared like the rest.
 //! 3. The rest: the coverage simplification of polygons.rs (shared-edge aware Visvalingam-Whyatt; regular.py: GEOS
 //!    coverage_simplify) at `tolerance`, then every edge within `snap_deg` of the polygon's main axis or its perpendicular is made
 //!    exactly parallel to it, runs of diagonal edges shorter than `chamfer` px at a corner are dropped, and corners are re-intersected.
@@ -34,7 +34,6 @@ pub struct Settings {
     pub round_circ: f64,
     pub round_rect: f64,
     pub round_fit: f64,
-    pub round_tol: f64,
     pub round_n: usize,
     pub min_area: f64, // px²: smaller pieces are dropped
 }
@@ -48,10 +47,9 @@ impl Default for Settings {
             snap_deg: 25.0,
             chamfer: 6.0,
             max_move: 3.0,
-            round_circ: 0.8,
-            round_rect: 0.86,
+            round_circ: 0.85,
+            round_rect: 0.84,
             round_fit: 0.9,
-            round_tol: 0.5,
             round_n: 16,
             min_area: 4.0,
         }
@@ -66,7 +64,6 @@ impl Settings {
             tolerance: self.tolerance * f,
             chamfer: self.chamfer * f,
             max_move: self.max_move * f,
-            round_tol: self.round_tol * f,
             min_area: self.min_area * f * f,
             ..*self
         }
@@ -111,9 +108,9 @@ pub fn outlines(labels: &[i32], h: usize, w: usize, settings: &Settings) -> Vec<
     for &k in &ids {
         if let [c] = pieces[k][..] {
             let g = to_polygon(&polys[c], scale);
-            if is_round(&g, &s) {
+            if let Some(e) = is_round(&g, &s).then(|| ellipse(&g, &s)).flatten() {
                 round[k] = true;
-                huts.push((k, round_outline(&g, &s)));
+                huts.push((k, MultiPolygon::new(vec![e])));
             }
         }
     }
@@ -314,17 +311,12 @@ fn is_round(g: &Polygon<f64>, s: &Settings) -> bool {
     circularity >= s.round_circ && a / rect.max(1e-9) <= s.round_rect
 }
 
-/// The ellipse with the outline's area moments, as a round_n-gon, if it fits; else the outline, lightly simplified.
-fn round_outline(g: &Polygon<f64>, s: &Settings) -> MultiPolygon<f64> {
-    if let Some(e) = moment_ellipse(g.exterior(), s.round_n) {
-        let gm = MultiPolygon::new(vec![g.clone()]);
-        let union = e.union(&gm).unsigned_area();
-        if e.is_valid() && union > 0.0 && e.intersection(&gm).unsigned_area() / union >= s.round_fit {
-            return MultiPolygon::new(vec![e]);
-        }
-    }
-    let q = g.simplify(s.round_tol);
-    MultiPolygon::new(vec![if q.is_valid() && q.unsigned_area() > 0.0 { q } else { g.clone() }])
+/// The ellipse with the outline's area moments, as a round_n-gon, if it fits the outline (IoU >= round_fit).
+fn ellipse(g: &Polygon<f64>, s: &Settings) -> Option<Polygon<f64>> {
+    let e = moment_ellipse(g.exterior(), s.round_n)?;
+    let gm = MultiPolygon::new(vec![g.clone()]);
+    let union = e.union(&gm).unsigned_area();
+    (e.is_valid() && union > 0.0 && e.intersection(&gm).unsigned_area() / union >= s.round_fit).then_some(e)
 }
 
 /// The ellipse whose area and second moments are those of the ring's region (a disc's own), as an n-gon.

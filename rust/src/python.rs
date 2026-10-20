@@ -41,7 +41,6 @@ fn regular_settings(d: &Bound<'_, PyDict>) -> PyResult<regular::Settings> {
         round_circ: get(d, "round_circ", s.round_circ)?,
         round_rect: get(d, "round_rect", s.round_rect)?,
         round_fit: get(d, "round_fit", s.round_fit)?,
-        round_tol: get(d, "round_tol", s.round_tol)?,
         round_n: get(d, "round_n", s.round_n)?,
         min_area: get(d, "min_area", s.min_area)?,
     })
@@ -65,7 +64,7 @@ fn square(shape: &[usize]) -> PyResult<(usize, usize)> {
 fn regular_defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let s = regular::Settings::default();
     let d = PyDict::new(py);
-    for (k, v) in [("sigma", s.sigma), ("tolerance", s.tolerance), ("snap_deg", s.snap_deg), ("chamfer", s.chamfer), ("max_move", s.max_move), ("round_circ", s.round_circ), ("round_rect", s.round_rect), ("round_fit", s.round_fit), ("round_tol", s.round_tol), ("min_area", s.min_area)] {
+    for (k, v) in [("sigma", s.sigma), ("tolerance", s.tolerance), ("snap_deg", s.snap_deg), ("chamfer", s.chamfer), ("max_move", s.max_move), ("round_circ", s.round_circ), ("round_rect", s.round_rect), ("round_fit", s.round_fit), ("min_area", s.min_area)] {
         d.set_item(k, v)?;
     }
     d.set_item("up", s.up)?;

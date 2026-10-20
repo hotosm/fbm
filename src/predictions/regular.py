@@ -7,8 +7,9 @@ The T5 recipe of outputs/watershed_regular (2026-10-15), with a stricter round g
 
 1. Each instance's indicator is blurred (`sigma`), upsampled `up` times and the argmax against a 0.5 background taken. Its outlines are an exact sub-pixel coverage: touching
    neighbours share their wall vertices.
-2. Round instances (circularity >= `round_circ` and area / minimum rotated rectangle <= `round_rect`; a disc scores 0.785 on that, a box 1) are not squared. They become a
-   `round_n`-gon of their ellipse fit when it has IoU >= `round_fit` with the outline, else they keep the outline, lightly simplified (`round_tol`).
+2. Round instances (circularity >= `round_circ` and area / minimum rotated rectangle <= `round_rect`; a disc scores 0.785 on that, a box 1) become a `round_n`-gon of
+   their ellipse fit when it has IoU >= `round_fit` with the outline; else they are squared like the rest. The guard is strict, since on low-resolution imagery most
+   small blobs are square buildings.
 3. The rest: `shapely.coverage_simplify(tolerance)` (shared-edge aware Visvalingam-Whyatt), then every edge within `snap_deg` of the polygon's main axis or its perpendicular
    is made exactly parallel to it, runs of diagonal edges shorter than `chamfer` px at a corner are dropped (the corner squared), and corners are re-intersected. A snap that
    moves a corner more than `max_move` px, changes the area by > 15 % or the shape by > 30 % (symmetric difference) is not taken.
@@ -39,16 +40,15 @@ class Settings:
     snap_deg: float = 25.0
     chamfer: float = 6.0
     max_move: float = 3.0
-    round_circ: float = 0.8
-    round_rect: float = 0.86
+    round_circ: float = 0.85  # 0.8 / 0.86 made 8 % of the benchmark's buildings round, mostly square ones; this makes 2 %
+    round_rect: float = 0.84
     round_fit: float = 0.9  # T5 used 0.85, which turned too many square-ish buildings into ellipses
-    round_tol: float = 0.5
     round_n: int = 16
     min_area: float = 4.0  # px²: smaller pieces are dropped
 
     def scaled(self, grid: int) -> "Settings":
         f = grid / REFERENCE_GRID
-        return Settings(**{**asdict(self), **{k: getattr(self, k) * f for k in ("sigma", "tolerance", "chamfer", "max_move", "round_tol")}, "min_area": self.min_area * f * f})
+        return Settings(**{**asdict(self), **{k: getattr(self, k) * f for k in ("sigma", "tolerance", "chamfer", "max_move")}, "min_area": self.min_area * f * f})
 
     def describe(self) -> dict[str, float]:
         return asdict(self)
@@ -64,8 +64,7 @@ def outlines(labels: np.ndarray, settings: Settings = DEFAULT) -> dict[int, Base
     ids = sorted(cover, key=lambda k: -cover[k].area)
     geoms = dict(zip(ids, _resolve([cover[k] for k in ids], s.min_area)))
     geoms = {k: g for k, g in geoms.items() if g is not None}
-    round_ids = [k for k, g in geoms.items() if _is_round(g, s)]
-    huts = {k: _round_outline(geoms[k], s) for k in round_ids}
+    huts = {k: e for k, g in geoms.items() if _is_round(g, s) and (e := _ellipse(g, s)) is not None}
     rest = [k for k in geoms if k not in huts]
     simple = _coverage_simplify([geoms[k] for k in rest], s.tolerance)
     squared = {k: shapely.union_all([_snap(p, s) for p in shapely.get_parts(g) if p.geom_type == "Polygon"]) for k, g in zip(rest, simple)}
@@ -145,7 +144,8 @@ def _is_round(g, s: Settings) -> bool:
     return circularity >= s.round_circ and g.area / max(_min_rect(g).area, 1e-9) <= s.round_rect
 
 
-def _round_outline(g, s: Settings) -> BaseGeometry:
+def _ellipse(g, s: Settings) -> Polygon | None:
+    """The ellipse fit as a round_n-gon, if it fits the outline (IoU >= round_fit)."""
     pts = np.asarray(g.exterior.coords, np.float32)
     if len(pts) >= 6:
         (cx, cy), (w, h), angle = cv2.fitEllipse(pts)
@@ -154,7 +154,7 @@ def _round_outline(g, s: Settings) -> BaseGeometry:
         e = Polygon(np.column_stack([w / 2 * np.cos(t), h / 2 * np.sin(t)]) @ np.array([[ca, sa], [-sa, ca]]) + [cx, cy])
         if e.is_valid and e.area > 0 and e.intersection(g).area / e.union(g).area >= s.round_fit:
             return e
-    return shapely.simplify(g, s.round_tol, preserve_topology=True)
+    return None
 
 
 def _main_axis(p: Polygon) -> float:
