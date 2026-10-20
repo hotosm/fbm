@@ -38,3 +38,23 @@ def test_settings_from_pairs_casts_to_the_type_of_each_setting():
 def test_settings_from_pairs_rejects_an_unknown_name():
     with pytest.raises(ValueError, match="unknown settings"):
         Settings.from_pairs(["nope=1"])
+
+
+def test_rust_gives_the_python_instances_on_8_bit_maps():
+    from inference import postprocess_vector
+
+    if postprocess_vector.hotpost is None:
+        pytest.skip("hotpost (rust/) is not installed")
+    interior, boundary, vectors = two_touching_discs()
+    rng = np.random.default_rng(0)
+    noisy = [np.rint(np.clip(m + rng.normal(0, 0.05, m.shape), 0, 1) * 255).astype(np.float32) / 255 for m in (interior, boundary, vectors)]
+    assert postprocess_vector._as_uint8(*noisy) is not None
+    assert np.array_equal(instance_map(*noisy), postprocess_vector.python_instance_map(*noisy))
+
+
+def test_float_maps_that_are_not_8_bit_stay_in_python():
+    from inference import postprocess_vector
+
+    interior, boundary, vectors = two_touching_discs()
+    assert postprocess_vector._as_uint8(interior * 0.999, boundary, vectors) is None
+    assert postprocess_vector._as_uint8(interior[:, :-1], boundary[:, :-1], vectors[:, :, :-1]) is None
