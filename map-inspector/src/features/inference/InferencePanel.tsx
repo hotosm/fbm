@@ -1,5 +1,5 @@
-import { Download, Eye, EyeOff, FileJson } from "lucide-react";
-import { useMemo } from "react";
+import { ChevronDown, ChevronUp, Download, Eye, EyeOff, FileJson } from "lucide-react";
+import { useMemo, useState } from "react";
 
 import { configKey, configLabel, median } from "@/core/inference";
 
@@ -47,15 +47,19 @@ export function stats(records: readonly TileRecord[]): StatRow[] {
   }));
 }
 
-// bottom left over the map: what is happening, a layer per configuration that has results, and the timings
+// bottom left over the map: what is happening, a layer per configuration that has results, and the timings. Minimised, only what is
+// happening stays
 export function InferencePanel(): React.JSX.Element {
   const s = useInference();
   const rows = useMemo(() => stats(s.records), [s.records]);
   const labels = new Map(s.layers.map((l) => [configKey(l.config), configLabel(l.config)]));
+  const [minimised, setMinimised] = useState(false);
 
   return (
-    <div className="pointer-events-auto max-h-[70vh] w-[38rem] space-y-2 overflow-auto rounded-xl border border-line bg-surface-solid/95 p-3 text-xs shadow-xl">
-      <div className="flex flex-wrap gap-x-3 text-muted" data-testid="inference-status">
+    <div
+      className={`pointer-events-auto max-h-[70vh] ${minimised ? "max-w-[38rem]" : "w-[38rem]"} space-y-2 overflow-auto rounded-xl border border-line bg-surface-solid/95 p-3 text-xs shadow-xl`}
+    >
+      <div className="flex flex-wrap items-center gap-x-3 text-muted" data-testid="inference-status">
         {!s.zoomOk ? (
           <span className="text-amber-300">Zoom in to {s.minZoom}+ to run the model on the tiles in view</span>
         ) : (
@@ -73,6 +77,18 @@ export function InferencePanel(): React.JSX.Element {
         )}
         {s.phase && <span className="text-sky-300">{s.phase}</span>}
         {!crossOriginIsolated && <span className="text-amber-300">not cross-origin isolated: WASM runs 1 thread</span>}
+        <button
+          type="button"
+          aria-expanded={!minimised}
+          aria-label={minimised ? "Expand the inference panel" : "Minimise the inference panel"}
+          title={minimised ? "Expand" : "Minimise"}
+          onClick={() => {
+            setMinimised(!minimised);
+          }}
+          className="ml-auto grid size-6 place-items-center rounded hover:bg-white/10"
+        >
+          {minimised ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+        </button>
       </div>
       {s.error && (
         <div className="truncate text-red-400" title={s.error}>
@@ -80,7 +96,7 @@ export function InferencePanel(): React.JSX.Element {
         </div>
       )}
 
-      {s.layers.length > 0 && (
+      {!minimised && s.layers.length > 0 && (
         <ul className="space-y-0.5" aria-label="Inference layers">
           {s.layers.map((l) => (
             <li key={l.key} className="flex items-center gap-2">
@@ -122,7 +138,7 @@ export function InferencePanel(): React.JSX.Element {
         </ul>
       )}
 
-      {rows.length > 0 && (
+      {!minimised && rows.length > 0 && (
         <table className="w-full tabular-nums" aria-label="Timings">
           <thead className="text-muted">
             <tr>
@@ -153,7 +169,7 @@ export function InferencePanel(): React.JSX.Element {
         </table>
       )}
 
-      {s.oneTime.length > 0 && (
+      {!minimised && s.oneTime.length > 0 && (
         <div className="text-muted">
           once:{" "}
           {s.oneTime.map((c, i) => (
@@ -168,7 +184,7 @@ export function InferencePanel(): React.JSX.Element {
         </div>
       )}
 
-      {s.records.length > 0 && (
+      {!minimised && s.records.length > 0 && (
         <button
           type="button"
           onClick={() => {
