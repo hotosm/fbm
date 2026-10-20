@@ -72,8 +72,7 @@ def main() -> None:
 
     vit = AutoModel.from_pretrained(net.VIT, dtype=torch.float32, attn_implementation="eager").eval().requires_grad_(False)
     state = torch.load(fetch(f"hub:{MODELS}/{args.folder}/dinov3_decoder.pt").path, map_location="cpu")
-    decoder = net.Decoder(fine=state["up1.conv.block.0.weight"].shape[0] // 64).eval()
-    decoder.load_state_dict(state)
+    decoder = net.Decoder.from_state(state).eval()
     model = Full(vit, decoder).eval()
 
     dummy = torch.randint(0, 255, (1, 256, 256, 3), dtype=torch.uint8)

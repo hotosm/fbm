@@ -108,3 +108,11 @@ def test_the_decoder_is_wide_and_its_width_can_be_read_back_from_the_weights():
     assert wide.state_dict()["up1.conv.block.0.weight"].shape[0] // 64 == 2
     with torch.no_grad():
         assert wide.eval()(torch.randn(1, 4, 384, 4, 4), (64, 64), torch.randn(1, 3, 64, 64)).shape == (1, OUTPUTS, 64, 64)
+
+
+def test_a_decoder_of_any_width_is_rebuilt_from_its_weights():
+    for kwargs in ({}, {"fine": 1}, {"hidden": 256}, {"hidden": 256, "fine": 4}, {"dim": 1024, "hidden": 192}):
+        decoder = Decoder(**kwargs).eval()
+        again = Decoder.from_state(decoder.state_dict()).eval()  # strict: every key and shape matches
+        assert again.projections[0].weight.shape == decoder.projections[0].weight.shape
+        assert sum(p.numel() for p in again.parameters()) == sum(p.numel() for p in decoder.parameters())

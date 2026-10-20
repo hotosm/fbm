@@ -2,7 +2,7 @@
 
 Each field of `Config` is a flag of the command line (`shift` is `--shift`, `max_angle` is `--max-angle`), with its default and
 its help text written once, here. The defaults are the recipe of the best ViT-S model, v0.4.1-lr-wide: all splits, the sharp
-images of the highres context, the ignore areas, a cosine learning rate peaking at 1e-3, and the wide decoder (`model.Decoder`).
+images of the highres context, the ignore areas, a cosine learning rate peaking at 1e-3, and the wide decoder (`model.Decoder`, trunk 128).
 A flag whose value may be none takes `none` (`--context none`); a yes/no flag has a `--no-` form (`--no-ignore`).
 """
 
@@ -56,6 +56,9 @@ class Config:
     )
     warmup_steps: int = option(500, "optimizer steps of the warmup of --schedule cosine, from 1% of --lr up to it")
     min_lr: float = option(1e-5, "the learning rate at the last step of --schedule cosine")
+    weight_decay: float = option(1e-4, "the weight decay of AdamW (decoupled: each step shrinks the weights by lr x this)")
+    decoder_hidden: int = option(128, "channels of the decoder's trunk, where the ViT's layers are fused: a multiple of 32 (128 in the published models)")
+    decoder_fine: int = option(2, "multiplier of the channels at 1/4, 1/2 and full size: 1, 2 (the wide decoder of v0.4-lr-wide) or 4")
     encoder: str = option("vits16", "the frozen DINOv3 ViT: vits16 (21M parameters, the published models), or vitl16 (300M)")
     img_size: int = option(512, "px; the images are this large when the ViT sees them (a multiple of 16)")
     limit: int = option(0, "the first N tiles of each split, for a smoke test; 0 = all")
@@ -98,6 +101,8 @@ class Config:
             raise ValueError("max-angle must be in [0, 180], shift at least 0, and sharp-share and mirror in [0, 1]")
         if self.schedule not in ("constant", "cosine") or self.warmup_steps < 0 or not 0 <= self.min_lr <= self.lr:
             raise ValueError("schedule must be constant or cosine, warmup-steps at least 0, and min-lr in [0, lr]")
+        if self.decoder_hidden < 32 or self.decoder_hidden % 32 or self.decoder_fine not in (1, 2, 4) or self.weight_decay < 0:  # GroupNorm's 32 groups
+            raise ValueError("decoder-hidden must be a multiple of 32, decoder-fine 1, 2 or 4, and weight-decay at least 0")
         if self.encoder not in ENCODERS:
             raise ValueError("encoder must be vits16 or vitl16")
 

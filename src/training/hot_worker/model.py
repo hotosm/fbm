@@ -63,7 +63,8 @@ class Decoder(nn.Module):
         fine: int = 2,
     ) -> None:
         """`fine` multiplies the channels of the stages at 1/4, 1/2 and full size: 2 since v0.4-lr-wide (2.93M parameters), 1 in
-        the models before it (2.25M), which the prediction code still loads."""
+        the models before it (2.25M), which the prediction code still loads. `hidden` is the width of the trunk that fuses the
+        ViT's layers: 128 in every published model. `from_state` reads both back from the weights."""
         super().__init__()
         c1, c2, c3 = 64 * fine, 32 * fine, 16 * fine
         self.projections = nn.ModuleList(nn.Conv2d(dim, hidden, 1, bias=False) for _ in range(taps))
@@ -77,6 +78,14 @@ class Decoder(nn.Module):
         self.stem2 = nn.Sequential(nn.Conv2d(c3, c2, 3, 2, 1, bias=False), nn.GroupNorm(8, c2), nn.GELU())
         self.merge1 = ConvBlock(c1 + c2, c1)
         self.merge2 = ConvBlock(c2 + c3, c2)
+
+    @classmethod
+    def from_state(cls, state: dict[str, Tensor]) -> "Decoder":
+        """A decoder of the widths of `state` (the ViT's channels, the trunk's, and `fine`), with the weights loaded."""
+        projection = state["projections.0.weight"]
+        decoder = cls(dim=projection.shape[1], hidden=projection.shape[0], fine=state["up1.conv.block.0.weight"].shape[0] // 64)
+        decoder.load_state_dict(state)
+        return decoder
 
     def forward(self, features: Tensor, size: tuple[int, int], image: Tensor) -> Tensor:
         """`features` (B, 4, 384, g, g); `size` the (H, W) of the logits; `image` (B, 3, H, W), normalised."""
@@ -135,7 +144,7 @@ class Networks:
     def load(cls, cfg: Config, device: torch.device) -> "Networks":
         """The ViT from the hub and a new decoder. NCHW: channels_last was 20% slower for this decoder, whose convs have 16-64 channels."""
         _, _, dim = ENCODERS[cfg.encoder]
-        return cls(cfg, device, load_vit(device, cfg.encoder), Decoder(dim=dim).to(device))
+        return cls(cfg, device, load_vit(device, cfg.encoder), Decoder(dim=dim, hidden=cfg.decoder_hidden, fine=cfg.decoder_fine).to(device))
 
     def logits(self, x: Tensor) -> Tensor:
         """Logits (B, 4, S, S) of a normalised batch (B, 3, S, S), computed in bf16."""

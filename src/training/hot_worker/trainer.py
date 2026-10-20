@@ -80,7 +80,7 @@ class Trainer:
         self.val = val
         self.log = log
         self.device = nets.device
-        self.optimizer = torch.optim.AdamW(nets.decoder.parameters(), lr=cfg.lr, weight_decay=1e-4, fused=self.device.type == "cuda")
+        self.optimizer = torch.optim.AdamW(nets.decoder.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay, fused=self.device.type == "cuda")
         self._seed = cfg.seed
         self._loader = self._new_loader()
         self._total_steps = cfg.epochs * (len(self._loader) // cfg.grad_accum)  # of the learning-rate schedule

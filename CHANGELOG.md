@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased: branch `feat/wide-hidden`
+
+- Training flags `--decoder-hidden` (the trunk's channels, default 128 as in every published model), `--decoder-fine` (default 2, the wide
+  decoder) and `--weight-decay` (AdamW, default 1e-4 as before). The defaults train the same network as before.
+- `Decoder.from_state` rebuilds a decoder of any width from its weights; `make-predictions by-dataset` and `export_web_onnx.py` use it, so
+  they load a wider trunk. The hub repo's own `model.py` still assumes a trunk of 128.
+
 ## Cleanup: branch `cleanup`
 
 - Removed the ONNX v1 path (`filter-hot`, `src/inference/{model,filter,postprocess}.py`, `scripts/export_onnx.py`), `scripts/regular_report.py`,

@@ -55,11 +55,9 @@ class ByDataset(PredictionModel):
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"))
         self.vit = net.load_vit(self.device, self.encoder)
         state = torch.load(self.weights.path, map_location=self.device)
-        fine = state["up1.conv.block.0.weight"].shape[0] // 64  # 1 for a decoder of normal width, 2 for a wide one
         _, self.taps, self.dim = net.ENCODERS[self.encoder]
         assert state["projections.0.weight"].shape[1] == self.dim, f"the decoder takes {state['projections.0.weight'].shape[1]} channels, {self.encoder} has {self.dim}: pass --encoder"
-        self.decoder = net.Decoder(dim=self.dim, fine=fine).to(self.device).eval()
-        self.decoder.load_state_dict(state)
+        self.decoder = net.Decoder.from_state(state).to(self.device).eval()  # its widths read from the weights
 
     def predict(self, tiles: np.ndarray) -> Prediction:
         torch, net = self._torch, self._net
