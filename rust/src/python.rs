@@ -90,6 +90,23 @@ fn vectorise_maps<'py>(py: Python<'py>, maps: PyReadonlyArray3<'py, u8>, x: i64,
     Ok(found(py, vec::vectorise(&labels, &interior(m, h * w), h, w, x, y, z, simplify_px, min_hole_px, reg.as_ref())))
 }
 
+/// `vectorise_maps` georeferenced by an affine `transform` (a, b, c, d, e, f) as GDAL/rasterio: world x = a*col + b*row + c, world y =
+/// d*col + e*row + f, for (col, row) of the H x W map grid; the WKB is in the transform's CRS.
+#[pyfunction]
+#[pyo3(signature = (maps, transform, flow, regularise, simplify_px=1.0, min_hole_px=2.0))]
+fn vectorise_maps_affine<'py>(py: Python<'py>, maps: PyReadonlyArray3<'py, u8>, transform: (f64, f64, f64, f64, f64, f64), flow: &Bound<'py, PyDict>, regularise: Option<&Bound<'py, PyDict>>, simplify_px: f64, min_hole_px: f64) -> PyResult<Found<'py>> {
+    let (h, w) = square(maps.shape())?;
+    if maps.shape()[0] != 4 {
+        return Err(PyValueError::new_err("vectorise_maps_affine takes the 4 maps of the vector watershed"));
+    }
+    let (a, b, c, d, e, f) = transform;
+    let m = maps.as_slice()?;
+    let flow = flow_settings(flow)?;
+    let reg = regularise.map(regular_settings).transpose()?;
+    let labels = instances::instance_map(m, h, w, &flow, &instances::Scratch::new());
+    Ok(found(py, vec::vectorise_to(&labels, &interior(m, h * w), h, w, vec::Georef::Affine([a, b, c, d, e, f]), simplify_px, min_hole_px, reg.as_ref())))
+}
+
 /// int32 instance ids [H, W] (0 = background) and float32 scores [H, W] of tile (x, y) at zoom z -> (instances, foreground_px, area_px)
 /// as `vectorise_maps`, for the models whose instances are found in Python.
 #[pyfunction]
@@ -121,6 +138,7 @@ fn outlines<'py>(py: Python<'py>, labels: PyReadonlyArray2<'py, i32>, regularise
 #[pymodule]
 fn hotpost(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(vectorise_maps, m)?)?;
+    m.add_function(wrap_pyfunction!(vectorise_maps_affine, m)?)?;
     m.add_function(wrap_pyfunction!(vectorise, m)?)?;
     m.add_function(wrap_pyfunction!(instance_map, m)?)?;
     m.add_function(wrap_pyfunction!(outlines, m)?)?;

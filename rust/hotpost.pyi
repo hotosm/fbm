@@ -1,6 +1,6 @@
 """Building-footprint postprocessing in Rust (rust/src): model maps -> instance ids -> regular outlines -> lon/lat polygons.
 
-Instances are (id, WKB in lon/lat, mean score, touches the tile border). `flow` is postprocess_vector.Settings as a dict, `regularise` predictions.regular.Settings as a
+Instances are (id, WKB in lon/lat (or the affine's CRS), mean score, touches the tile border). `flow` is postprocess_vector.Settings as a dict, `regularise` predictions.regular.Settings as a
 dict (missing keys take the defaults), or None for the pixel outlines simplified by `simplify_px`.
 """
 
@@ -11,6 +11,9 @@ Found = tuple[list[tuple[int, bytes, float, bool]], int, float]  # (instances, f
 
 def vectorise_maps(maps: npt.NDArray[np.uint8], x: int, y: int, z: int, flow: dict, regularise: dict | None, simplify_px: float = 1.0, min_hole_px: float = 2.0) -> Found:
     """uint8 maps [4, H, W] (interior, perimeter, vector x, vector y; value / 255) -> instances, scored with the interior probability."""
+
+def vectorise_maps_affine(maps: npt.NDArray[np.uint8], transform: tuple[float, float, float, float, float, float], flow: dict, regularise: dict | None, simplify_px: float = 1.0, min_hole_px: float = 2.0) -> Found:
+    """`vectorise_maps` georeferenced by the GDAL/rasterio affine (a, b, c, d, e, f) of the map grid (x = a*col + b*row + c, y = d*col + e*row + f), WKB in its CRS."""
 
 def vectorise(labels: npt.NDArray[np.int32], score: npt.NDArray[np.float32], x: int, y: int, z: int, regularise: dict | None, simplify_px: float = 1.0, min_hole_px: float = 2.0) -> Found:
     """int32 instance ids [H, W] and float32 scores [H, W] -> instances."""
