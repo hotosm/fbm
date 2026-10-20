@@ -21,6 +21,11 @@ export class Post {
      * pixel-edge polygons of rasterio.features.shapes; > 0: shared-edge aware Visvalingam-Whyatt (area < tolerance^2 dropped).
      */
     polygons(labels: Int32Array, h: number, w: number, tolerance: number): string;
+    /**
+     * uint8 maps [4, h, w] of tile (x, y) at zoom z -> the GeoJSON FeatureCollection in lon/lat the pipeline writes (properties id and
+     * score): regular outlines, or with `regularise` false the exact pixel-edge polygons.
+     */
+    vectorise(maps: Uint8Array, h: number, w: number, x: number, y: number, z: number, regularise: boolean): string;
 }
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
@@ -31,6 +36,7 @@ export interface InitOutput {
     readonly post_instances: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly post_new: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly post_polygons: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly post_vectorise: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

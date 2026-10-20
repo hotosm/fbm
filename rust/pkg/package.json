@@ -1,7 +1,8 @@
 {
   "name": "hotpost",
   "type": "module",
-  "version": "0.1.0",
+  "description": "Building-footprint postprocessing after the model: instances, regular outlines, lon/lat polygons. Python (PyO3) and browser (wasm-bindgen) bindings.",
+  "version": "0.2.0",
   "files": [
     "hotpost_bg.wasm",
     "hotpost.js",

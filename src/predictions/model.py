@@ -3,7 +3,7 @@
 A model does three things, and the rest (reading tiles, batching, the worker processes, polygons, parts, the files, the manifest) is the same for all:
 
     predict    a batch of tiles -> its maps (what channels.parquet stores) and whatever the polygon step needs (`Prediction`)
-    instances  one tile's polygon input -> a label map and a score map (`Instances`); runs in worker processes
+    instances  one tile's polygon input -> a label map and a score map (`Instances`); runs in worker processes (the polygons are then made in Rust, `polygons`)
     provenance where the model comes from, for the manifest and the file metadata
 
 Add a model by subclassing `PredictionModel` in `predictions/models/`, filling in the class attributes, and decorating it with `@register`; `make-predictions <key>` then runs it.
@@ -11,12 +11,15 @@ Add a model by subclassing `PredictionModel` in `predictions/models/`, filling i
 
 import argparse
 from abc import ABC, abstractmethod
-from typing import ClassVar, NamedTuple, Self
+from typing import TYPE_CHECKING, ClassVar, NamedTuple, Self
 
 import numpy as np
 
 from predictions import regular
 from predictions.format import CHANNELS, SIZE
+
+if TYPE_CHECKING:
+    from predictions.geo import Vectorised
 
 
 class Prediction(NamedTuple):
@@ -58,6 +61,14 @@ class PredictionModel(ABC):
     @abstractmethod
     def instances(self, work: np.ndarray) -> Instances:
         """One tile of `Prediction.work` -> its instances. Runs in a worker process: numpy, scipy, skimage or opencv only, nothing that touches the GPU."""
+
+    def polygons(self, work: np.ndarray, x: int, y: int) -> "Vectorised":
+        """One tile of `Prediction.work` -> its polygons in lon/lat. Runs in a worker process. `instances`, then `geo.vectorise` (Rust); a model whose instances Rust can
+        find too does it all there."""
+        from predictions.geo import vectorise
+
+        found = self.instances(work)
+        return vectorise(found.labels, found.score, x, y, self.simplify_px, regularise=self.regularise)
 
     @abstractmethod
     def provenance(self) -> dict[str, str]:

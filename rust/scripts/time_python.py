@@ -1,13 +1,20 @@
 """Native Python timings per chip on maps/torch.npy: instance_map, regular.outlines, and rasterio shapes (the exact tracer's equivalent)."""
-import json, os, sys, time
+import json
+import os
+import sys
+import time
 from pathlib import Path
+
 import numpy as np
-ROOT = Path(__file__).resolve().parents[3]
+
+ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "src")]
 from rasterio.features import shapes
+
 from inference.postprocess_vector import Settings
 from predictions import regular
 from predictions.models.watersheds import Vector
+
 DATA = Path(os.environ.get("HOT_WEB_DATA", ROOT / "outputs/browser_poc/data"))
 ws = Vector(Settings.from_pairs([f"{k}={v}" for k, v in json.loads((DATA / "settings.json").read_text()).items()]))
 maps = np.load(DATA / "maps/torch.npy", mmap_mode="r")

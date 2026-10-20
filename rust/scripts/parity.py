@@ -1,19 +1,25 @@
 """Parity of a Rust runner (native bench or the wasm in Node) against the repo's Python, streamed (nothing big on disk).
 
-  uv run python map-inspector/rust/scripts/parity.py TOL CMD...     e.g. TOL=0 target/release/bench MAPS 0 stream
+  uv run python rust/scripts/parity.py TOL CMD...     e.g. TOL=0 target/release/bench MAPS 0 stream
 Per chip: instance maps identical? (else identical up to relabelling? pixel agreement after the best id matching);
 polygons: tol 0 -> against rasterio.features.shapes on the same labels (per id IoU, exact equality);
           tol>0 -> against regular.outlines (the full regularised Python) per id IoU, for information.
 """
-import json, os, subprocess, sys, time
+import json
+import os
+import subprocess
+import sys
+import time
 from pathlib import Path
+
 import numpy as np
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "src")]
 import shapely
 from rasterio.features import shapes
 from shapely.geometry import shape
+
 from inference.postprocess_vector import Settings
 from predictions import regular
 from predictions.models.watersheds import Vector

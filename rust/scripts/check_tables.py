@@ -1,6 +1,10 @@
 """The Rust step table / gray conversion against numpy's float32 arithmetic for every uint8 input."""
-import subprocess, sys, tempfile
+import subprocess
+import sys
+import tempfile
+
 import numpy as np
+
 v = np.arange(256, dtype=np.uint8).astype(np.float32) / 255
 d = v * 2 - 1
 dx, dy = np.meshgrid(d, d, indexing="ij")

@@ -254,11 +254,11 @@ cd map-inspector && pnpm install && pnpm dev     # http://localhost:5173/#m=infe
 `pnpm build` leaves the models out of `dist/` and copies onnxruntime-web's files into `dist/ort/`. A deployed copy sets
 `VITE_INFERENCE_MODELS` to wherever the models are served, and its host must send the two headers above.
 
-The Rust/wasm postprocessing (`map-inspector/rust`, crate `hotpost`) is committed prebuilt in `rust/pkg/` (83 KB of wasm). To rebuild
-it you need Rust with the `wasm32-unknown-unknown` target and wasm-pack:
+The Rust/wasm postprocessing (`rust/` at the repo root, crate `hotpost`) is committed prebuilt in `rust/pkg/` (552 KB of wasm, 208 KB
+gzipped). To rebuild it you need Rust with the `wasm32-unknown-unknown` target and wasm-pack:
 
 ```bash
-cd map-inspector/rust && wasm-pack build --release --target web --out-dir pkg && rm -f pkg/.gitignore
+cd rust && wasm-pack build --release --target web --out-dir pkg -- --features wasm && rm -f pkg/.gitignore
 ```
 
 `rust/RESULTS.md` has the parity checks against the Python. `map-inspector/bench/` holds the benchmark harness: `reference.py`

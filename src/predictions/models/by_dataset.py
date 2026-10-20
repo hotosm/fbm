@@ -9,9 +9,10 @@ from typing import Self
 import numpy as np
 
 from predictions.format import SIZE
+from predictions.geo import Vectorised, vectorise_maps
 from predictions.model import Instances, Prediction, PredictionModel, register
 from predictions.models._common import Weights, fetch, git_commit
-from predictions.models.watersheds import WATERSHEDS, Watershed
+from predictions.models.watersheds import WATERSHEDS, Vector, Watershed
 
 
 @register
@@ -71,12 +72,20 @@ class ByDataset(PredictionModel):
         p = work.astype(np.float32) / 255
         return Instances(self.watershed.instances(p), p[0])
 
+    def polygons(self, work: np.ndarray, x: int, y: int) -> Vectorised:
+        if isinstance(self.watershed, Vector):  # instances and polygons in one go in Rust, from the uint8 maps
+            return vectorise_maps(work, x, y, self.watershed.flow, self.simplify_px, self.regularise)
+        return super().polygons(work, x, y)
+
     def provenance(self) -> dict[str, str]:
         w, code = self.weights, Path(self.watershed.module.__file__)
+        file = f"src/inference/{code.name}"
+        if isinstance(self.watershed, Vector):  # the Rust port is what runs (`polygons`)
+            file, code = "rust/src/instances.rs", Path(__file__).resolve().parents[3] / "rust" / "src" / "instances.rs"
         return {
             "repo": w.repo,
             "revision": w.revision,
             "description": f"DINOv3 {'ViT-L/16' if self.encoder == 'vitl16' else 'ViT-S/16'} + decoder trained on one dataset version" + (f" ({w.subfolder})" if w.subfolder else ""),
-            "postprocess": json.dumps({"file": f"src/inference/{code.name}", "commit": git_commit(code), "repo": "lundaisociety/dataset-hot", "watershed": self.watershed.name, "thresholds": self.watershed.settings()}),
+            "postprocess": json.dumps({"file": file, "commit": git_commit(code), "repo": "lundaisociety/dataset-hot", "watershed": self.watershed.name, "thresholds": self.watershed.settings()}),
             "score": "mean interior probability inside the instance",
         }

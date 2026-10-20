@@ -67,6 +67,32 @@ export class Post {
             wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
         }
     }
+    /**
+     * uint8 maps [4, h, w] of tile (x, y) at zoom z -> the GeoJSON FeatureCollection in lon/lat the pipeline writes (properties id and
+     * score): regular outlines, or with `regularise` false the exact pixel-edge polygons.
+     * @param {Uint8Array} maps
+     * @param {number} h
+     * @param {number} w
+     * @param {number} x
+     * @param {number} y
+     * @param {number} z
+     * @param {boolean} regularise
+     * @returns {string}
+     */
+    vectorise(maps, h, w, x, y, z, regularise) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passArray8ToWasm0(maps, wasm.__wbindgen_malloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.post_vectorise(this.__wbg_ptr, ptr0, len0, h, w, x, y, z, regularise);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
 }
 if (Symbol.dispose) Post.prototype[Symbol.dispose] = Post.prototype.free;
 function __wbg_get_imports() {

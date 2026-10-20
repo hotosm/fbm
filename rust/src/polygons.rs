@@ -138,6 +138,17 @@ fn close(v: impl Iterator<Item = [f64; 2]>) -> Ring {
 
 /// label id -> its polygons (exterior + holes, corner vertices only), ids ascending
 pub fn polygons(t: &Traced) -> Vec<(i32, Vec<Poly>)> {
+    let mut by_label: std::collections::BTreeMap<i32, Vec<Poly>> = Default::default();
+    for (c, p) in per_component(t).into_iter().enumerate().skip(1) {
+        if !p.is_empty() && p[0].len() >= 4 {
+            by_label.entry(t.comp_label[c]).or_default().push(p);
+        }
+    }
+    by_label.into_iter().collect()
+}
+
+/// component -> its polygon (exterior, then holes; corner vertices only), index 0 unused
+pub fn per_component(t: &Traced) -> Vec<Poly> {
     let ncomp = t.comp_label.len();
     let mut per_comp: Vec<Poly> = vec![Vec::new(); ncomp];
     let mut holes: Vec<Vec<Ring>> = vec![Vec::new(); ncomp];
@@ -149,7 +160,10 @@ pub fn polygons(t: &Traced) -> Vec<(i32, Vec<Poly>)> {
             holes[r.comp as usize].push(ring);
         }
     }
-    gather(t, per_comp, holes)
+    for (c, hs) in holes.into_iter().enumerate() {
+        per_comp[c].extend(hs);
+    }
+    per_comp
 }
 
 fn gather(t: &Traced, mut per_comp: Vec<Poly>, holes: Vec<Vec<Ring>>) -> Vec<(i32, Vec<Poly>)> {

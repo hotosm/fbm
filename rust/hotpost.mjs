@@ -1,4 +1,4 @@
-// Browser / Node entry point for the Rust -> wasm postprocessing (pkg/ from `wasm-pack build --release --target web --out-dir pkg`).
+// Browser / Node entry point for the Rust -> wasm postprocessing (pkg/ from `wasm-pack build --release --target web --out-dir pkg -- --features wasm`).
 //
 //   import { loadPost } from "./hotpost.mjs";
 //   const post = await loadPost(settings);            // settings.json object; optional 2nd arg: wasm URL / bytes
