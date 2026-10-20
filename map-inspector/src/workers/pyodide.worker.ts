@@ -1,9 +1,8 @@
 /// <reference lib="webworker" />
 import postprocessVector from "../../../src/inference/postprocess_vector.py?raw";
 import pipelineTile from "../../../src/pipeline/tile.py?raw";
-import geo from "../../../src/predictions/geo.py?raw";
 import regular from "../../../src/predictions/regular.py?raw";
-import type { PyFull, PyInit, PyOutlines, PyReady, PyResult } from "./protocol";
+import type { PyFull, PyInit, PyReady, PyResult } from "./protocol";
 import { serve } from "./rpc";
 import webPost from "./web_post.py?raw";
 
@@ -19,7 +18,6 @@ const FILES: Record<string, string> = {
   "inference/__init__.py": "",
   "inference/postprocess_vector.py": postprocessVector,
   "predictions/__init__.py": "",
-  "predictions/geo.py": geo,
   "predictions/regular.py": regular,
   "web_post.py": webPost,
 };
@@ -65,13 +63,11 @@ function call(name: string, ...args: unknown[]): PyResult {
   return JSON.parse(fn(...args) as string) as PyResult;
 }
 
-serve<PyInit | PyFull | PyOutlines>(async (m) => {
+serve<PyInit | PyFull>(async (m) => {
   switch (m.type) {
     case "init":
       return { value: await init(m) };
     case "full":
       return { value: call("full", m.maps, m.x, m.y, m.regularise) };
-    case "outlines":
-      return { value: call("outlines", m.labels, m.interior, m.x, m.y) };
   }
 });

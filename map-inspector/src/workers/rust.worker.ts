@@ -2,14 +2,16 @@
 import type { Feature, FeatureCollection } from "geojson";
 
 import { featuresToLonLat, GRID } from "@/core/inference";
+import { ZOOM } from "@/core/tile";
 
-import init, { Post } from "../../rust/pkg/hotpost.js";
-import wasmUrl from "../../rust/pkg/hotpost_bg.wasm?url";
+import init, { Post } from "../../../rust/pkg/hotpost.js";
+import wasmUrl from "../../../rust/pkg/hotpost_bg.wasm?url";
 import type { RustInit, RustResult, RustRun } from "./protocol";
 import { serve } from "./rpc";
 
-// the Rust -> wasm postprocessing (rust/, crate hotpost): instance ids bit-identical to postprocess_vector.instance_map, then polygons
-// traced exactly on the pixel edges (= rasterio.features.shapes)
+// the Rust -> wasm postprocessing (the repo's rust/, crate hotpost): instance ids bit-identical to postprocess_vector.instance_map, then
+// either the server's regular outlines in lon/lat (Post.vectorise, the same as the pipeline's polygons.parquet), or polygons traced
+// exactly on the pixel edges (= rasterio.features.shapes)
 
 let post: Post | null = null;
 const now = (): number => performance.now();
@@ -44,12 +46,14 @@ serve<RustInit | RustRun>(async (m) => {
   }
   if (!post) throw new Error("not initialised");
   let t = now();
+  if (m.mode === "regular") {
+    // one call: instances, regular outlines, scores and lon/lat, so its whole time counts as polygonsMs
+    const fc = JSON.parse(post.vectorise(m.maps, GRID, GRID, m.x, m.y, ZOOM, true)) as FeatureCollection;
+    const r: RustResult = { instancesMs: 0, polygonsMs: now() - t, features: fc.features };
+    return { value: r };
+  }
   const labels = post.instances(m.maps, GRID, GRID);
   const instancesMs = now() - t;
-  if (m.mode === "instances") {
-    const r: RustResult = { instancesMs, polygonsMs: 0, features: null, labels };
-    return { value: r, transfer: [labels.buffer] };
-  }
   t = now();
   const fc = JSON.parse(post.polygons(labels, GRID, GRID, 0)) as FeatureCollection;
   const polygonsMs = now() - t;
@@ -58,6 +62,6 @@ serve<RustInit | RustRun>(async (m) => {
     const id = (f.properties as { id?: number } | null)?.id ?? 0;
     return { ...f, properties: { id, score: score.get(id) ?? null } };
   });
-  const r: RustResult = { instancesMs, polygonsMs, features, labels: null };
+  const r: RustResult = { instancesMs, polygonsMs, features };
   return { value: r };
 });

@@ -68,9 +68,10 @@ const cfgKey = (c) => (c.runtime === "wasm" ? `${c.variant}/wasm/${c.threads}t` 
 
 await setLimit(2);
 const configs = [
+  { variant: "fp16", runtime: "webgpu", post: "rust", regularise: true },
   { variant: "fp16", runtime: "webgpu", post: "rust", regularise: false },
 ];
-if (args.includes("--pyodide")) configs.push({ variant: "fp16", runtime: "webgpu", post: "python", regularise: true }, { variant: "fp16", runtime: "webgpu", post: "rust", regularise: true });
+if (args.includes("--pyodide")) configs.push({ variant: "fp16", runtime: "webgpu", post: "python", regularise: true });
 if (args.includes("--wasm")) configs.push({ variant: "int8", runtime: "wasm", threads: 4, post: "rust", regularise: false });
 for (const c of configs) {
   await setConfig(c);

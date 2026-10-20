@@ -17,7 +17,7 @@ const routes = [
   ["/data/", DATA],
 ];
 const files = { "/py/postprocess_vector.py": path.join(ROOT, "src/inference/postprocess_vector.py"), "/py/regular.py": path.join(ROOT, "src/predictions/regular.py"),
-  "/py/post.py": path.join(HERE, "post.py"), "/settings.json": path.join(APP, "rust/settings.json"), "/": path.join(HERE, "index.html"), "/poc.js": path.join(HERE, "poc.js") };
+  "/py/post.py": path.join(HERE, "post.py"), "/settings.json": path.join(ROOT, "rust/settings.json"), "/": path.join(HERE, "index.html"), "/poc.js": path.join(HERE, "poc.js") };
 const types = { ".mjs": "text/javascript", ".js": "text/javascript", ".wasm": "application/wasm", ".html": "text/html", ".json": "application/json" };
 let npyOffset;
 const fetched = [];

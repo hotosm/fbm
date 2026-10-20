@@ -181,7 +181,6 @@ class Engine {
       let polygonsMs = 0;
       let features: Feature[] = [];
       if (m.maps) {
-        const interior = m.maps.slice(0, 512 * 512);
         if (config.post === "python") {
           const py = await this.ensurePy();
           const r = await py.call<PyResult>(
@@ -193,22 +192,13 @@ class Engine {
           features = r.features;
         } else {
           const rust = await this.ensureRust();
-          const mode = config.regularise ? "instances" : "polygons";
+          const mode = config.regularise ? "regular" : "polygons";
           const r = await rust.call<RustResult>({ type: "run", maps: m.maps, x: job.x, y: job.y, mode }, [
             m.maps.buffer,
           ]);
           instancesMs = r.instancesMs;
           polygonsMs = r.polygonsMs;
-          features = r.features ?? [];
-          if (config.regularise && r.labels) {
-            const py = await this.ensurePy();
-            const o = await py.call<PyResult>({ type: "outlines", labels: r.labels, interior, x: job.x, y: job.y }, [
-              r.labels.buffer,
-              interior.buffer,
-            ]);
-            polygonsMs = o.polygonsMs;
-            features = o.features;
-          }
+          features = r.features;
         }
       }
       this.store(snap, job, features, {

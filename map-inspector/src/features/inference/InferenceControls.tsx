@@ -101,7 +101,7 @@ export function InferenceControls(): React.JSX.Element {
       />
       <label
         className="flex items-center gap-1.5 text-xs text-muted"
-        title="Regular outlines as make-predictions writes them (regular.outlines, via Pyodide); off: the model's instances as pixel polygons"
+        title="Regular outlines as make-predictions writes them (squared walls, round huts, no overlaps); off: the model's instances as pixel polygons"
       >
         <input
           type="checkbox"

@@ -7,15 +7,15 @@ import { lat, lon, toTile, ZOOM } from "./tile";
 
 export type Variant = "fp32" | "fp16" | "int8" | "int8conv";
 export type Runtime = "webgpu" | "wasm";
-// where the postprocessing runs: the Rust/wasm port (instance ids bit-identical to postprocess_vector.instance_map) or Pyodide (the
-// repo's own Python unchanged). Regularised outlines (regular.outlines, make-predictions' default) only exist in Python, so Rust with
-// `regularise` hands its instances to Pyodide for the outlines. Without it both give the exact pixel-edge polygons (= rasterio shapes)
+// where the postprocessing runs: the Rust/wasm port (rust/, the same code as the pipeline's; instance ids bit-identical to
+// postprocess_vector.instance_map) or Pyodide (the Python as it was before the port, the reference). With `regularise` both give regular
+// outlines (make-predictions' default), without it the exact pixel-edge polygons (= rasterio shapes)
 export type PostMode = "rust" | "python";
 
 export const VARIANTS: readonly Variant[] = ["fp32", "fp16", "int8", "int8conv"];
 export const POST_MODES: readonly { readonly id: PostMode; readonly label: string; readonly hint: string }[] = [
-  { id: "rust", label: "Rust", hint: "Rust/wasm instances; regularised outlines from Pyodide's regular.outlines" },
-  { id: "python", label: "Python", hint: "Pyodide: postprocess_vector + geo.vectorise unchanged" },
+  { id: "rust", label: "Rust", hint: "Rust/wasm: the pipeline's own postprocessing (rust/)" },
+  { id: "python", label: "Python", hint: "Pyodide: postprocess_vector + regular.py, the Python before the Rust port, for reference" },
 ];
 
 export interface InferenceConfig {

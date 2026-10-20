@@ -5,8 +5,8 @@
   ort NAME  an ONNX variant with onnxruntime CPU -> DATA/maps/NAME.npy, and its time per chip
   score     every DATA/maps/*.npy: instances with the model's tuned settings, then polygons (geo.vectorise, regularised as make-predictions does)
             rasterised back; strict/component PQ and pixel F1 against the ground truth, and the agreement with torch.npy
-  score-rust  the Rust/wasm postprocessing (rust/run_node.mjs, Node) on torch.npy: its polygons, simplified (tolerance 1, the app's
-            "Rust simplified") and exact (tolerance 0), rasterised back and scored like `score` -> scores.json "rust-tol1", "rust-tol0"
+  score-rust  the Rust/wasm postprocessing (the repo's rust/run_node.mjs, Node) on torch.npy: its polygons, simplified (tolerance 1)
+            and exact (tolerance 0), rasterised back and scored like `score` -> scores.json "rust-tol1", "rust-tol0"
 """
 
 import argparse
@@ -140,7 +140,7 @@ def score_rust(data: Path) -> None:
 
     gts = np.load(data / "gt.npy")
     meta = json.loads((data / "meta.json").read_text())
-    rust = Path(__file__).resolve().parents[1] / "rust"
+    rust = Path(__file__).resolve().parents[2] / "rust"
     results = json.loads((data / "scores.json").read_text()) if (data / "scores.json").exists() else {}
     for tol in (1, 0):
         proc = subprocess.Popen(["node", "run_node.mjs", str(data / "maps" / "torch.npy"), str(tol), "stream"], cwd=rust, stdout=subprocess.PIPE)
