@@ -2,7 +2,7 @@
 
 The tiles that are validated on are read tile by tile (`Tiles`). The training split is read through windows (`WindowedTiles`): each sample
 is a view of the map around a tile that is shifted, zoomed and rotated at random, made from that tile and its neighbours.
-With `--ignore`, the areas of the dataset's `ignore.parquet` (where the labels likely miss a building, see the pipeline step
+With `--ignore` (the default), the areas of the dataset's `ignore.parquet` (where the labels likely miss a building, see the pipeline step
 `missing`) count for IGNORE_WEIGHT of a pixel in the loss; the pixels that see no tile count for nothing.
 """
 
@@ -21,6 +21,7 @@ import torch.nn.functional as F
 from datasets import Dataset as HFDataset
 from datasets import Image, concatenate_datasets, load_dataset
 from huggingface_hub import hf_hub_download
+from huggingface_hub.errors import EntryNotFoundError
 from shapely import wkb
 from shapely.geometry.base import BaseGeometry
 from torch import Tensor
@@ -80,14 +81,19 @@ def _keys(ds: HFDataset, rows: Iterable[int]) -> list[Key]:
     return list(zip(columns["project_id"], columns["tile_x"], columns["tile_y"], strict=True))
 
 
-def load_ignore(cfg: Config) -> dict[Key, list[bytes]]:
-    """The ignore areas of the dataset's tiles, by key: WKB polygons in lon/lat. A dataset without the file is an error, as
-    `--ignore` asks for it."""
+def load_ignore(cfg: Config) -> dict[Key, list[bytes]] | None:
+    """The ignore areas of the dataset's tiles, by key: WKB polygons in lon/lat. None for a dataset without the file (versions
+    before v0.4)."""
     local = Path(cfg.dataset)
     if local.is_dir():
         path = local / IGNORE_FILE
+        if not path.exists():
+            return None
     else:
-        path = Path(hf_hub_download(cfg.dataset, IGNORE_FILE, repo_type="dataset", revision=cfg.revision, cache_dir=str(cfg.work / "hf")))
+        try:
+            path = Path(hf_hub_download(cfg.dataset, IGNORE_FILE, repo_type="dataset", revision=cfg.revision, cache_dir=str(cfg.work / "hf")))
+        except EntryNotFoundError:
+            return None
     table = HFDataset.from_parquet(str(path), cache_dir=str(cfg.work / "hf"))
     columns = (table[c] for c in ("project_id", "tile_x", "tile_y", "ignore"))
     return {(p, x, y): areas for p, x, y, areas in zip(*columns, strict=True) if areas}

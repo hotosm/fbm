@@ -2,7 +2,7 @@
 # requires-python = ">=3.10"
 # dependencies = []
 # ///
-# one command: uv run train-hot <hf-dataset-link> [--out-repo <user/repo>]   trains the fixed asymmetric segmenter (train_worker.py) on a dataset in the pipeline.layout format on a RunPod GPU pod (or here with --local) and always deletes the pod
+# one command: uv run train-hot <hf-dataset-link> [--out-repo <user/repo>]   trains the building segmenter's decoder (train_worker.py, the v0.4.1-lr-wide recipe unless flags change it, see hot_worker/config.py) on a dataset in the pipeline.layout format on a RunPod GPU pod (or here with --local) and always deletes the pod
 # stdlib only: the pod is created over RunPod's REST API (key in $RUNPOD_API_KEY or ~/.config/runpod/api_key) and the job runs over ssh with a key made for the run
 # flow: preflight (cheap, before any billing) -> pod -> ship train_worker.py + the HF token -> run it, stream the log with a running cost, copy the results after every epoch -> pull results -> delete the pod. the worker pushes the checkpoints to --out-repo itself
 # what stops a forgotten pod, outermost last:
@@ -32,18 +32,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, NoReturn
 
-from training.hot_worker.config import parse_args
+from training.hot_worker.config import ENCODERS, Config, parse_args
 
 HERE = Path(__file__).resolve().parent
 OUTPUTS = HERE.parents[1] / "outputs"  # gitignored; a run lands in outputs/<runpod|local>/<run>
 PREFIX = "trn-"
-VIT_REPO = "facebook/dinov3-{}-pretrain-lvd1689m"  # gated: the token's account must have accepted the licence; {} is --encoder
 
-ap = argparse.ArgumentParser(description="train the asymmetric segmenter on an HF dataset on a RunPod GPU pod; flags it doesn't know are passed to train_worker.py (--epochs, --batch-size, --lr, --img-size, ...)")
+ap = argparse.ArgumentParser(description="train the building segmenter on an HF dataset on a RunPod GPU pod; flags it doesn't know are passed to train_worker.py (--revision, --train-split, --epochs, --context, --no-ignore, ...: see `python src/training/train_worker.py --help`)")
 ap.add_argument("dataset", nargs="?", help="HF dataset link or id in the pipeline.layout format (project_id, tile_x, tile_y, image, labels)")
 ap.add_argument("--out-repo", default=os.environ.get("OUT_REPO"), help="HF repo for the results (created private); results land in runs/<run>/. env OUT_REPO")
-ap.add_argument("--revision", help="dataset tag / commit to train on, e.g. v1 (default: the main branch)")
-ap.add_argument("--train-split", default="train+validation+test", help="the splits to train on, joined with +")
 ap.add_argument("--max-hours", type=float, default=8, help="hard limit on the pod's lifetime: the worker stops itself ~25 min before, the watchdog deletes the pod at it (+30 min grace)")
 ap.add_argument("--local", action="store_true", help="run the worker on this machine instead of a pod: same job directory, arguments and log, nothing billed; the device defaults to mps on a Mac. --out-repo is optional then (results stay in outputs/local/<run>/job/out)")
 ap.add_argument("--gpu", default="NVIDIA GeForce RTX 4090,NVIDIA GeForce RTX 3090,NVIDIA RTX A5000,NVIDIA RTX A6000,NVIDIA A40,NVIDIA L40S", help="RunPod GPU type ids, comma separated, tried in this order"); ap.add_argument("--cloud", default="COMMUNITY", choices=["SECURE", "COMMUNITY"], help="RunPod cloud; community is about 2.5x cheaper, secure steadier. a pod that is slow or disappears is replaced and the job resumes from its last finished epoch")
@@ -75,22 +72,25 @@ def dataset_id(link):
     if not m: die(f"can't read a dataset id from {link!r}")
     return m.group(1)
 
-def preflight_hf(ds, token):
+def preflight_hf(ds, token, cfg: Config):
     try: _, b = hf_get("https://huggingface.co/api/whoami-v2", token); who = json.loads(b)
     except urllib.error.HTTPError as e: die(f"HF token rejected ({e.code})")
+    vit = ENCODERS[cfg.encoder][0]  # gated: the token's account must have accepted the licence
     log(f"HF: token of {who.get('name')} ({who.get('auth', {}).get('accessToken', {}).get('displayName', 'unnamed token')})")
-    for what, url in (("dataset " + ds, f"https://huggingface.co/api/datasets/{ds}" + (f"/revision/{A.revision}" if A.revision else "")), ("DINOv3 licence", f"https://huggingface.co/{VIT_REPO}/resolve/main/config.json")):
+    hub = [s for s in [ds, *(cfg.context or "").split(",")] if s and not Path(s).is_dir()]  # a folder is only read by --local
+    for what, url in (*((f"dataset {s}", f"https://huggingface.co/api/datasets/{s}" + (f"/revision/{cfg.revision}" if s == ds and cfg.revision else "")) for s in hub), ("DINOv3 licence", f"https://huggingface.co/{vit}/resolve/main/config.json")):
         try: hf_get(url, token, "HEAD" if "resolve" in url else "GET")
-        except urllib.error.HTTPError as e: die(f"no access to {what} ({e.code}): " + ("accept the licence at https://huggingface.co/" + VIT_REPO if "licence" in what else "check the link / token"))
+        except urllib.error.HTTPError as e: die(f"no access to {what} ({e.code}): " + ("accept the licence at https://huggingface.co/" + vit if "licence" in what else "check the link / token"))
     ns = (A.out_repo or "/").split("/")[0]
     if A.out_repo and ns != who.get("name") and ns not in [o.get("name") for o in who.get("orgs", [])]: log(f"WARNING: {ns} isn't {who.get('name')} or one of its orgs as far as this token shows; the final push may fail (fine-grained tokens often hide orgs)")
+    if ds not in hub: return
     try:  # best effort: catch wrong column names before paying for a GPU
         _, b = hf_get(f"https://datasets-server.huggingface.co/splits?dataset={ds}", token); sp = json.loads(b)["splits"]
-        cfg = sp[0]["config"]; have = {s["split"] for s in sp if s["config"] == cfg}
-        _, b = hf_get(f"https://datasets-server.huggingface.co/info?dataset={ds}&config={cfg}", token); cols = set(json.loads(b)["dataset_info"]["features"])
+        name = sp[0]["config"]; have = {s["split"] for s in sp if s["config"] == name}
+        _, b = hf_get(f"https://datasets-server.huggingface.co/info?dataset={ds}&config={name}", token); cols = set(json.loads(b)["dataset_info"]["features"])
         want = ["project_id", "tile_x", "tile_y", "image", "labels"]  # pipeline.layout.SCHEMA
         if [c for c in want if c not in cols]: die(f"dataset columns {sorted(cols)} lack {[c for c in want if c not in cols]}: not the pipeline.layout format")
-        if missing := [s for s in A.train_split.split("+") if s not in have]: die(f"no {missing} split (has {sorted(have)}); set --train-split")
+        if missing := [s for s in cfg.train_split.split("+") if s not in have]: die(f"no {missing} split (has {sorted(have)}); set --train-split")
         log(f"HF: columns ok, splits {sorted(have)}")
     except SystemExit: raise
     except Exception as e: log(f"HF: couldn't pre-check columns/splits ({type(e).__name__}); the worker will check after the download")
@@ -305,7 +305,7 @@ def start_pod(body):
         mark("pod_created", pod=pid, cloud=cloud, cost_per_hr=A.price, vcpu=pod.get("vcpuCount"), ram_gb=pod.get("memoryInGb"))
         log(f"pod {pid}: {cloud.lower()} ${A.price}/h, {pod.get('vcpuCount')} vCPU, {pod.get('memoryInGb')} GB RAM, limit now {hours_for(A.price):.1f} h")
         for _ in range(36):  # 6 min: the image is pulled first, and some hosts never finish
-            st, pod = rp("GET", f"/pods/{pid}")
+            _, pod = rp("GET", f"/pods/{pid}")
             if isinstance(pod, dict) and pod.get("publicIp") and (pod.get("portMappings") or {}).get("22"): return pod
             time.sleep(10)
         log(f"  pod {pid} got no ssh port in 6 min, replacing it"); mark("pod_replaced", pod=pid); rp("DELETE", f"/pods/{pid}")
@@ -357,12 +357,12 @@ def run_runpod(run, wargs_for, tok, outdir):
     log(f"worker: train_worker.py {shlex.join(wargs_for(hours))}")
     outdir.mkdir(parents=True, exist_ok=True)
     keydir = tempfile.mkdtemp(prefix="trn-key-"); atexit.register(shutil.rmtree, keydir, True)
-    t0, code, box, wd = None, 1, None, None
+    t0, code, box = None, 1, None
     def on_signal(n, _): raise SystemExit(128 + n)
     for s in (signal.SIGTERM, signal.SIGHUP): signal.signal(s, on_signal)
     try:
         if not A.dry_run:
-            wd = subprocess.Popen([sys.executable, __file__, "--watchdog", run, "--parent", str(os.getpid()), "--deadline", str(time.time() + hours * 3600 + 1800)],
+            subprocess.Popen([sys.executable, __file__, "--watchdog", run, "--parent", str(os.getpid()), "--deadline", str(time.time() + hours * 3600 + 1800)],
                                   start_new_session=True, stdin=subprocess.DEVNULL, stdout=open(outdir / "watchdog.log", "w"), stderr=subprocess.STDOUT)
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{keydir}/key", "-C", run], check=True)
         body = {"name": run, "imageName": A.runpod_image, "computeType": "GPU", "cloudType": A.cloud, "gpuTypeIds": A.gpu.split(","), "gpuTypePriority": "custom", "gpuCount": 1, "containerDiskInGb": A.pod_disk_gb, "volumeInGb": 0,
@@ -400,19 +400,18 @@ def run_runpod(run, wargs_for, tok, outdir):
 
 
 def main() -> None:
-    global A, EXTRA, VIT_REPO
+    global A, EXTRA
     A, EXTRA = ap.parse_known_args()
     if A.watchdog: return watchdog(A.watchdog, A.parent, A.deadline)
     if A.reap: return reap()
     if not A.dataset: ap.error("dataset is required")
-    ds = dataset_id(A.dataset)
+    ds = str(Path(A.dataset).resolve()) if Path(A.dataset).is_dir() else dataset_id(A.dataset)  # a folder: --local only, the job runs in its own directory
     run = f"{PREFIX}{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)[:3]}"
     tok = "<token>" if A.dry_run else hf_token()
     # worker arguments: what we know + whatever the user passed that we don't parse (epochs, lr, ...)
-    def wargs_for(hours: float) -> list[str]: return [ds, "--work", "work", "--out", "out", "--run-id", run, *(["--out-repo", A.out_repo] if A.out_repo else []), "--project-weights", "project_weights.json", "--train-split", A.train_split, "--max-minutes", str(int(hours * 60 - 25)), *(["--revision", A.revision] if A.revision else []), *EXTRA]
+    def wargs_for(hours: float) -> list[str]: return [ds, "--work", "work", "--out", "out", "--run-id", run, *(["--out-repo", A.out_repo] if A.out_repo else []), "--project-weights", "project_weights.json", "--max-minutes", str(int(hours * 60 - 25)), *EXTRA]
     cfg = parse_args(wargs_for(A.max_hours))  # the worker's own parser: a flag it does not know stops the launcher here, not on the pod after billing has started
-    VIT_REPO = VIT_REPO.format(cfg.encoder)
-    if not A.dry_run: preflight_hf(ds, tok)
+    if not A.dry_run: preflight_hf(ds, tok, cfg)
     if A.local: run_local(run, wargs_for(A.max_hours), tok)
     else: run_runpod(run, wargs_for, tok, out_root() / run)
 

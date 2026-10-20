@@ -40,11 +40,11 @@ from polymetrics.metrics import map_scores_from, primary_from_match
 from rasterio.features import rasterize
 from shapely.geometry.base import BaseGeometry
 
-from pipeline.layout import KEY, Dataset, open_dataset
+from pipeline import tile
+from pipeline.layout import DATASET_REPO, KEY, Dataset, open_dataset
 from predictions.format import LEVELS, ROW_GROUP, SIZE, unpack, write_options
 from predictions.geo import mercator, pixels
 
-DATASET_REPO = "LundAISociety/hot-building-segmentation"
 MASK_LEVEL = LEVELS // 2  # level 16 of 0..31 is 0.516: the first one above 0.5
 IOU_THRESHOLD = 0.5
 POLYMETRICS = pa.struct(
@@ -136,7 +136,7 @@ def score_tile(task: tuple[bytes, list[tuple[bytes, float]], list[bytes] | None,
     f1, iou = _pixel_scores(cell, labels, x, y)
     out: dict[str, Any] = {"f1": f1, "iou": iou, "buildings_labeled": len(labels), "buildings_found": 0}
     if labels or instances:
-        latitude = float(np.degrees(np.arctan(np.sinh(np.pi * (1 - 2 * (y + 0.5) / 2**19)))))
+        latitude = tile.lat(y + 0.5)
         out |= _objects(instances, labels, latitude)
     return out
 

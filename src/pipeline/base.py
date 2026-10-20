@@ -78,9 +78,3 @@ Step = Callable[[np.ndarray, list[Building], TileMeta], StepResult]
 
 
 type Key = tuple[int, int, int]  # project_id, tile_x, tile_y
-
-
-@dataclass(frozen=True)
-class CellResult:
-    keep: list[Key]  # the copies of the cell to keep
-    info: dict[Key, dict[str, Any]] = field(default_factory=dict)  # per copy, written to cells.csv as JSON

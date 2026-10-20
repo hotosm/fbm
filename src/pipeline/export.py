@@ -13,8 +13,8 @@ from typing import Any
 
 import pyarrow.parquet as pq
 
-from inference.model import DATASET_REPO
 from pipeline.layout import (
+    DATASET_REPO,
     KEY,
     SPLITS,
     Dataset,

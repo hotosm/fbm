@@ -1,5 +1,13 @@
 # Changelog
 
+## Cleanup: branch `cleanup`
+
+- Removed the ONNX v1 path (`filter-hot`, `src/inference/{model,filter,postprocess}.py`, `scripts/export_onnx.py`), `scripts/regular_report.py`,
+  the prediction models `asymmetric` and `hotv5`, the contact watershed (`watersheds.py`), `_dinov3.py`, and the pipeline's cell steps (`cells.py`).
+- `make-predictions by-dataset` always uses the vector watershed in Rust (`--watershed-version` is gone) and the network of `training.hot_worker.model`.
+- `run-pipeline` cleans the validation split by default; `--keep-validation` copies it unchanged (replaces `--clean-validation`).
+- Single definitions: `DATASET_REPO`/`DATASET_REVISION` in `pipeline/layout.py`, `SIZE` in `pipeline/tile.py`, `Key` in `pipeline/base.py`.
+
 ## Unreleased: branch `feat/ignore-and-tta`
 
 Made from `main` (c0691a7). Not yet run on the full dataset.
@@ -29,7 +37,7 @@ Made from `main` (c0691a7). Not yet run on the full dataset.
   epoch. It is set before every optimizer step. The step count is saved in `resume.pt`, so a run that goes on on
   another pod goes on at the same point; an older `resume.pt` goes on at epochs × steps per epoch. The epoch log line,
   `perf.jsonl` and `loss_history.json` (`lr`) record the rate. Default `constant`, as before.
-- **Training flag `--decoder-width {normal,wide}`** (temporary, branch `feat/lr-schedule`): `wide` doubles the channels
+- **Training flag `--decoder-width {normal,wide}`** (temporary, branch `feat/lr-schedule`; removed by the cleanup, which always trains the wide decoder): `wide` doubles the channels
   of the decoder's stages at 1/4, 1/2 and full size (2.25M → 2.93M parameters), keeping the part names.
   `make-predictions by-dataset` reads the width from the checkpoint, so wide weights load without a flag.
 - `PredictionSet.scored(key)`: the predicted buildings of a tile with their scores.
@@ -45,7 +53,7 @@ Made from `main` (c0691a7). Not yet run on the full dataset.
 
 ### Not done
 
-- The ONNX inference path (`src/inference/model.py`) has no test-time augmentation; only `make-predictions` has it.
+- `predict-hot` (ONNX) has no test-time augmentation; only `make-predictions` has it. (The older ONNX path, `src/inference/model.py`, was removed by the cleanup.)
 - `MIN_SCORE` and `MAX_COVERED` are first guesses. Check the `missing` info in `final.csv` (`missing`, `ignore_share`)
   after a run.
 - The postprocessing thresholds were tuned on single-pass maps and may need tuning again for averaged ones.

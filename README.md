@@ -3,78 +3,29 @@
 This repo is for filtering the [hotosm/vhr-building-segmentation](https://huggingface.co/datasets/hotosm/vhr-building-segmentation)
 dataset with different methods, finding and cleaning up label errors to increase the quality of the training data.
 
-## Inference (`src/inference`)
-
-One of those methods compares the labels against predictions from the
-[dinov3-building-segmenter-v1](https://huggingface.co/LundAISociety/dinov3-building-segmenter-v1) model: a frozen DINOv3
-ViT-S/16 with a trained decoder that predicts three maps per tile (interior seeds, building perimeters, contact dams). The
-`inference` package runs its ONNX export without torch: image -> three maps -> building instances (a marker-controlled
-watershed, with the contact dams keeping touching buildings apart).
-
 ## Pins
 
 | What | Pin |
 | --- | --- |
-| Model | `LundAISociety/dinov3-building-segmenter-v1` @ `136405b2` (the `onnx/` folder) |
-| ONNX files | sha256 in `src/inference/model.py`, checked on load |
-| Backbone | `facebook/dinov3-vits16-pretrain-lvd1689m`, inside the ONNX file |
-| Dataset | `LundAISociety/hot-building-segmentation` (`DATASET_REVISION` in `src/inference/model.py`) |
-| Preprocessing | ImageNet mean/std in `src/inference/model.py`; the model upsamples a 256 px tile to 512 px itself |
-| Post-processing | the thresholds of `src/inference/postprocess.py`, from dinov3-hot's `lundai/feat/asymmetric-loss` branch |
+| Dataset | `LundAISociety/hot-building-segmentation` (`DATASET_REPO`, `DATASET_REVISION` in `src/pipeline/layout.py`) |
+| Models | `LundAISociety/dinov3-building-segmenter-by-dataset`, one folder per model (`v0.4.1-lr-wide/`, ...) |
+| Backbone | `facebook/dinov3-vits16-pretrain-lvd1689m` (gated: the HF token must have accepted its licence) |
+| Post-processing | the vector watershed in Rust (`rust/`, the `hotpost` module); `src/inference/postprocess_vector.py` is its Python reference, which the training pod runs |
 
-## Model files
+## predict-hot (`src/inference/predict.py`)
 
-The ONNX files are downloaded from the model repo on first use into `models/<revision>/` (git-ignored) and checked against
-their checksums. They were made by `scripts/export_onnx.py`, which rebuilds the model from the decoder weights in the repo and
-the backbone on the hub and checks the export against PyTorch; it needs torch and transformers, which the pipeline does not:
-
-```bash
-<python with torch, transformers, onnx, onnxscript> scripts/export_onnx.py <out dir> --revision <model repo revision>
-```
-
-To use a new export, upload its `onnx/` files to the model repo and update `MODEL_REVISION` and `MODEL_SHA256`.
-
-ONNX I/O: input `image` `[8, 3, 256, 256]` float32 (static batch 8), output `logits` `[8, 3, 256, 256]`
-(interior seeds, perimeter, contact dams; apply a sigmoid).
-
-## Usage
-
-```bash
-uv sync
-uv run filter-hot --split train --out outputs/scores_train.csv
-```
-
-The CSV has one row per tile: `project_id, tile_x, tile_y, iou, gt_frac, pred_frac`. The labels are rasterised on the tile
-grid for the comparison; the dataset stores no masks. `--dataset` picks the version (see below).
-
-Single image -> its buildings as GeoJSON (`inference/predict.py`): the v0.4.1-lr-wide model as ONNX, in overlapping 256 px chips,
+Single image -> its buildings as GeoJSON: the v0.4.1-lr-wide model as ONNX, in overlapping 256 px chips,
 then the Rust postprocessing (`hotpost`). A GeoTIFF is resampled to the model's zoom 19 resolution and gives lon/lat. A png/jpg
 gives pixel coordinates, and is resampled only if `--gsd` (metres per pixel) is given:
 
 ```bash
+uv sync
 uv run predict-hot image.tif                                  # -> image.geojson, each building with its score
 uv run predict-hot photo.jpg --gsd 0.1                        # --gsd: metres per pixel
 ```
 
 The model is `map-inspector/public/models/model_fp32.onnx`, which `scripts/export_web_onnx.py v0.4.1-lr-wide
 map-inspector/public/models` writes. The command says how to make it when it is missing.
-
-## Python: image -> maps -> buildings
-
-```python
-import numpy as np, rasterio
-from PIL import Image
-from inference.model import load_session, predict_image_maps
-from inference.postprocess import building_mask, instance_map, instance_polygons
-
-session = load_session()
-rgb = np.asarray(Image.open("tile.png").convert("RGB"))
-interior, boundary, contact = predict_image_maps(session, rgb)   # [H, W] probabilities each
-instances = instance_map(interior, boundary, contact)            # per-building instance ids, 0 = background
-mask = building_mask(interior, boundary, contact)                # the same as one mask
-transform = rasterio.transform.from_bounds(west, south, east, north, rgb.shape[1], rgb.shape[0])
-polys = instance_polygons(instances, transform)                  # one polygon per building, in the CRS of the transform
-```
 
 ## Pipeline (`src/pipeline`)
 
@@ -116,6 +67,7 @@ kept tiles, numbered one above the one that was read. Images are copied as store
 their stored pieces exactly, and changed labels are cut to their tile again. `results.csv` has one row per tile that was
 run with `dropped`, `dropped_by`, each step's confidence and its `info` dict as JSON; the dropped tiles are the ones
 missing from the version. A run that was interrupted resumes where it stopped when started again with the same `--out`.
+Every split is cleaned, validation too; `--keep-validation` copies the validation split unchanged (for a hand-corrected golden set).
 Upload it with
 
 ```bash
@@ -125,7 +77,7 @@ uv run python scripts/upload_hf.py outputs/v0.2 "Cleaned labels via pipeline"
 
 This replaces the files of `main` of `LundAISociety/hot-building-segmentation` (`DATASET_REPO`) with the version and tags the
 commit `v<version>`; earlier commits stay in the repo's history, and an existing tag is only moved with `--replace-tag`.
-Set `DATASET_REVISION` in `src/inference/model.py` to the tag, or to the commit it printed, to make the pipeline read it.
+Set `DATASET_REVISION` in `src/pipeline/layout.py` to the tag, or to the commit it printed, to make the pipeline read it.
 
 Tiles are processed in chunks of `--batch` (default 64), the next chunk being read while the steps run on the current one.
 
@@ -133,7 +85,7 @@ No model runs in the pipeline. Steps that need to know what a model sees read it
 [LundAISociety/hot-building-predictions](https://huggingface.co/datasets/LundAISociety/hot-building-predictions) through
 `pipeline.predictions.PredictionSet`: only the set's `polygons.parquet` is downloaded (74 MB for the default), the buildings of a tile
 are looked up by its key and rasterised on the tile's grid. `--predictions <id>` picks the set (default `unet-efficientnet`, the U-Net
-EfficientNet's; `asymmetric-loss` is the output of the model pinned in `inference.model`; `REVISION` in `pipeline/predictions.py` pins the repo). A tile that the set does not cover is an
+EfficientNet's; `REVISION` in `pipeline/predictions.py` pins the repo). A tile that the set does not cover is an
 error: make predictions for the dataset version first (`make-predictions`). A step that needs predictions is a class that takes the
 `PredictionSet` (see `AlignShift`) and is added in `default_steps` in `src/pipeline/run.py`.
 
@@ -142,8 +94,8 @@ error: make predictions for the dataset version first (`make-predictions`). A st
 In order:
 
 - `mexico_hurricane_filter`: drops every tile of the Mexico hurricane projects (the 18 "MEXICO ACAPULCO RECOVERY FROM HURRICANE
-  OTIS" projects, 2,331 tiles of v0.0) and of projects 22810 and 16871 (8 and 51 tiles). It picks tiles by project, so it runs first. The
-  validation split is copied without any step, so its tiles of these projects stay.
+  OTIS" projects, 2,331 tiles of v0.0) and of projects 22810 and 16871 (8 and 51 tiles). It picks tiles by project, so it runs first. With
+  `--keep-validation` the validation split is copied without any step, so its tiles of these projects stay.
 - `nested`: removes small labels that lie inside a larger one (slivers, stray clicks).
 - `align_shift`: measures the whole-pixel translation (within ±6 m) of a tile's labels that maximises IoU against the
   predicted buildings, if it gains at least 0.02 IoU. It only measures.
@@ -169,8 +121,8 @@ uv run score-predictions outputs/predictions/* --labels v0.2
 
 The decoder predicts the interior, the perimeter and, for every building pixel, the unit vector towards the building's
 centre. `inference/postprocess_vector.py` follows the vectors to split buildings, as in Cellpose; `--threshold
-footprint_interior=0.38` changes its settings. `--watershed-version` (default `vector`) picks the decoder. The v0.0 and v0.1 models predict contact dams instead
-and run with `--watershed-version contact` (`inference/postprocess.py`). Models and predictions are on the hub: [models](https://huggingface.co/LundAISociety/dinov3-building-segmenter-by-dataset),
+footprint_interior=0.38` changes its settings; `make-predictions` runs it in Rust (`rust/src/instances.rs`). The v0.0 and v0.1 models,
+which predict contact dams instead, can no longer be run. Models and predictions are on the hub: [models](https://huggingface.co/LundAISociety/dinov3-building-segmenter-by-dataset),
 [predictions and scores](https://huggingface.co/datasets/LundAISociety/hot-building-predictions).
 
 ### The training run (`src/training`)

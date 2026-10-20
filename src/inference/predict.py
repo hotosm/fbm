@@ -29,11 +29,12 @@ from rasterio.warp import transform as warp_points
 from rasterio.warp import transform_geom
 
 from inference import postprocess_vector
+from pipeline.tile import SIZE, Z
 
 ROOT = Path(__file__).resolve().parents[2]
 MODEL = ROOT / "map-inspector" / "public" / "models" / "model_fp32.onnx"  # v0.4.1-lr-wide, where export_web_onnx.py writes it
-CHIP = 256
-Z19_M = 2 * math.pi * 6378137 / (CHIP * 2**19)  # metres per pixel of a zoom 19 tile at the equator; times cos(latitude) elsewhere
+CHIP = SIZE
+Z19_M = 2 * math.pi * 6378137 / (CHIP * 2**Z)  # metres per pixel of a zoom 19 tile at the equator; times cos(latitude) elsewhere
 
 
 def read(path: Path) -> tuple[np.ndarray, rasterio.Affine | None, CRS | None]:

@@ -83,8 +83,7 @@ class Trainer:
         self.optimizer = torch.optim.AdamW(nets.decoder.parameters(), lr=cfg.lr, weight_decay=1e-4, fused=self.device.type == "cuda")
         self._seed = cfg.seed
         self._loader = self._new_loader()
-        self._steps_per_epoch = len(self._loader) // cfg.grad_accum
-        self._total_steps = cfg.epochs * self._steps_per_epoch  # of the learning-rate schedule
+        self._total_steps = cfg.epochs * (len(self._loader) // cfg.grad_accum)  # of the learning-rate schedule
         self._opt_step = 0  # optimizer steps done
 
     def fit(self) -> None:
@@ -156,8 +155,7 @@ class Trainer:
         return Sample(self.validator.maps_of(tiles), tiles.labels_of(0, len(tiles)), weights)
 
     def _resume(self) -> tuple[int, History, float]:
-        first, step, history = load_resume(self.cfg.out, self.nets.decoder, self.optimizer, self.device)
-        self._opt_step = first * self._steps_per_epoch if step is None else step
+        first, self._opt_step, history = load_resume(self.cfg.out, self.nets.decoder, self.optimizer, self.device)
         torch.manual_seed(self.cfg.seed + first)  # not the draws of an uninterrupted run, but fresh ones for the epochs still to run
         torch.cuda.manual_seed_all(self.cfg.seed + first)
         self._seed = self.cfg.seed + first

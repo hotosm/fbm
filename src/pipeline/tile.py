@@ -3,6 +3,7 @@
 import math
 
 Z = 19
+SIZE = 256  # px per side of a tile image
 
 
 def lon(x: float) -> float:

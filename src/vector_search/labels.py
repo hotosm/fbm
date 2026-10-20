@@ -20,8 +20,7 @@ import pyarrow.parquet as pq
 import shapely
 from shapely import wkb
 
-from inference.model import DATASET_REPO
-from pipeline.layout import Dataset
+from pipeline.layout import DATASET_REPO, Dataset
 from predictions.geo import pixels
 from vector_search.constants import GRID, PATCH_PX
 from vector_search.index import PER, key_of

@@ -31,6 +31,7 @@ def setup(tmp_path):
         settings = {
             "dataset": str(tmp_path / "data"), "work": tmp_path / "work", "out": out, "img_size": SIZE, "batch_size": 4, "procs": 2,
             "device": "cpu", "epochs": 2, "val_tiles": 4, "train_split": "train", "warmup_steps": 1,
+            "context": None, "ignore": False,
         }  # fmt: skip
         cfg = Config(**{**settings, **changes})
         seed_everything(0)

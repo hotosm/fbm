@@ -34,16 +34,13 @@ import shapely
 from shapely import wkb
 from shapely.geometry.base import BaseGeometry
 
-from pipeline.base import Building
+from pipeline.base import Building, Key
 from pipeline.layout import BUILDING, KEY, SCHEMA, clip_to_tile, to_pieces, write_part
-from pipeline.refine import Ensemble, building_moves, own_shifts, translate
+from pipeline.refine import Ensemble, Shift, building_moves, own_shifts, translate
 from pipeline.tile import tile_bounds, tile_x, tile_y
 
 OWN_WEIGHT = 2.0  # a tile's own measurement against each neighbour's
 MIN_EVIDENCE = 0.25  # the weight (sum of iou_after) the neighbourhood needs before its shift is believed
-
-Key = tuple[int, int, int]
-Shift = tuple[float, float]  # east, north in metres
 
 
 def weighted_median(values: list[float], weights: list[float]) -> float:

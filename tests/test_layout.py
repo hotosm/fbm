@@ -175,8 +175,8 @@ def test_a_run_writes_the_next_version_with_the_steps_labels_and_can_resume(tmp_
     assert again["dataset"]["tiles"] == len(new)
 
 
-def test_a_run_leaves_the_validation_split_as_it_is(tmp_path):
-    from pipeline.run import run
+def test_keep_validation_leaves_the_validation_split_as_it_is(tmp_path):
+    from pipeline.run import KEEP_AS_IS, run
 
     src, _ = make_version(tmp_path, n=100, validation=True)
     old = Dataset(root=src)
@@ -184,7 +184,7 @@ def test_a_run_leaves_the_validation_split_as_it_is(tmp_path):
     validation = {k for k, t in stored.items() if t.split == "validation"}
     for name, rows in (("all", None), ("some", [int(r) for r in old.split_rows("validation")[::2]] + [int(r) for r in old.split_rows("train")[:5]])):
         out = tmp_path / name
-        run(out, steps=[shift_east, drop_odd_rows], source=str(src), rows=rows, workers=1)
+        run(out, steps=[shift_east, drop_odd_rows], source=str(src), rows=rows, workers=1, keep_as_is=KEEP_AS_IS)
         new = Dataset(root=out)
         assert check_version(out) == []
         kept = {t.meta.key: t for t in new.tiles(range(len(new)))}
@@ -195,6 +195,17 @@ def test_a_run_leaves_the_validation_split_as_it_is(tmp_path):
         assert all(k[2] % 2 == 0 for k, t in kept.items() if t.split != "validation")  # the steps ran on the rest
         results = (out / "results.csv").read_text()
         assert not any(f"{k[0]},{k[1]},{k[2]}," in results for k in got)
+
+
+def test_a_run_cleans_the_validation_split_by_default(tmp_path):
+    from pipeline.run import run
+
+    src, _ = make_version(tmp_path, n=100, validation=True)
+    run(tmp_path / "out", steps=[shift_east, drop_odd_rows], source=str(src), workers=1)
+    new = Dataset(root=tmp_path / "out")
+    assert check_version(tmp_path / "out") == []
+    kept = [t for t in new.tiles(range(len(new))) if t.split == "validation"]
+    assert kept and all(t.meta.tile_y % 2 == 0 for t in kept)  # the steps ran on it
 
 
 @pytest.fixture

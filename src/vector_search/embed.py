@@ -16,8 +16,7 @@ import numpy as np
 import pyarrow.parquet as pq
 from PIL import Image
 
-from inference.model import DATASET_REPO
-from pipeline.layout import Dataset
+from pipeline.layout import DATASET_REPO, Dataset
 from vector_search.constants import DIM, GRID, MODEL, PATCH_PX
 from vector_search.encoder import Encoder
 

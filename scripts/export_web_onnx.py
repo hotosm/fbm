@@ -14,12 +14,14 @@ from pathlib import Path
 
 import numpy as np
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
+from torch import nn
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from predictions.models import _dinov3  # noqa: E402
-from predictions.models._common import fetch  # noqa: E402
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "src"), str(ROOT / "src" / "training")]
+import hot_worker.model as net
+
+from predictions.models._common import fetch
 
 MODELS = "LundAISociety/dinov3-building-segmenter-by-dataset"
 
@@ -46,15 +48,15 @@ class Full(nn.Module):
     def __init__(self, vit, decoder):
         super().__init__()
         self.vit, self.decoder = vit, decoder
-        self.register_buffer("mean", torch.tensor(_dinov3.MEAN).view(1, 3, 1, 1))
-        self.register_buffer("std", torch.tensor(_dinov3.STD).view(1, 3, 1, 1))
+        self.register_buffer("mean", torch.tensor(net.MEAN).view(1, 3, 1, 1))
+        self.register_buffer("std", torch.tensor(net.STD).view(1, 3, 1, 1))
 
     def forward(self, image):
         x = image.permute(0, 3, 1, 2).to(self.mean.dtype) / 255
         xn = (F.interpolate(x, size=(512, 512), mode="bilinear", align_corners=False) - self.mean) / self.std
         hidden = self.vit(pixel_values=xn, output_hidden_states=True).hidden_states
-        g = _dinov3.GRID
-        feats = Layers(self.vit.norm(hidden[i + 1])[:, 1 + _dinov3.REGISTERS :].reshape(1, g, g, _dinov3.DIM).permute(0, 3, 1, 2) for i in _dinov3.LAYERS)
+        g = 512 // 16
+        feats = Layers(self.vit.norm(hidden[i + 1])[:, 1 + net.REGISTERS :].reshape(1, g, g, net.DIM).permute(0, 3, 1, 2) for i in net.TAPS)
         p = torch.sigmoid(self.decoder(feats, (512, 512), xn))
         return torch.round(p * 255).to(torch.uint8)
 
@@ -68,9 +70,9 @@ def main() -> None:
 
     from transformers import AutoModel
 
-    vit = AutoModel.from_pretrained(_dinov3.VIT, dtype=torch.float32, attn_implementation="eager").eval().requires_grad_(False)
+    vit = AutoModel.from_pretrained(net.VIT, dtype=torch.float32, attn_implementation="eager").eval().requires_grad_(False)
     state = torch.load(fetch(f"hub:{MODELS}/{args.folder}/dinov3_decoder.pt").path, map_location="cpu")
-    decoder = _dinov3.Decoder(out=4, fine=state["up1.conv.block.0.weight"].shape[0] // 64).eval()
+    decoder = net.Decoder(fine=state["up1.conv.block.0.weight"].shape[0] // 64).eval()
     decoder.load_state_dict(state)
     model = Full(vit, decoder).eval()
 

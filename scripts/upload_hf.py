@@ -12,7 +12,7 @@ from pathlib import Path
 
 from huggingface_hub import CommitOperationAdd, CommitOperationDelete, HfApi
 
-from inference.model import DATASET_REPO
+from pipeline.layout import DATASET_REPO
 
 
 def main() -> None:

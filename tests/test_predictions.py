@@ -11,7 +11,14 @@ from PIL import Image
 from shapely.geometry import Polygon, box
 
 from pipeline.base import Building
-from pipeline.layout import add_tile_to_project, build_table, open_dataset, project_entry, to_pieces, write_version
+from pipeline.layout import (
+    add_tile_to_project,
+    build_table,
+    open_dataset,
+    project_entry,
+    to_pieces,
+    write_version,
+)
 from pipeline.tile import tile_bounds
 from predictions import models  # noqa: F401  registers the models
 from predictions.format import CELL, LEVELS, SIZE, pack, to_levels, unpack
@@ -155,17 +162,9 @@ def test_the_manifest_gets_the_entries_and_published_ids_are_never_overwritten(t
 
 
 def test_every_registered_model_declares_valid_channels_and_a_grid():
-    assert {"by-dataset", "asymmetric", "unet", "hotv5"} <= set(REGISTRY)
+    assert {"by-dataset", "unet"} <= set(REGISTRY)
     for cls in REGISTRY.values():
         assert cls.channels and set(cls.channels) <= {"mask", "boundary", "contact"} and cls.grid >= SIZE and cls.simplify_px >= 0
-
-
-def test_the_decoder_has_the_parameters_of_the_trained_models():
-    torch = pytest.importorskip("torch")
-    del torch
-    from predictions.models._dinov3 import Decoder
-
-    assert sum(p.numel() for p in Decoder().parameters()) == 2_253_955  # what the published weights have: a drifting copy of the architecture would not load them
 
 
 # ---------------------------------------------------------------- scores

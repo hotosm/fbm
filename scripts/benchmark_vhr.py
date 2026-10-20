@@ -21,10 +21,9 @@ from huggingface_hub import hf_hub_download
 from PIL import Image
 from scipy import ndimage
 
-from predictions.models.by_dataset import ByDataset
+from inference.postprocess_vector import DEFAULT, Settings, instance_map
 from predictions.models._common import fetch
-from predictions.models.watersheds import Vector
-from inference.postprocess_vector import DEFAULT, Settings
+from predictions.models.by_dataset import ByDataset
 
 BENCH, BENCH_REV = "nilsho01/vhr-buildings-benchmark-v1", "55447ee5"
 MODELS = "LundAISociety/dinov3-building-segmenter-by-dataset"
@@ -72,10 +71,10 @@ def summary(rows: list[dict]) -> dict:
 
 
 def score(chips: list[dict], gts: list[np.ndarray], maps: list[np.ndarray], flow: Settings) -> dict:
-    watershed = Vector(flow)
     rows, groups = [], defaultdict(list)
     for chip, gt, m in zip(chips, gts, maps, strict=True):
-        labels = watershed.instances(m.astype(np.float32) / 255)
+        p = m.astype(np.float32) / 255
+        labels = instance_map(p[0], p[1], p[2:4], flow)
         comp, n_comp = ndimage.label(labels > 0, EIGHT)
         g, p = gt > 0, labels > 0
         r = {"px_tp": float((g & p).sum()), "px_fp": float((~g & p).sum()), "px_fn": float((g & ~p).sum()),
@@ -103,7 +102,7 @@ def main() -> None:
     rev = f"@{args.revision}" if args.revision else ""
     pp = json.loads(Path(hf_hub_download(MODELS, f"{args.folder}/postprocess.json", revision=args.revision)).read_text())
     tuned = Settings.from_pairs([f"{k}={v}" for k, v in pp["settings_used"].items()])
-    model = ByDataset(fetch(f"hub:{MODELS}/{args.folder}/dinov3_decoder.pt{rev}"), Vector(tuned), args.encoder)
+    model = ByDataset(fetch(f"hub:{MODELS}/{args.folder}/dinov3_decoder.pt{rev}"), tuned, args.encoder)
     model.load()
 
     table = pq.read_table(hf_hub_download(BENCH, "data/train-00000-of-00001.parquet", repo_type="dataset", revision=BENCH_REV)).to_pylist()

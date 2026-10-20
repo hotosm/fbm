@@ -20,9 +20,8 @@ import shapely
 from rasterio.features import shapes
 from shapely.geometry import shape
 
-from inference.postprocess_vector import Settings
+from inference.postprocess_vector import Settings, instance_map
 from predictions import regular
-from predictions.models.watersheds import Vector
 
 DATA = Path(os.environ.get("HOT_WEB_DATA", ROOT / "outputs/browser_poc/data"))
 tol = float(sys.argv[1])
@@ -30,7 +29,7 @@ cmd = sys.argv[2:]
 REG = tol > 0 or os.environ.get("REF") == "regular"
 invalid = 0
 overlap_area = area_change = px_area = 0.0
-ws = Vector(Settings.from_pairs([f"{k}={v}" for k, v in json.loads((DATA / "settings.json").read_text()).items()]))
+flow = Settings.from_pairs([f"{k}={v}" for k, v in json.loads((DATA / "settings.json").read_text()).items()])
 maps = np.load(DATA / "maps/torch.npy", mmap_mode="r")
 p = subprocess.Popen(cmd, stdout=subprocess.PIPE)
 H = W = 512
@@ -44,7 +43,8 @@ while True:
     lab = np.frombuffer(p.stdout.read(H * W * 4), np.int32).reshape(H, W)
     i = js["i"]
     t = time.perf_counter()
-    ref = ws.instances(np.asarray(maps[i]).astype(np.float32) / 255)
+    m = np.asarray(maps[i]).astype(np.float32) / 255
+    ref = instance_map(m[0], m[1], m[2:4], flow)
     py_ms.append((time.perf_counter() - t) * 1e3)
     rs_ms.append(js["instances_ms"])
     if np.array_equal(lab, ref):

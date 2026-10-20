@@ -38,6 +38,8 @@ def make_config(tmp_path, **changes) -> Config:
         "batch_size": 3,
         "procs": 2,
         "device": "cpu",
+        "context": None,
+        "ignore": False,
     }
     return Config(**{**settings, **changes})
 
@@ -262,3 +264,8 @@ def test_the_ignore_areas_count_for_half_and_the_rest_in_full(tmp_path):
     assert (sample.valid[4:28, 36:60] == 0.5).all() and SIZE * SIZE - 26 * 26 <= (sample.valid == 1).sum() <= SIZE * SIZE - 24 * 24  # a pixel more at most
     assert (with_ignore.render(1, tile_window((TILE[0] + 1, TILE[1])), sharp=False).valid == 1).all()  # the other tile has none
     assert (load_windowed(make_config(tmp_path, **PLAIN), "train").render(1, tile_window(TILE), sharp=False).valid == 1).all()
+
+
+def test_a_dataset_without_ignore_areas_has_none(tmp_path):
+    write_split(tmp_path / "data", "train", tiles=2)
+    assert load_windowed(make_config(tmp_path, ignore=True, **PLAIN), "train").ignore is None

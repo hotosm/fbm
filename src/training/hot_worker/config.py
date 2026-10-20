@@ -1,7 +1,9 @@
 """The settings of one training run.
 
 Each field of `Config` is a flag of the command line (`shift` is `--shift`, `max_angle` is `--max-angle`), with its default and
-its help text written once, here.
+its help text written once, here. The defaults are the recipe of the best ViT-S model, v0.4.1-lr-wide: all splits, the sharp
+images of the highres context, the ignore areas, a cosine learning rate peaking at 1e-3, and the wide decoder (`model.Decoder`).
+A flag whose value may be none takes `none` (`--context none`); a yes/no flag has a `--no-` form (`--no-ignore`).
 """
 
 # ruff: noqa: RUF009  (`option` is a dataclass field with a help text, not a default that is shared)
@@ -16,6 +18,13 @@ if TYPE_CHECKING:
     import torch
 
 PATCH = 16  # px of one token of the ViT
+VIT = "facebook/dinov3-vits16-pretrain-lvd1689m"  # gated: the HF token must have accepted the licence
+TAPS = (2, 5, 8, 11)  # the blocks of the ViT whose output goes to the decoder
+DIM = 384  # channels of the ViT
+ENCODERS = {  # --encoder: the ViT on the hub, the blocks that are tapped, and its channels; both web-trained, so ImageNet's MEAN, STD
+    "vits16": (VIT, TAPS, DIM),
+    "vitl16": ("facebook/dinov3-vitl16-pretrain-lvd1689m", (5, 11, 17, 23), 1024),
+}
 
 
 def option(default: Any, help: str) -> Any:
@@ -41,26 +50,26 @@ class Config:
     epochs: int = option(15, "epochs")
     batch_size: int = option(32, "samples per step")
     grad_accum: int = option(1, "batches per optimizer step, for a machine that cannot fit --batch-size at once")
-    lr: float = option(5e-4, "the learning rate of AdamW; with --schedule cosine, the peak")
+    lr: float = option(1e-3, "the learning rate of AdamW; with --schedule cosine, the peak")
     schedule: str = option(
-        "constant", "the learning rate over the run: constant, or cosine (a linear warmup to --lr, then a cosine decay to --min-lr at the last step)"
+        "cosine", "the learning rate over the run: constant, or cosine (a linear warmup to --lr, then a cosine decay to --min-lr at the last step)"
     )
     warmup_steps: int = option(500, "optimizer steps of the warmup of --schedule cosine, from 1% of --lr up to it")
     min_lr: float = option(1e-5, "the learning rate at the last step of --schedule cosine")
-    decoder_width: str = option(
-        "normal", "normal, or wide: twice the channels at 1/4, 1/2 and full size (2.25M -> 2.93M parameters); temporary, to compare the two"
-    )
     encoder: str = option("vits16", "the frozen DINOv3 ViT: vits16 (21M parameters, the published models), or vitl16 (300M)")
     img_size: int = option(512, "px; the images are this large when the ViT sees them (a multiple of 16)")
     limit: int = option(0, "the first N tiles of each split, for a smoke test; 0 = all")
     border_radius: float = option(2.0, "px; the border target falls from 1 on the outline to 0 this far away, on both sides")
     interior_margin: float = option(1.0, "px; the interior target stops this far inside the outline")
     context: str | None = option(
-        None, "dataset of sharper images of the tiles (build-context): a folder or a hub repo; several, joined with a comma"
+        "LundAISociety/hot-building-segmentation-highres",
+        "dataset of sharper images of the tiles (build-context): a folder or a hub repo; several, joined with a comma; none for no context",
     )
     project_weights: Path | None = option(None, "json file of loss weights per project (project_weights.json)")
     ignore: bool = option(
-        False, "count the areas of the dataset's ignore.parquet (buildings the labels likely miss, pipeline step `missing`) for half in the loss"
+        True,
+        "count the areas of the dataset's ignore.parquet (buildings the labels likely miss, pipeline step `missing`) for half in the loss;"
+        " a dataset without the file has none",
     )
     shift: float = option(0.25, "tiles; how far the window of a training image may be moved against its tile, in x and in y")
     min_side: float = option(0.84, "tiles; the smallest window, a crop (0.84 is a crop of 70% of the area)")
@@ -89,9 +98,7 @@ class Config:
             raise ValueError("max-angle must be in [0, 180], shift at least 0, and sharp-share and mirror in [0, 1]")
         if self.schedule not in ("constant", "cosine") or self.warmup_steps < 0 or not 0 <= self.min_lr <= self.lr:
             raise ValueError("schedule must be constant or cosine, warmup-steps at least 0, and min-lr in [0, lr]")
-        if self.decoder_width not in ("normal", "wide"):
-            raise ValueError("decoder-width must be normal or wide")
-        if self.encoder not in ("vits16", "vitl16"):
+        if self.encoder not in ENCODERS:
             raise ValueError("encoder must be vits16 or vitl16")
 
     @property
@@ -106,6 +113,11 @@ class Config:
         return self.img_size // PATCH
 
 
+def _or_none(kind: Any) -> Any:
+    """`kind`, or None for the value `none`."""
+    return lambda value: None if value.lower() == "none" else kind(value)
+
+
 def parse_args(argv: Sequence[str] | None = None) -> Config:
     parser = argparse.ArgumentParser(description="Train the building segmenter's decoder; started by train.py.")
     for f in fields(Config):
@@ -115,8 +127,10 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
             continue
         flag = "--" + f.name.replace("_", "-")
         if f.type is bool:
-            parser.add_argument(flag, dest=f.name, action="store_true", help=text)
+            parser.add_argument(flag, dest=f.name, action=argparse.BooleanOptionalAction, default=f.default, help=text)
         else:
             kind = next(t for t in (*get_args(f.type), f.type) if t is not type(None))  # `Path | None` is read as a Path
+            if type(None) in get_args(f.type):
+                kind = _or_none(kind)
             parser.add_argument(flag, dest=f.name, type=kind, default=f.default, help=text)
     return Config(**vars(parser.parse_args(argv)))

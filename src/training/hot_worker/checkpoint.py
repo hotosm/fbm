@@ -26,7 +26,7 @@ class History:
     val_loss: list[float] = field(default_factory=list)
     val_pq: list[float] = field(default_factory=list)
     samples_per_s: list[float] = field(default_factory=list)
-    lr: list[float] = field(default_factory=list)  # at the end of each epoch; missing in runs from before the schedule
+    lr: list[float] = field(default_factory=list)  # at the end of each epoch
 
     @classmethod
     def read(cls, path: Path) -> "History":
@@ -73,13 +73,13 @@ def load_resume(
     decoder: nn.Module,
     optimizer: torch.optim.Optimizer,
     device: torch.device,
-) -> tuple[int, int | None, History]:
-    """Restore the weights and the optimizer from resume.pt; returns the epochs and the optimizer steps already done (None in
-    a resume.pt from before the schedule), and the history."""
+) -> tuple[int, int, History]:
+    """Restore the weights and the optimizer from resume.pt; returns the epochs and the optimizer steps already done, and the
+    history."""
     state = torch.load(out / "resume.pt", map_location=device)
     decoder.load_state_dict(state["dec"])
     optimizer.load_state_dict(state["opt"])
-    return state["epoch"], state.get("step"), History.read(out / "loss_history.json")
+    return state["epoch"], state["step"], History.read(out / "loss_history.json")
 
 
 def push_to_hub(cfg: Config, log: RunLog) -> None:

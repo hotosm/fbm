@@ -18,9 +18,8 @@ from shapely.affinity import affine_transform
 from shapely.geometry import box
 from shapely.geometry.base import BaseGeometry
 
-from inference.model import DATASET_REPO, SIZE
-from pipeline.layout import KEY, Dataset, open_dataset
-from pipeline.tile import tile_bounds
+from pipeline.layout import DATASET_REPO, KEY, Dataset, open_dataset
+from pipeline.tile import SIZE, tile_bounds
 
 Bounds = tuple[float, float, float, float]
 

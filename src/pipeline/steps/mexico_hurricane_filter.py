@@ -8,7 +8,7 @@ A project is one of these when its country is Mexico and its name has "hurricane
 projects (Centro Poblado ...) and the hurricane projects of other countries. The projects of `LEFT_OUT` go too. The tile image and labels are not looked at:
 whether a tile is dropped depends on its project alone. Confidence is 0.0 for a dropped tile and 1.0 for a kept one.
 
-The validation split is the golden set, which the pipeline copies without running any step (`run.KEEP_AS_IS`), so its tiles of
+With `run-pipeline --keep-validation` the validation split (the golden set) is copied without running any step, so its tiles of
 these projects stay.
 """
 

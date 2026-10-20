@@ -27,11 +27,10 @@ MODELS = "LundAISociety/dinov3-building-segmenter-by-dataset"
 
 def chips(data: Path) -> None:
     import pyarrow.parquet as pq
+    from benchmark_vhr import BENCH, BENCH_REV, EIGHT, GRID
     from huggingface_hub import hf_hub_download
     from PIL import Image
     from scipy import ndimage
-
-    from benchmark_vhr import BENCH, BENCH_REV, EIGHT, GRID
 
     table = pq.read_table(hf_hub_download(BENCH, "data/train-00000-of-00001.parquet", repo_type="dataset", revision=BENCH_REV)).to_pylist()
     (data / "chips").mkdir(parents=True, exist_ok=True)
@@ -56,9 +55,8 @@ def images(data: Path) -> np.ndarray:
 def run_torch(data: Path) -> None:
     from predictions.models._common import fetch
     from predictions.models.by_dataset import ByDataset
-    from predictions.models.watersheds import Vector
 
-    model = ByDataset(fetch(f"hub:{MODELS}/{FOLDER}/dinov3_decoder.pt"), Vector())
+    model = ByDataset(fetch(f"hub:{MODELS}/{FOLDER}/dinov3_decoder.pt"))
     model.load()
     imgs, out = images(data), []
     model.predict(imgs[:1])
@@ -134,9 +132,8 @@ def score_rust(data: Path) -> None:
     import subprocess
 
     import shapely
-    from rasterio.features import rasterize
-
     from benchmark_vhr import summary
+    from rasterio.features import rasterize
 
     gts = np.load(data / "gt.npy")
     meta = json.loads((data / "meta.json").read_text())
@@ -167,13 +164,12 @@ def score_rust(data: Path) -> None:
 
 
 def score_all(data: Path, only: list[str]) -> None:
-    from inference.postprocess_vector import Settings
-    from predictions.models.watersheds import Vector
-
     from benchmark_vhr import summary
 
+    from inference.postprocess_vector import Settings, instance_map
+
     pp = json.loads(Path(__import__("huggingface_hub").hf_hub_download(MODELS, f"{FOLDER}/postprocess.json")).read_text())
-    ws = Vector(Settings.from_pairs([f"{k}={v}" for k, v in pp["settings_used"].items()]))
+    flow = Settings.from_pairs([f"{k}={v}" for k, v in pp["settings_used"].items()])
     gts = np.load(data / "gt.npy")
     meta = json.loads((data / "meta.json").read_text())
     ref = np.load(data / "maps" / "torch.npy", mmap_mode="r")
@@ -186,7 +182,8 @@ def score_all(data: Path, only: list[str]) -> None:
         t_inst = t_poly = 0.0
         for i, (gt, m) in enumerate(zip(gts, maps, strict=True)):
             t = time.perf_counter()
-            labels = ws.instances(np.asarray(m).astype(np.float32) / 255)
+            p = np.asarray(m).astype(np.float32) / 255
+            labels = instance_map(p[0], p[1], p[2:4], flow)
             t_inst += time.perf_counter() - t
             t = time.perf_counter()
             burnt, _ = polygons_back(labels)

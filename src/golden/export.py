@@ -17,10 +17,10 @@ from shapely.geometry import shape
 
 from golden.sample import read_queue
 from golden.tiles import parse_key
-from inference.model import DATASET_REPO
 from pipeline.base import Building
 from pipeline.export import write_card
 from pipeline.layout import (
+    DATASET_REPO,
     KEY,
     SCHEMA,
     add_tile_to_project,

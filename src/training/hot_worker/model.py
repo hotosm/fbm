@@ -9,22 +9,14 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
-from .config import Config
+from .config import DIM, ENCODERS, TAPS, VIT, Config  # noqa: F401  (VIT: the prediction code reads it from here)
 
 MEAN, STD = (
     (0.485, 0.456, 0.406),
     (0.229, 0.224, 0.225),
 )  # ImageNet, which the ViT was trained with
-VIT = "facebook/dinov3-vits16-pretrain-lvd1689m"  # gated: the HF token must have accepted the licence
-TAPS = (2, 5, 8, 11)  # the blocks of the ViT whose output goes to the decoder
-DIM = 384  # channels of the ViT
-ENCODERS = {  # --encoder: the ViT on the hub, the blocks that are tapped, and its channels; both web-trained, so ImageNet's MEAN, STD
-    "vits16": (VIT, TAPS, DIM),
-    "vitl16": ("facebook/dinov3-vitl16-pretrain-lvd1689m", (5, 11, 17, 23), 1024),
-}
 REGISTERS = 4  # tokens after the class token that are no patches
 OUTPUTS = 4  # maps the decoder predicts: interior, border, and the x and y of the vector
-FINE = {"normal": 1, "wide": 2}  # --decoder-width: the multiplier of the fine stages' channels
 
 
 class ConvBlock(nn.Module):
@@ -68,9 +60,10 @@ class Decoder(nn.Module):
         hidden: int = 128,
         taps: int = len(TAPS),
         out: int = OUTPUTS,
-        fine: int = 1,
+        fine: int = 2,
     ) -> None:
-        """`fine` multiplies the channels of the stages at 1/4, 1/2 and full size (`--decoder-width wide` is 2, temporary)."""
+        """`fine` multiplies the channels of the stages at 1/4, 1/2 and full size: 2 since v0.4-lr-wide (2.93M parameters), 1 in
+        the models before it (2.25M), which the prediction code still loads."""
         super().__init__()
         c1, c2, c3 = 64 * fine, 32 * fine, 16 * fine
         self.projections = nn.ModuleList(nn.Conv2d(dim, hidden, 1, bias=False) for _ in range(taps))
@@ -142,7 +135,7 @@ class Networks:
     def load(cls, cfg: Config, device: torch.device) -> "Networks":
         """The ViT from the hub and a new decoder. NCHW: channels_last was 20% slower for this decoder, whose convs have 16-64 channels."""
         _, _, dim = ENCODERS[cfg.encoder]
-        return cls(cfg, device, load_vit(device, cfg.encoder), Decoder(dim=dim, fine=FINE[cfg.decoder_width]).to(device))
+        return cls(cfg, device, load_vit(device, cfg.encoder), Decoder(dim=dim).to(device))
 
     def logits(self, x: Tensor) -> Tensor:
         """Logits (B, 4, S, S) of a normalised batch (B, 3, S, S), computed in bf16."""

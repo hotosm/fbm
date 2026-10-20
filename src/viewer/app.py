@@ -26,7 +26,7 @@ from typing import Any
 from flask import Flask, Response, jsonify, request, send_file
 from werkzeug.serving import make_server
 
-from inference.model import SIZE
+from pipeline.tile import SIZE
 from viewer import data
 
 INDEX_HTML = Path(__file__).with_name("index.html")

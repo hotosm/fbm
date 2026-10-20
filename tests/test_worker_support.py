@@ -15,13 +15,24 @@ def test_the_defaults_of_the_command_line_are_those_of_the_config():
     assert cfg.grid == 32 and cfg.torch_device.type in ("cpu", "cuda")
 
 
+def test_the_defaults_are_the_recipe_of_the_best_model():
+    cfg = parse_args(["d"])
+    assert (cfg.schedule, cfg.lr, cfg.ignore, cfg.train_split) == ("cosine", 1e-3, True, "train+validation+test")
+    assert cfg.context == "LundAISociety/hot-building-segmentation-highres"
+
+
+def test_none_and_no_turn_the_defaults_off():
+    cfg = parse_args(["d", "--context", "none", "--revision", "None", "--no-ignore"])
+    assert (cfg.context, cfg.revision, cfg.ignore) == (None, None, False)
+
+
 def test_the_command_line_sets_the_config():
     cfg = parse_args(["d", "--epochs", "3", "--img-size", "256", "--resume", "--out", "somewhere", "--lambda-border", "1.5"])
     assert (cfg.epochs, cfg.img_size, cfg.resume, cfg.lambda_border) == (3, 256, True, 1.5)
     assert str(cfg.out) == "somewhere" and cfg.grid == 16
 
 
-@pytest.mark.parametrize("change", [{"schedule": "linear"}, {"warmup_steps": -1}, {"min_lr": 1e-3}])
+@pytest.mark.parametrize("change", [{"schedule": "linear"}, {"warmup_steps": -1}, {"min_lr": 1e-2}])
 def test_a_schedule_that_makes_no_sense_is_refused(change):
     with pytest.raises(ValueError, match="schedule"):
         Config(dataset="d", **change)
@@ -70,16 +81,6 @@ def test_an_epoch_that_is_not_the_best_leaves_the_best_files_alone(tmp_path):
     save_epoch(tmp_path, 2, model, optimizer, History(), best=None, step=0)
     assert not (tmp_path / "dinov3_decoder_best.pt").exists() and not (tmp_path / "metrics.json").exists()
     assert (tmp_path / "epoch2.pt").exists() and (tmp_path / "resume.pt").exists()
-
-
-def test_a_resume_file_from_before_the_schedule_has_no_step(tmp_path):
-    model = nn.Linear(3, 2)
-    optimizer = torch.optim.Adam(model.parameters())
-    save_epoch(tmp_path, 1, model, optimizer, History(), best=None, step=5)
-    state = torch.load(tmp_path / "resume.pt")
-    del state["step"]
-    torch.save(state, tmp_path / "resume.pt")
-    assert load_resume(tmp_path, model, optimizer, torch.device("cpu"))[1] is None
 
 
 def test_a_loss_history_from_before_the_schedule_is_read(tmp_path):

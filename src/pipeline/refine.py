@@ -47,6 +47,7 @@ import numpy as np
 import shapely
 from shapely.geometry.base import BaseGeometry
 
+from pipeline.base import Key
 from pipeline.predictions import PredictionSet
 from pipeline.tile import Z, tile_bounds
 
@@ -72,7 +73,6 @@ CHUNK = 256  # tasks per chunk a worker takes
 
 PX_DEG = 360 / 2**Z / 256  # degrees of longitude per pixel of a z19 tile
 
-Key = tuple[int, int, int]
 Shift = tuple[float, float]  # east, north in metres
 
 

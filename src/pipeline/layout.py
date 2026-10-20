@@ -33,6 +33,11 @@ from shapely.geometry.base import BaseGeometry
 from pipeline.base import Building, TileMeta
 from pipeline.tile import tile_bounds
 
+# The dataset the pipeline reads. Versions are named v0.0, v0.1, v0.2, ... and each is that tag of this repo
+# (scripts/upload_hf.py), so switching versions only means changing DATASET_REVISION.
+DATASET_REPO = "LundAISociety/hot-building-segmentation"
+DATASET_REVISION = "v0.0"  # the original hotosm/vhr-building-segmentation data
+
 SPLITS = ("train", "validation", "test")
 KEY = ("project_id", "tile_x", "tile_y")
 ROW_GROUP = 1000  # about 17 MB of images
@@ -334,8 +339,6 @@ class Dataset:
 
 def open_dataset(source: str | None = None) -> Dataset:
     """`source` is a local folder, `hub:<repo>@<revision>`, or None for the pinned dataset."""
-    from inference.model import DATASET_REPO, DATASET_REVISION
-
     if source is None:
         return Dataset(repo=DATASET_REPO, revision=DATASET_REVISION)
     if source.startswith("hub:"):

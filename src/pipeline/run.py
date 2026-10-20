@@ -1,16 +1,15 @@
 """Run every step of `default_steps` over a dataset version and write the result as the next version.
 
 Steps run in the order of `default_steps`; each one gets the buildings returned by the previous step. A tile is dropped
-as soon as a step says so, and the remaining steps are skipped for it. Once the labels are moved, the cell steps of
-`default_cell_steps` run over the z19 cells that several kept tiles share (`pipeline.cells`), and last the final steps
-of `default_final_steps` over every kept tile, on the labels where they end up (`pipeline.final`).
+as soon as a step says so, and the remaining steps are skipped for it. Once the labels are moved, the final steps of
+`default_final_steps` run over every kept tile, on the labels where they end up (`pipeline.final`).
 
 Tiles are processed in chunks of `--batch`, the next chunk being read and decoded while the steps run on the current one. The tile files of the version run in parallel, one per process, on up to `--workers` processes (default: one per CPU).
 No model runs: steps that need to know what a model sees read it from a prediction set (`pipeline.predictions`, picked with
 `--predictions`), made beforehand with `make-predictions`.
 
 `--dataset` is the dataset version to read: a folder in the layout of `pipeline.layout`, or `hub:<repo>@<revision>`
-(default: the version pinned in `inference.model`; its tiles must be in the prediction set). Without `--split` every split is run. `--limit N` runs the first N
+(default: the version pinned in `pipeline.layout`; its tiles must be in the prediction set). Without `--split` every split is run. `--limit N` runs the first N
 tiles of the split, `--sample N` runs N random tiles (seeded by `--seed`) of it, or of the whole dataset. `--steps a,b`
 runs only those steps (by module name), e.g. `--steps nested` to test one cheaply.
 
@@ -24,7 +23,6 @@ that were kept, ready for `scripts/upload_hf.py`:
   results.csv                one row per tile that was run: project_id, tile_x, tile_y, dropped, dropped_by,
                              <step>_confidence..., <step>_info... (`<step>_info` is the step's `info` dict as JSON);
                              the dropped tiles are the ones missing from the version
-  cells.csv                  every copy of every shared cell: key, split, dropped_by, and the cell steps' info as JSON
   final.csv                  one row per kept tile: key, the final steps' confidence and info as JSON
   ignore.parquet             the areas of tiles that training leaves out of the loss, where the labels likely miss a
                              building (`pipeline.steps.missing`): project_id, tile_x, tile_y, ignore (WKB, lon/lat)
@@ -33,12 +31,11 @@ A tile is identified by its key (project_id, tile_x, tile_y): the tile name repe
 The steps work on one tile at a time; once every tile is done, `pipeline.realign` moves the labels by the shifts the
 `align_shift` step measured, one shift per building, and writes the final tile files. It also corrects single tiles
 and buildings where the models of `pipeline.refine.ENSEMBLE` agree that their shift is wrong
-(`refine.csv` lists the buildings). Then the cell steps run on those, and the final steps.
+(`refine.csv` lists the buildings). Then the final steps run on those.
 
-The labels are only cleaned in train and test. The validation split (`KEEP_AS_IS`) is the golden set, labels corrected
-by hand, so none of this touches it: its tiles are copied to the version as they are, are not in `results.csv`, and are
-neither moved nor dropped by the cell steps or the final steps. `--clean-validation` runs the steps on it as well, for a
-version whose validation split is still the original labels (as up to v0.4).
+Every split is cleaned, validation too (as since v0.4.1: up to v0.4 validation was copied unchanged). `--keep-validation`
+copies the validation split to the version as it is, for a validation split of labels corrected by hand (the golden set):
+its tiles are then not in `results.csv`, and are neither moved nor changed by the final steps.
 
 A run takes a while on the whole dataset, so it can be resumed: a file of the version that was read is finished when its
 `results/<file>.csv` exists, and a run started again with the same `--out` skips those. Delete `--out` to start over,
@@ -60,7 +57,6 @@ from typing import Any
 import pyarrow.parquet as pq
 
 from pipeline.base import Step
-from pipeline.cells import CellStep, run_cells
 from pipeline.dataset import dataset
 from pipeline.export import finish_version
 from pipeline.final import run_final
@@ -74,7 +70,7 @@ from pipeline.steps.missing import Missing
 from pipeline.steps.nested import nested
 from pipeline.steps.nodata import nodata
 
-KEEP_AS_IS = ("validation",)  # splits copied unchanged: the golden set's labels are corrected by hand
+KEEP_AS_IS = ("validation",)  # the splits --keep-validation copies unchanged: the golden set's labels are corrected by hand
 
 
 def default_steps(predictions: PredictionSet, projects: Mapping[int, Mapping[str, Any]]) -> list[Step]:
@@ -87,17 +83,12 @@ def default_steps(predictions: PredictionSet, projects: Mapping[int, Mapping[str
     ]
 
 
-def default_cell_steps(predictions: PredictionSet) -> list[CellStep]:
-    """The cell steps in the order they run, over the copies of a cell that the tiles' steps kept. None for now."""
-    return []
-
-
 def default_final_steps(predictions: PredictionSet) -> list[Step]:
     """The steps that run last, on every kept tile with its labels where they end up; `missing` compares them with `predictions`."""
     return [Missing(predictions), nodata]  # nodata last: a shift could otherwise move a label back onto the padding
 
 
-def _name(step: Step | CellStep) -> str:
+def _name(step: Step) -> str:
     return step.__module__.rsplit(".", 1)[-1]
 
 
@@ -184,20 +175,18 @@ def run(
     source: str | None = None,
     rows: Iterable[int] | None = None,
     batch: int = 64,
-    cell_steps: list[CellStep] | None = None,
     workers: int | None = None,
     final_steps: list[Step] | None = None,
     version: float | None = None,
-    keep_as_is: tuple[str, ...] = KEEP_AS_IS,
+    keep_as_is: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Run the steps over `rows` (global row numbers of the dataset at `source`; default all) and write the next version
     to `out_dir`, skipping the tile files already finished there, on up to `workers` processes (default: one per CPU, 1
-    runs in this process). Then move the labels (corrected against the ensemble of `pipeline.refine`), run `cell_steps` over
-    the shared cells and `final_steps` over every kept tile. The version is numbered `version` (default: one above the one
+    runs in this process). Then move the labels (corrected against the ensemble of `pipeline.refine`) and run `final_steps` over
+    every kept tile. The version is numbered `version` (default: one above the one
     read). The splits in `keep_as_is` are copied unchanged. Returns the manifest."""
     ds = dataset(source)
     steps = default_steps(PredictionSet(), ds.projects) if steps is None else steps
-    cell_steps = default_cell_steps(PredictionSet()) if cell_steps is None else cell_steps
     final_steps = default_final_steps(PredictionSet()) if final_steps is None else final_steps
     (out_dir / "stage" / "tiles").mkdir(parents=True, exist_ok=True)
     todo = ds.rows_by_file(range(len(ds)) if rows is None else sorted(rows))
@@ -226,14 +215,12 @@ def run(
     _write_results(out_dir)
     print("moving the labels by the measured shifts", flush=True)
     print(realign(out_dir / "stage", out_dir, out_dir / "results.csv", Ensemble()), flush=True)
-    print(f"{run_cells(out_dir, cell_steps)} tiles dropped by the cell steps", flush=True)
-    _write_results(out_dir)  # the cell steps mark the tiles they dropped in the results of their files
     print(f"{run_final(out_dir, final_steps)} tiles changed by the final steps", flush=True)
     for file, file_rows in as_is:  # after the final steps, which would change them
         copy_as_is(ds, file, file_rows, out_dir / "tiles")
     if as_is:
         print(f"copied {sum(len(r) for _, r in as_is)} tiles of {', '.join(keep_as_is)} unchanged", flush=True)
-    manifest = finish_version(out_dir, ds, [_name(s) for s in [*steps, *cell_steps, *final_steps]], version)
+    manifest = finish_version(out_dir, ds, [_name(s) for s in [*steps, *final_steps]], version)
     print(f"wrote version {manifest['dataset']['version']} ({manifest['dataset']['tiles']} tiles kept) to {out_dir}")
     return manifest
 
@@ -248,29 +235,28 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0, help="Seed for --sample")
     parser.add_argument("--batch", type=int, default=64, help="Tiles per chunk")
     parser.add_argument("--workers", type=int, default=None, help="Processes running tile files in parallel (default: one per CPU)")
-    parser.add_argument("--steps", default=None, help="Comma-separated step names to run (default: all of default_steps, default_cell_steps and default_final_steps)")
+    parser.add_argument("--steps", default=None, help="Comma-separated step names to run (default: all of default_steps and default_final_steps)")
     parser.add_argument("--version", type=float, default=None, help="Number of the version written, e.g. 0.4 (default: one above the one read)")
-    parser.add_argument("--clean-validation", action="store_true", help="Run the steps on the validation split too, instead of copying it unchanged")
+    parser.add_argument("--keep-validation", action="store_true", help="Copy the validation split unchanged instead of cleaning it (for a hand-corrected golden set)")
     parser.add_argument("--predictions", default=PREDICTION_SET, help="Prediction set the steps compare the labels with (see pipeline.predictions)")
     args = parser.parse_args()
     ds = dataset(args.dataset)
     predictions = PredictionSet(args.predictions)
-    steps, cell_steps, final_steps = default_steps(predictions, ds.projects), default_cell_steps(predictions), default_final_steps(predictions)
+    steps, final_steps = default_steps(predictions, ds.projects), default_final_steps(predictions)
     if args.steps is not None:
-        by_name = {_name(s): s for s in [*steps, *cell_steps, *final_steps]}
+        by_name = {_name(s): s for s in [*steps, *final_steps]}
         unknown = set(args.steps.split(",")) - by_name.keys()
         if unknown:
             parser.error(f"unknown steps {sorted(unknown)}; available: {sorted(by_name)}")
         steps = [by_name[n] for n in args.steps.split(",") if by_name[n] in steps]
-        cell_steps = [by_name[n] for n in args.steps.split(",") if by_name[n] in cell_steps]
         final_steps = [by_name[n] for n in args.steps.split(",") if by_name[n] in final_steps]
     rows = list(range(len(ds))) if args.split is None else [int(r) for r in ds.split_rows(args.split)]
     if args.limit is not None:
         rows = rows[: args.limit]
     if args.sample is not None:
         rows = random.Random(args.seed).sample(rows, args.sample)
-    run(args.out, steps=steps, source=args.dataset, rows=rows, batch=args.batch, cell_steps=cell_steps, final_steps=final_steps, workers=args.workers, version=args.version,
-        keep_as_is=() if args.clean_validation else KEEP_AS_IS)
+    run(args.out, steps=steps, source=args.dataset, rows=rows, batch=args.batch, final_steps=final_steps, workers=args.workers, version=args.version,
+        keep_as_is=KEEP_AS_IS if args.keep_validation else ())
 
 
 if __name__ == "__main__":

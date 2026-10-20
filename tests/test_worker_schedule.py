@@ -6,7 +6,7 @@ from hot_worker.schedule import lr_at
 
 
 def test_the_constant_schedule_is_the_learning_rate_at_every_step():
-    cfg = Config(dataset="d", lr=5e-4)
+    cfg = Config(dataset="d", lr=5e-4, schedule="constant")
     assert {lr_at(step, 100, cfg) for step in (0, 50, 99, 150)} == {5e-4}
 
 

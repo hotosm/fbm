@@ -18,7 +18,6 @@ dependencies = [
 ]
 
 [project.scripts]
-filter-hot = "inference.filter:main"
 golden-set = "golden.app:main"
 predict-hot = "inference.predict:main"
 build-context = "training.context:main"
@@ -67,7 +66,6 @@ hotpost = { path = "rust" }
 
 [tool.pyright]
 include = ["src", "tests", "scripts", "map-inspector/tools"]
-exclude = ["scripts/export_onnx.py"]  # imports onnx and onnxscript, which only that script needs
 extraPaths = ["src/training", "src/inference"]  # the pod has hot_worker/ and postprocess_vector.py next to train_worker.py, and imports them as top-level modules
 venvPath = "."
 venv = ".venv"

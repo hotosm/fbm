@@ -1,4 +1,4 @@
-"""Run the final steps over the tile files of a run, after the labels are moved and the cell steps ran.
+"""Run the final steps over the tile files of a run, after the labels are moved.
 
 A final step is a tile step (`pipeline.base.Step`) that must see the labels where they end up, such as `nodata`, which
 cuts labels out of the no-data padding: run before the labels are moved, a shift could put a label back onto it. Final
@@ -9,19 +9,37 @@ the tile files do not change for them, so the dataset's schema stays the same.
 """
 
 import csv
+import io
 import json
 import os
 from pathlib import Path
 
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import shapely
+from PIL import Image
 
-from pipeline.base import Step
-from pipeline.cells import _tile
-from pipeline.layout import BUILDING, KEY, SCHEMA, clip_to_tile, to_pieces, write_part
+from pipeline.base import Step, TileMeta
+from pipeline.layout import (
+    BUILDING,
+    KEY,
+    SCHEMA,
+    Tile,
+    clip_to_tile,
+    from_pieces,
+    to_pieces,
+    write_part,
+)
 
 IGNORE_SCHEMA = pa.schema([("project_id", pa.int32()), ("tile_x", pa.int32()), ("tile_y", pa.int32()), ("ignore", pa.list_(pa.binary()))])
+
+
+def _tile(row: dict, split: str) -> Tile:
+    with Image.open(io.BytesIO(row["image"]["bytes"])) as im:
+        image = np.asarray(im.convert("RGB"))
+    meta = TileMeta(row["project_id"], row["tile_x"], row["tile_y"], image.shape[1], image.shape[0])
+    return Tile(image, from_pieces(row["labels"]), meta, split, row["image"]["bytes"])
 
 
 def run_final(out_dir: Path, steps: list[Step]) -> int:
