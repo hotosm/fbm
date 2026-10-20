@@ -147,11 +147,11 @@ describe("helpers", () => {
   });
 
   it("thread count is part of a WASM configuration only", () => {
-    expect(configKey({ variant: "fp16", runtime: "webgpu", threads: 4, post: "rust" })).toBe(
-      configKey({ variant: "fp16", runtime: "webgpu", threads: 8, post: "rust" }),
+    expect(configKey({ variant: "fp16", runtime: "webgpu", threads: 4, post: "rust", regularise: false })).toBe(
+      configKey({ variant: "fp16", runtime: "webgpu", threads: 8, post: "rust", regularise: false }),
     );
-    expect(configKey({ variant: "fp16", runtime: "wasm", threads: 4, post: "rust" })).not.toBe(
-      configKey({ variant: "fp16", runtime: "wasm", threads: 8, post: "rust" }),
+    expect(configKey({ variant: "fp16", runtime: "wasm", threads: 4, post: "rust", regularise: false })).not.toBe(
+      configKey({ variant: "fp16", runtime: "wasm", threads: 8, post: "rust", regularise: false }),
     );
   });
 });

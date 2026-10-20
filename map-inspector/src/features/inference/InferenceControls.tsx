@@ -1,4 +1,4 @@
-import { Cpu, Gauge, Layers2, MonitorCog } from "lucide-react";
+import { Cpu, Gauge, MonitorCog } from "lucide-react";
 
 import { POST_MODES, type PostMode, type Runtime, type Variant, VARIANTS } from "@/core/inference";
 import { Segmented } from "@/ui/primitives";
@@ -44,8 +44,8 @@ function Select<T extends string | number>({
   );
 }
 
-// the options of the Inference mode, in the strip above the map: imagery, model file, runtime (and WASM threads), postprocessing, and
-// how many tiles may be in flight
+// the options of the Inference mode, in the strip above the map: imagery, model file, runtime (and WASM threads), postprocessing (Rust
+// or Python, regularised or not), and how many tiles may be in flight
 export function InferenceControls(): React.JSX.Element {
   const config = useInference((s) => s.config);
   const limit = useInference((s) => s.limit);
@@ -91,15 +91,27 @@ export function InferenceControls(): React.JSX.Element {
           }}
         />
       )}
-      <Select<PostMode>
+      <Segmented<PostMode>
         label="Postprocessing"
-        icon={Layers2}
         value={config.post}
-        options={POST_MODES.map((p) => ({ id: p.id, label: p.label, title: p.hint }))}
         onChange={(post) => {
           setConfig({ post });
         }}
+        options={POST_MODES.map((p) => ({ id: p.id, label: p.label }))}
       />
+      <label
+        className="flex items-center gap-1.5 text-xs text-muted"
+        title="Regular outlines as make-predictions writes them (regular.outlines, via Pyodide); off: the model's instances as pixel polygons"
+      >
+        <input
+          type="checkbox"
+          checked={config.regularise}
+          onChange={(e) => {
+            setConfig({ regularise: e.target.checked });
+          }}
+        />
+        Regularise
+      </label>
       <Select<number>
         label="Tiles in flight"
         icon={Gauge}

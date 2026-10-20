@@ -9,7 +9,7 @@ import type { RustInit, RustResult, RustRun } from "./protocol";
 import { serve } from "./rpc";
 
 // the Rust -> wasm postprocessing (rust/, crate hotpost): instance ids bit-identical to postprocess_vector.instance_map, then polygons
-// traced on the pixel edges, either exact (= rasterio.features.shapes) or with a coverage-aware simplification (tolerance 1 px)
+// traced exactly on the pixel edges (= rasterio.features.shapes)
 
 let post: Post | null = null;
 const now = (): number => performance.now();
@@ -51,7 +51,7 @@ serve<RustInit | RustRun>(async (m) => {
     return { value: r, transfer: [labels.buffer] };
   }
   t = now();
-  const fc = JSON.parse(post.polygons(labels, GRID, GRID, m.mode === "exact" ? 0 : 1)) as FeatureCollection;
+  const fc = JSON.parse(post.polygons(labels, GRID, GRID, 0)) as FeatureCollection;
   const polygonsMs = now() - t;
   const score = scores(labels, m.maps);
   const features: Feature[] = featuresToLonLat(fc, m.x, m.y).map((f) => {

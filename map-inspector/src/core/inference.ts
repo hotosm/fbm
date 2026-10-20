@@ -7,30 +7,16 @@ import { lat, lon, toTile, ZOOM } from "./tile";
 
 export type Variant = "fp32" | "fp16" | "int8" | "int8conv";
 export type Runtime = "webgpu" | "wasm";
-// a: Rust/wasm instances + Rust simplified polygons; b: Rust/wasm exact pixel polygons; c: Pyodide, the repo's own Python end to end
-// (instance_map + geo.vectorise with regular.outlines, the server's GeoJSON); d: Rust instances (bit-identical to Python) + Pyodide outlines
-export type PostMode = "rust" | "rust-exact" | "pyodide" | "hybrid";
+// where the postprocessing runs: the Rust/wasm port (instance ids bit-identical to postprocess_vector.instance_map) or Pyodide (the
+// repo's own Python unchanged). Regularised outlines (regular.outlines, make-predictions' default) only exist in Python, so Rust with
+// `regularise` hands its instances to Pyodide for the outlines. Without it both give the exact pixel-edge polygons (= rasterio shapes)
+export type PostMode = "rust" | "python";
 
 export const VARIANTS: readonly Variant[] = ["fp32", "fp16", "int8", "int8conv"];
 export const POST_MODES: readonly { readonly id: PostMode; readonly label: string; readonly hint: string }[] = [
-  {
-    id: "hybrid",
-    label: "Regularised",
-    hint: "Rust instances (bit-identical) + Pyodide regular.outlines: the server's GeoJSON, faster than all-Pyodide",
-  },
-  {
-    id: "pyodide",
-    label: "Regularised (Pyodide)",
-    hint: "Pyodide: postprocess_vector + regular.py unchanged (the server's GeoJSON)",
-  },
-  { id: "rust", label: "Rust simplified", hint: "Rust/wasm instances + coverage-aware simplified polygons, not regularised" },
-  {
-    id: "rust-exact",
-    label: "Rust exact",
-    hint: "Rust/wasm instances + exact pixel-edge polygons (= rasterio shapes), not regularised",
-  },
+  { id: "rust", label: "Rust", hint: "Rust/wasm instances; regularised outlines from Pyodide's regular.outlines" },
+  { id: "python", label: "Python", hint: "Pyodide: postprocess_vector + geo.vectorise unchanged" },
 ];
-export const usesPyodide = (p: PostMode): boolean => p === "pyodide" || p === "hybrid";
 
 export interface InferenceConfig {
   readonly variant: Variant;
@@ -38,14 +24,17 @@ export interface InferenceConfig {
   // WASM threads; WebGPU also runs a few ops on the CPU, but its timing is about the GPU, so the count is not part of its identity there
   readonly threads: number;
   readonly post: PostMode;
+  // regular.outlines as in the pipeline; otherwise the model's instances as exact pixel polygons
+  readonly regularise: boolean;
 }
 
 // the model's half of a configuration: a new one needs a new session (and a new worker, since ORT's thread count is fixed at start)
 export const modelKey = (c: InferenceConfig): string =>
   c.runtime === "wasm" ? `${c.variant}/wasm/${c.threads}t` : `${c.variant}/webgpu`;
-export const configKey = (c: InferenceConfig): string => `${modelKey(c)}/${c.post}`;
+export const configKey = (c: InferenceConfig): string => `${modelKey(c)}/${c.post}/${c.regularise ? "regular" : "pixels"}`;
 export const configLabel = (c: InferenceConfig): string =>
-  `${c.variant} · ${c.runtime === "wasm" ? `WASM ${c.threads}t` : "WebGPU"} · ${POST_MODES.find((p) => p.id === c.post)?.label ?? c.post}`;
+  `${c.variant} · ${c.runtime === "wasm" ? `WASM ${c.threads}t` : "WebGPU"} · ${POST_MODES.find((p) => p.id === c.post)?.label ?? c.post}` +
+  (c.regularise ? " · regularised" : "");
 
 // postprocessing settings of v0.4.1-lr-wide (its settings.json on the model hub); the Rust port and the Python read the same
 export const POST_SETTINGS = {

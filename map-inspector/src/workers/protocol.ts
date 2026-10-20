@@ -46,8 +46,8 @@ export interface RustRun {
   readonly maps: Uint8Array;
   readonly x: number;
   readonly y: number;
-  // simplified / exact: instances and polygons (lon/lat); instances: only the label map, for Pyodide's outlines
-  readonly mode: "simplified" | "exact" | "instances";
+  // polygons: instances and their exact pixel-edge polygons (lon/lat); instances: only the label map, for Pyodide's regular outlines
+  readonly mode: "polygons" | "instances";
 }
 export interface RustResult {
   readonly instancesMs: number;
@@ -69,6 +69,7 @@ export interface PyReady {
 export interface PyFull {
   readonly type: "full";
   readonly maps: Uint8Array;
+  readonly regularise: boolean;
   readonly x: number;
   readonly y: number;
 }

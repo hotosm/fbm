@@ -182,22 +182,25 @@ class Engine {
       let features: Feature[] = [];
       if (m.maps) {
         const interior = m.maps.slice(0, 512 * 512);
-        if (config.post === "pyodide") {
+        if (config.post === "python") {
           const py = await this.ensurePy();
-          const r = await py.call<PyResult>({ type: "full", maps: m.maps, x: job.x, y: job.y }, [m.maps.buffer]);
+          const r = await py.call<PyResult>(
+            { type: "full", maps: m.maps, x: job.x, y: job.y, regularise: config.regularise },
+            [m.maps.buffer],
+          );
           instancesMs = r.instancesMs ?? 0;
           polygonsMs = r.polygonsMs;
           features = r.features;
         } else {
           const rust = await this.ensureRust();
-          const mode = config.post === "hybrid" ? "instances" : config.post === "rust-exact" ? "exact" : "simplified";
+          const mode = config.regularise ? "instances" : "polygons";
           const r = await rust.call<RustResult>({ type: "run", maps: m.maps, x: job.x, y: job.y, mode }, [
             m.maps.buffer,
           ]);
           instancesMs = r.instancesMs;
           polygonsMs = r.polygonsMs;
           features = r.features ?? [];
-          if (config.post === "hybrid" && r.labels) {
+          if (config.regularise && r.labels) {
             const py = await this.ensurePy();
             const o = await py.call<PyResult>({ type: "outlines", labels: r.labels, interior, x: job.x, y: job.y }, [
               r.labels.buffer,

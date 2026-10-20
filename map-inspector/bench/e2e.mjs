@@ -64,15 +64,14 @@ const waitTiles = async (n, timeout = 180000) => {
     await page.waitForTimeout(500);
   }
 };
-const cfgKey = (c) => (c.runtime === "wasm" ? `${c.variant}/wasm/${c.threads}t` : `${c.variant}/webgpu`) + `/${c.post}`;
+const cfgKey = (c) => (c.runtime === "wasm" ? `${c.variant}/wasm/${c.threads}t` : `${c.variant}/webgpu`) + `/${c.post}/${c.regularise ? "regular" : "pixels"}`;
 
 await setLimit(2);
 const configs = [
-  { variant: "fp16", runtime: "webgpu", post: "rust" },
-  { variant: "fp16", runtime: "webgpu", post: "rust-exact" },
+  { variant: "fp16", runtime: "webgpu", post: "rust", regularise: false },
 ];
-if (args.includes("--pyodide")) configs.push({ variant: "fp16", runtime: "webgpu", post: "pyodide" }, { variant: "fp16", runtime: "webgpu", post: "hybrid" });
-if (args.includes("--wasm")) configs.push({ variant: "int8", runtime: "wasm", threads: 4, post: "rust" });
+if (args.includes("--pyodide")) configs.push({ variant: "fp16", runtime: "webgpu", post: "python", regularise: true }, { variant: "fp16", runtime: "webgpu", post: "rust", regularise: true });
+if (args.includes("--wasm")) configs.push({ variant: "int8", runtime: "wasm", threads: 4, post: "rust", regularise: false });
 for (const c of configs) {
   await setConfig(c);
   const s = await waitTiles(6);

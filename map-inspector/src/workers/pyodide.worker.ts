@@ -70,7 +70,7 @@ serve<PyInit | PyFull | PyOutlines>(async (m) => {
     case "init":
       return { value: await init(m) };
     case "full":
-      return { value: call("full", m.maps, m.x, m.y) };
+      return { value: call("full", m.maps, m.x, m.y, m.regularise) };
     case "outlines":
       return { value: call("outlines", m.labels, m.interior, m.x, m.y) };
   }
