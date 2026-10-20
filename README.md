@@ -47,12 +47,17 @@ uv run filter-hot --split train --out outputs/scores_train.csv
 The CSV has one row per tile: `project_id, tile_x, tile_y, iou, gt_frac, pred_frac`. The labels are rasterised on the tile
 grid for the comparison; the dataset stores no masks. `--dataset` picks the version (see below).
 
-Single image (any size; >256px uses a Gaussian-blended sliding window):
+Single image -> its buildings as GeoJSON (`inference/predict.py`): the v0.4.1-lr-wide model as ONNX, in overlapping 256 px chips,
+then the Rust postprocessing (`hotpost`). A GeoTIFF is resampled to the model's zoom 19 resolution and gives lon/lat. A png/jpg
+gives pixel coordinates, and is resampled only if `--gsd` (metres per pixel) is given:
 
 ```bash
-uv run predict-hot path/to/image.png                       # -> path/to/image_mask.png (0/255)
-uv run predict-hot image.tif --out mask.png --maps maps.npy  # also save the three probability maps [3, H, W]
+uv run predict-hot image.tif                                  # -> image.geojson, each building with its score
+uv run predict-hot photo.jpg --gsd 0.1                        # --gsd: metres per pixel
 ```
+
+The model is `map-inspector/public/models/model_fp32.onnx`, which `scripts/export_web_onnx.py v0.4.1-lr-wide
+map-inspector/public/models` writes. The command says how to make it when it is missing.
 
 ## Python: image -> maps -> buildings
 
