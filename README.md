@@ -151,40 +151,12 @@ uv run train-hot LundAISociety/hot-building-segmentation --revision v0.2 --conte
 For a pod the sharper images are on the hub, in the private dataset `LundAISociety/hot-building-segmentation-highres` (the same
 files as the two folders): `--context LundAISociety/hot-building-segmentation-highres`.
 
-To look at what a batch holds, `uv run viewer-augment outputs/v0.2-filtered --context outputs/context,outputs/context-rest` opens a page with
-random tiles, each as stored, from the sharper imagery and as several random windows, with the targets drawn over every image
-(hold `h` to hide them, `c` to see a window before the colour changes that the GPU makes, and the caption says whose colours or which look it got).
-
 **What it trains on.** All of it: `--train-split` is `train+validation+test`, so no tile is held out, and the validation loss and
 metrics that are logged are those of tiles it trains on (`--val-split` still picks them). A window may cross from one split into
 another. Which projects count for less is in `src/training/project_weights.json`: the loss of a sample, all three outputs, is
 multiplied by the weight of its project (Myanmar 18618, 18604 and 29112 by 1/4, 16698, 34854 and 29081 by 1/3, 18571, 16722
 and 29145 by 1/5), and a project that is not named counts in full. The launcher ships the file and passes `--project-weights`.
 The Mexico hurricane projects and projects 22810 and 16871 are left out of the dataset by the pipeline (`mexico_hurricane_filter`).
-
-## Viewer (`src/viewer`)
-
-A way to get a human's verdict on a change to the labels, e.g. from Claude after it changed a cleaning step. Give it the
-version before and after the change; it opens a page with the tiles where they differ most, or the ones you list, and
-waits until the reviewer presses Finish.
-
-```bash
-uv run viewer v0.0 outputs/align_shift_local                    # the 30 most different tiles (--top N)
-uv run viewer outputs/nested_before outputs/nested_try --tiles keys.txt --question "Are the removed labels really inside another?"
-```
-
-A version is a folder written by `run-pipeline`, a dataset tag (`v0.0`) or `hub:<repo>@<revision>`. `--tiles` is a file
-(or `-` for stdin) with one `<project_id>/<tile_x>/<tile_y>` per line, optionally followed by a note shown with the tile.
-Without it, tiles are ranked by label IoU between the versions (a tile in only one counts as 0), then by the change in
-building count.
-
-Each tile shows the two labellings side by side, in random order so the reviewer doesn't know which is the change,
-plus both overlaid. Keys: `1` / `a` / `←` left, `2` / `d` / `→` right, `3` / `w` / `↑` / `↓` tie / can't tell, `0` clear, `c` comment, `j`/`k` move, hold `h`
-to hide the labels, `f` toggles the fill.
-
-The answers are written after each one to `outputs/reviews/<time>.json` (or `--out`), translated back to `a` / `b` / `tie`,
-with each tile's IoU, building counts and comment. On Finish (or Ctrl-C) the process prints the file's path, the counts and
-every answered or commented tile, then exits. An agent should run it in the background and read that output when it ends.
 
 ## Map inspector: in-browser inference (`map-inspector`, Inference mode)
 
@@ -218,13 +190,7 @@ gzipped). To rebuild it you need Rust with the `wasm32-unknown-unknown` target a
 cd rust && wasm-pack build --release --target web --out-dir pkg -- --features wasm && rm -f pkg/.gitignore
 ```
 
-`rust/RESULTS.md` has the parity checks against the Python. `map-inspector/bench/` holds the benchmark harness: `reference.py`
-(server side, VHR benchmark chips), `run.mjs` (browser runs in Playwright) and `e2e.mjs`, which drives the Inference mode of a
-running `pnpm dev` and writes screenshots and timings to `outputs/web_inference/`:
-
-```bash
-cd map-inspector && ANYWHERE=27.7106,85.2993 node bench/e2e.mjs http://localhost:5173 --wasm
-```
+`rust/RESULTS.md` has the parity checks against the Python.
 
 ## Golden validation set (`src/golden`, `create-golden-set`)
 

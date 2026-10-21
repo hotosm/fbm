@@ -29,7 +29,7 @@ fn prob(v: u8) -> f32 {
 
 /// The unit step (dx / norm, dy / norm) for each (vx, vy) uint8 pair, as numpy computes it in float32:
 /// d = v * 2 - 1; norm = max(hypot(dx, dy), 1e-6); dx / norm. hypot is computed in f64 and rounded once to f32, which is
-/// the correctly rounded float32 hypot (checked against numpy on all 65536 pairs by scripts/check_tables.py).
+/// the correctly rounded float32 hypot (checked against numpy on all 65536 pairs).
 pub fn step_table() -> Vec<[f32; 2]> {
     let mut t = vec![[0f32; 2]; 65536];
     for a in 0..256usize {

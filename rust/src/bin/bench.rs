@@ -1,7 +1,7 @@
 //! Native run over a .npy of maps [N, 4, H, W] uint8 (read with a memory-light seek per chip).
 //!   bench MAPS.npy TOL stream [N]   per chip to stdout: u32 LE json length, json {"i","instances_ms","polygons_ms","geojson"}, int32 labels
 //!   bench MAPS.npy TOL time [N]     only the timings (median ms per chip) as JSON
-//!   bench --table OUT.bin           the step table, for scripts/check_tables.py
+//!   bench --table OUT.bin           the step table
 use hotpost::{instances, polygons};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::time::Instant;

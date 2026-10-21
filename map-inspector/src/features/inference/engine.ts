@@ -307,5 +307,5 @@ class Engine {
 
 export const engine = new Engine();
 
-// for driving and checking the mode from a browser test (bench/e2e.mjs); dev builds only
+// for driving and checking the mode from a browser test; dev builds only
 if (import.meta.env.DEV) Object.assign(window, { __inference: useInference });
