@@ -128,6 +128,20 @@ def trace(labels: np.ndarray) -> Traced:
     return Traced(w, h, comp, comp_label, rings)
 
 
+def keep_components(t: Traced, keep: np.ndarray) -> Traced:
+    """`t` with only the components `keep[c]`, renumbered in order: what `trace` gives for the labels with the others blanked. Removing
+    whole components neither joins nor splits the rest, and an edge of c only asks whether the pixel across is c, so the remaining rings
+    and their scan order are unchanged."""
+    keep = np.asarray(keep, bool).copy()
+    keep[0] = False
+    number = np.zeros(len(t.comp_label), np.int32)
+    number[keep] = np.arange(1, int(keep.sum()) + 1, dtype=np.int32)
+    comp_label = [0] + [k for k, kc in zip(t.comp_label, keep.tolist()) if kc]
+    nums = number.tolist()
+    rings = [TRing(nums[r.comp], r.verts, r.outer) for r in t.rings if keep[r.comp]]
+    return Traced(t.w, t.h, number[t.comp], comp_label, rings)
+
+
 def corners(v: list) -> list:
     n = len(v)
     out = []
