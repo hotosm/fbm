@@ -1,4 +1,4 @@
-"""An image -> its buildings as GeoJSON: the by-dataset model as ONNX (scripts/export_web_onnx.py), then the Rust postprocessing (rust/, `hotpost`).
+"""An image -> its buildings as GeoJSON: the by-dataset model as ONNX (scripts/export_web_onnx.py), then the postprocessing (`hotpost`: rust/, or its Python mirror src/hotpost_py).
 
 The model was trained on 256 px tiles at zoom 19 (about 0.3 m per pixel at the equator), so a georeferenced image (a GeoTIFF) is resampled
 to that first, and a plain image (png/jpg) is too if `--gsd` says how many metres its pixels are. It runs in 256 px chips that overlap,
@@ -17,7 +17,6 @@ import warnings
 from dataclasses import asdict
 from pathlib import Path
 
-import hotpost
 import numpy as np
 import onnxruntime as ort
 import rasterio
@@ -28,6 +27,7 @@ from rasterio.crs import CRS
 from rasterio.warp import transform as warp_points
 from rasterio.warp import transform_geom
 
+from hotpost_py import hotpost
 from inference import postprocess_vector
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -78,7 +78,7 @@ def predict_maps(session: ort.InferenceSession, rgb: np.ndarray, stride: int = 1
 
 
 def buildings(maps: np.ndarray) -> list[tuple[shapely.Geometry, float]]:
-    """(regular outline in the maps' pixels, mean interior probability) of each building, found and outlined in Rust."""
+    """(regular outline in the maps' pixels, mean interior probability) of each building, found and outlined by `hotpost`."""
     _, h, w = maps.shape
     square = np.zeros((4, max(h, w), max(h, w)), np.uint8)  # hotpost takes square maps
     square[:, :h, :w] = maps

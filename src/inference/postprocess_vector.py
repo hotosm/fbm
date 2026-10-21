@@ -4,8 +4,9 @@ The third and fourth maps are the x and y of a unit vector from each building pi
 point farthest from the outline), stored as (v + 1) / 2. Every building pixel follows the vectors for `flow_steps` steps,
 as in Cellpose; where at least `flow_min_px` pixels end close together is a building, and each pixel belongs to the
 building its path ends in. Self-contained (numpy and opencv), because the training worker is copied to the pod next to it. Where
-`hotpost` (rust/) is installed, `instance_map` runs its Rust port instead, for the maps that are 8-bit (value / 255), as the
-pipeline's and the benchmark's are: the Rust gives the same instances on those (400/400 benchmark tiles), about 4x faster.
+`hotpost_py` (the postprocessing: rust/ or its Python mirror, src/hotpost_py) is there, `instance_map` runs that instead, for the maps
+that are 8-bit (value / 255), as the pipeline's and the benchmark's are: the Rust gives the same instances on those (400/400 benchmark
+tiles), about 4x faster.
 """
 
 from collections.abc import Iterable
@@ -16,7 +17,7 @@ import cv2
 import numpy as np
 
 try:
-    import hotpost  # rust/; not on the training pod, which has only this file
+    from hotpost_py import hotpost  # rust/ (or its Python mirror); not on the training pod, which has only this file
 except ImportError:
     hotpost = None
 
@@ -49,7 +50,7 @@ TUNABLE = ("footprint_interior", "footprint_border", "flow_steps", "flow_min_px"
 
 def instance_map(interior: np.ndarray, boundary: np.ndarray, vectors: np.ndarray, settings: Settings = Settings()) -> np.ndarray:
     """Instance ids (1..N, 0 = background) of the buildings in a tile's probability maps, [H, W] int32. `vectors` is [2, H, W].
-    In Rust where it can be (`hotpost` installed, square 8-bit maps), else `python_instance_map`."""
+    In `hotpost` where it can be (hotpost_py importable, square 8-bit maps), else `python_instance_map`."""
     if hotpost is not None and (maps := _as_uint8(interior, boundary, vectors)) is not None:
         return hotpost.instance_map(maps, asdict(settings))
     return python_instance_map(interior, boundary, vectors, settings)

@@ -44,7 +44,7 @@ def test_rust_gives_the_python_instances_on_8_bit_maps():
     from inference import postprocess_vector
 
     if postprocess_vector.hotpost is None:
-        pytest.skip("hotpost (rust/) is not installed")
+        pytest.skip("hotpost_py is not importable")
     interior, boundary, vectors = two_touching_discs()
     rng = np.random.default_rng(0)
     noisy = [np.rint(np.clip(m + rng.normal(0, 0.05, m.shape), 0, 1) * 255).astype(np.float32) / 255 for m in (interior, boundary, vectors)]
