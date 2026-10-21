@@ -10,12 +10,12 @@ from hot_worker.data import (
     STORE,
     Tiles,
     WindowedTiles,
-    decode_image,
     load_split,
     load_windowed,
     make_loader,
     upsample,
 )
+from hot_worker.preprocess import decode_image
 from hot_worker.windows import Window, tile_window
 from worker_data import (
     SIZE,
@@ -45,11 +45,11 @@ def make_config(tmp_path, **changes) -> Config:
 
 
 def test_an_image_is_decoded_to_the_stored_size():
-    assert decode_image(jpeg(0)).shape == (STORE, STORE, 3)
+    assert decode_image(jpeg(0), STORE).shape == (STORE, STORE, 3)
     small = cv2.imencode(".png", np.zeros((100, 100, 3), np.uint8))[1].tobytes()
-    assert decode_image(small).shape == (STORE, STORE, 3)
+    assert decode_image(small, STORE).shape == (STORE, STORE, 3)
     with pytest.raises(ValueError, match="decoded"):
-        decode_image(b"not an image")
+        decode_image(b"not an image", STORE)
 
 
 def test_images_are_scaled_up_to_floats_in_channels_first():

@@ -14,8 +14,8 @@ import numpy as np
 from postprocess_vector import DEFAULT, TUNABLE
 
 from .metrics import PanopticPool, summary
+from .preprocess import Label, TileXY
 from .runlog import RunLog
-from .targets import Label, TileXY
 from .validate import Score, Thresholds, tune
 
 TUNE_TILES = 3000  # tiles of the sample the settings are tuned on, and of the one they are checked on

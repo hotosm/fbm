@@ -1,10 +1,10 @@
 import numpy as np
-from hot_worker.targets import pixel_polygons, rasterise
+from hot_worker.preprocess import pixel_polygons, tile_targets
 from worker_data import SIZE, TILE, label_box
 
 
 def maps(labels: list[dict[str, bytes]] | None) -> np.ndarray:
-    return rasterise(labels, TILE, SIZE, border_radius=2.0, interior_margin=1.0)
+    return tile_targets(labels, TILE, SIZE, border_radius=2.0, interior_margin=1.0)
 
 
 def test_no_labels_give_empty_maps_and_a_neutral_vector():

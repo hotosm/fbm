@@ -20,7 +20,7 @@ from rasterio.features import shapes
 from shapely.strtree import STRtree
 from torch import Tensor
 
-from .targets import Label, TileXY, pixel_polygons
+from .preprocess import Label, TileXY, pixel_polygons
 
 NAMES = (
     "interior",
