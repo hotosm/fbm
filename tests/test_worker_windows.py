@@ -3,19 +3,23 @@ import math
 import numpy as np
 import pytest
 import shapely
-from hot_worker.targets import tile_lat, tile_lon
+from hot_worker.preprocess import (
+    cut_segments,
+    geometry_to_pixels,
+    join_pieces,
+    label_geometries,
+    lonlat_to_map,
+    render_image,
+    seen_pixels,
+    tile_lat,
+    tile_lon,
+)
 from hot_worker.windows import (
     MIN_VALID,
     Ranges,
     Window,
     draw_window,
-    join_pieces,
-    lonlat_to_map,
-    render_image,
-    seen_pixels,
-    seen_region,
     tile_window,
-    to_pixels,
 )
 from shapely.geometry import Polygon, box
 
@@ -78,16 +82,16 @@ def test_lon_lat_and_the_map_agree_at_the_corners_of_tiles():
 
 def test_a_geometry_is_moved_into_the_pixels_of_the_window():
     tile = box(tile_lon(10), tile_lat(21), tile_lon(11), tile_lat(20))  # the tile (10, 20) in lon/lat
-    pixels = to_pixels(tile, tile_window((10, 20)), SIZE)
+    pixels = geometry_to_pixels(tile, tile_window((10, 20)), SIZE)
     assert np.allclose(pixels.bounds, (0, 0, SIZE, SIZE), atol=1e-6)
-    shifted = to_pixels(tile, Window(10.75, 20.5, 1.0), SIZE)  # the window is 1/4 tile to the right: the tile moves 1/4 of the image left
+    shifted = geometry_to_pixels(tile, Window(10.75, 20.5, 1.0), SIZE)  # the window is 1/4 tile to the right: the tile moves 1/4 of the image left
     assert np.allclose(shifted.bounds, (-SIZE / 4, 0, 3 * SIZE / 4, SIZE), atol=1e-6)
 
 
 def test_a_polygon_with_many_vertices_keeps_its_rings_closed():
     angles = np.linspace(0, 2 * math.pi, 1000, endpoint=False)
     circle = Polygon(np.stack([tile_lon(300000.5) + 1e-5 * np.cos(angles), tile_lat(200000.5) + 1e-5 * np.sin(angles)], 1))
-    assert to_pixels(circle, Window(300000.6, 200000.4, 1.2, 0.3), SIZE).is_valid
+    assert geometry_to_pixels(circle, Window(300000.6, 200000.4, 1.2, 0.3), SIZE).is_valid
 
 
 def test_the_image_shows_the_tiles_where_they_are():
@@ -145,14 +149,17 @@ def test_the_pieces_of_a_building_that_the_tile_borders_cut_are_put_together():
 
 def test_the_edge_of_what_a_window_sees_lies_between_tiles_that_are_there_and_not():
     window = Window(1.0, 0.5, 1.0)  # half over tile (0, 0), half over (1, 0)
-    both = seen_region(window, {(0, 0), (1, 0)}, SIZE)
-    one = seen_region(window, {(0, 0)}, SIZE)
-    assert both.boundary.length == pytest.approx(4 * SIZE, rel=1e-6) or both.boundary.length > 0  # one rectangle: no seam between the tiles
-    assert both.geom_type == "Polygon" and one.bounds[2] == pytest.approx(SIZE / 2, abs=1e-6)
+    both = cut_segments(window, {(0, 0), (1, 0)}, SIZE)
+    one = cut_segments(window, {(0, 0)}, SIZE)
+    image_edge = [[0, 0, SIZE, 0], [SIZE, 0, SIZE, SIZE], [SIZE, SIZE, 0, SIZE], [0, SIZE, 0, 0]]
+    assert np.array_equal(both[:4], image_edge) and np.array_equal(one[:4], image_edge)
+    seam = [s for s in one[4:] if np.allclose(s[[0, 2]], SIZE / 2)]  # the side between the tile that is there and the one that is not
+    assert len(seam) == 1 and sorted(seam[0][[1, 3]]) == pytest.approx([0, SIZE])
+    assert not any(np.allclose(s[[0, 2]], SIZE / 2) for s in both[4:])  # no seam between two tiles that are both there
+    assert len(both) == 4 + 6 and len(one) == 4 + 4  # the outline of two tiles side by side, and of one
 
 
 def test_only_a_real_osm_id_joins_pieces_across_tiles():
-    from hot_worker.windows import label_geometries
     from shapely import wkb
 
     piece = wkb.dumps(box(0, 0, 1, 1))

@@ -14,7 +14,7 @@ import shapely
 import torch
 import torch.nn.functional as F
 from hot_worker.model import DIM, REGISTERS
-from hot_worker.targets import tile_lat, tile_lon
+from hot_worker.preprocess import tile_lat, tile_lon
 from shapely import wkb
 from torch import nn
 

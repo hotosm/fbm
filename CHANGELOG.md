@@ -7,6 +7,9 @@
 - `make-predictions by-dataset` always uses the vector watershed in Rust (`--watershed-version` is gone) and the network of `training.hot_worker.model`.
 - `run-pipeline` cleans the validation split by default; `--keep-validation` copies it unchanged (replaces `--clean-validation`).
 - Single definitions: `DATASET_REPO`/`DATASET_REVISION` in `pipeline/layout.py`, `SIZE` in `pipeline/tile.py`, `Key` in `pipeline/base.py`.
+- `hot_worker/preprocess.py` makes a training sample (image, the 4 target maps, the valid mask) and replaces `targets.py` and the
+  sample code of `windows.py`/`data.py`: the same outputs on 300 real windows, 39.6 → 22.7 ms per sample on a Mac core. It stays Python;
+  a Rust port was tried and dropped, the Rust (`hotpost`) is for the postprocessing only.
 
 ## Unreleased: branch `feat/ignore-and-tta`
 

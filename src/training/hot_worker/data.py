@@ -9,45 +9,27 @@ With `--ignore` (the default), the areas of the dataset's `ignore.parquet` (wher
 import faulthandler
 import os
 from collections.abc import Iterable, Mapping, Sequence
-from itertools import chain
 from pathlib import Path
 from typing import Any, NamedTuple
 
 import cv2
 import numpy as np
-import shapely
 import torch
 import torch.nn.functional as F
 from datasets import Dataset as HFDataset
 from datasets import Image, concatenate_datasets, load_dataset
 from huggingface_hub import hf_hub_download
 from huggingface_hub.errors import EntryNotFoundError
-from shapely import wkb
-from shapely.geometry.base import BaseGeometry
 from torch import Tensor
 from torch.utils.data import DataLoader, Dataset
 
 from .config import Config
-from .targets import (
-    EPS_PX,
-    Label,
-    TileXY,
-    edge_of_image,
-    filled_polygons,
-    rasterise,
-    rasterise_polygons,
-)
+from .preprocess import Label, TileXY, decode_image, render_image, tile_targets, valid_mask, window_targets
 from .weights import NEUTRAL, Weights, load_project_weights
 from .windows import (
     Ranges,
     Window,
     draw_window,
-    join_pieces,
-    label_geometries,
-    render_image,
-    seen_pixels,
-    seen_region,
-    to_pixels,
 )
 
 STORE = 256  # tiles are kept at this size, the native one; a validation batch is scaled up on the GPU, a training image is rendered at the size of the model's input
@@ -57,17 +39,6 @@ IGNORE_FILE = "ignore.parquet"  # next to the manifest: project_id, tile_x, tile
 IGNORE_WEIGHT = 0.5  # the loss share of a pixel in an ignore area: the labels there are doubtful, not known to be wrong
 
 type Key = tuple[int, int, int]  # project_id, tile_x, tile_y
-
-
-def decode_image(data: bytes, size: int = STORE) -> np.ndarray:
-    """A JPEG or PNG -> (size, size, 3) uint8 RGB."""
-    decoded = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-    if decoded is None:
-        raise ValueError("a tile image could not be decoded")
-    image = cv2.cvtColor(decoded, cv2.COLOR_BGR2RGB)
-    if image.shape[:2] != (size, size):
-        image = cv2.resize(image, (size, size), interpolation=cv2.INTER_LINEAR)
-    return image
 
 
 def _load(cfg: Config, source: str, split: str, revision: str | None) -> HFDataset:
@@ -99,21 +70,6 @@ def load_ignore(cfg: Config) -> dict[Key, list[bytes]] | None:
     return {(p, x, y): areas for p, x, y, areas in zip(*columns, strict=True) if areas}
 
 
-def paint(polygons: Iterable[BaseGeometry], size: int) -> np.ndarray:
-    """(size, size) bool: the pixels inside one of `polygons` (in pixels of the image, centres at i + .5), with their holes
-    filled; cv2 counts the pixels on the outline too, so an area comes out up to a pixel larger, which is the safe side."""
-    out = np.zeros((size, size), np.uint8)
-    rings = [
-        np.round((np.asarray(part.exterior.coords) - 0.5) * 16).astype(np.int32)  # cv2's pixel centres are at integers; 4 bits of sub-pixel
-        for polygon in polygons
-        for part in shapely.get_parts(polygon)
-        if part.geom_type == "Polygon" and not part.is_empty
-    ]
-    if rings:
-        cv2.fillPoly(out, rings, 1, shift=4)
-    return out.astype(bool)
-
-
 class Tiles(Dataset[tuple[Tensor, Tensor]]):
     """One split, tile by tile. A sample is the image (STORE, STORE, 3) uint8 and its target maps (4, S, S) uint8, both made on the fly."""
 
@@ -126,8 +82,8 @@ class Tiles(Dataset[tuple[Tensor, Tensor]]):
 
     def __getitem__(self, i: int) -> tuple[Tensor, Tensor]:
         row = self.ds[int(self.indices[i])]
-        image = decode_image(row["image"]["bytes"])
-        targets = rasterise(
+        image = decode_image(row["image"]["bytes"], STORE)
+        targets = tile_targets(
             row["labels"], (row["tile_x"], row["tile_y"]), self.cfg.img_size, self.cfg.border_radius, self.cfg.interior_margin
         )
         return torch.from_numpy(image), torch.from_numpy(targets)
@@ -226,23 +182,12 @@ class WindowedTiles(Dataset[tuple[Tensor, Tensor, Tensor, Tensor]]):
         rows = {tile: self.ds[self.row_of[(project, *tile)]] for tile in seen}
         images, per_tile = self._images(project, rows, sharp)
         image = render_image(window, images, size, per_tile)
-        targets = self._targets(window, rows)
+        labels = {tile: row["labels"] for tile, row in rows.items()}
+        targets = window_targets(window, labels, size, self.cfg.border_radius, self.cfg.interior_margin)
         weights = np.array(self.weights.get(project, NEUTRAL), np.float32)
-        valid = seen_pixels(window, seen, size).astype(np.float32)
-        if self.ignore:
-            areas = [to_pixels(wkb.loads(area), window, size) for tile in seen for area in self.ignore.get((project, *tile), ())]
-            if areas:
-                valid[paint(areas, size).astype(bool)] *= IGNORE_WEIGHT
+        ignore = [area for tile in seen for area in self.ignore.get((project, *tile), ())] if self.ignore else []
+        valid = valid_mask(window, seen, size, ignore, IGNORE_WEIGHT)
         return Sample(image, targets, valid, weights, per_tile == SHARP)
-
-    def _targets(self, window: Window, rows: dict[TileXY, dict[str, Any]]) -> np.ndarray:
-        """The target maps of the window, from the labels of the tiles in `rows`, which are the tiles it sees."""
-        size = self.cfg.img_size
-        buildings = join_pieces(chain.from_iterable(label_geometries(row["labels"], tile) for tile, row in rows.items()))
-        polygons = [polygon for building in buildings for polygon in filled_polygons(to_pixels(building, window, size))]
-        # an outline on the edge of the image or on the edge of what the window sees is where the labels end, not the building
-        cut = shapely.union_all([edge_of_image(size), seen_region(window, rows.keys(), size).boundary.buffer(EPS_PX)])
-        return rasterise_polygons(polygons, size, self.cfg.border_radius, self.cfg.interior_margin, cut)
 
     def _images(self, project: int, rows: dict[TileXY, dict[str, Any]], sharp: bool) -> tuple[dict[TileXY, np.ndarray], int]:
         """The images of the tiles in `rows` and their size. With `sharp`, the sharp images of the context, and for a tile that
@@ -251,11 +196,11 @@ class WindowedTiles(Dataset[tuple[Tensor, Tensor, Tensor, Tensor]]):
             sharper = {tile: self.context.image((project, *tile)) for tile in rows}
             if any(image is not None for image in sharper.values()):
                 return {tile: image if image is not None else self._enlarged(rows[tile]) for tile, image in sharper.items()}, SHARP
-        return {tile: decode_image(row["image"]["bytes"]) for tile, row in rows.items()}, STORE
+        return {tile: decode_image(row["image"]["bytes"], STORE) for tile, row in rows.items()}, STORE
 
     @staticmethod
     def _enlarged(row: dict[str, Any]) -> np.ndarray:
-        return cv2.resize(decode_image(row["image"]["bytes"]), (SHARP, SHARP), interpolation=cv2.INTER_LINEAR)
+        return cv2.resize(decode_image(row["image"]["bytes"], STORE), (SHARP, SHARP), interpolation=cv2.INTER_LINEAR)
 
 
 def _indices(ds: HFDataset, cfg: Config) -> np.ndarray:

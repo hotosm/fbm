@@ -6,7 +6,9 @@ format. The modules, from the data to the loop:
     config      the settings of a run (the command line of train_worker.py)
     runlog      log lines, and the measurements of a run (out/perf.jsonl)
     hardware    what the machine is doing: GPU, load, memory
-    targets     a tile's labels -> the 4 target maps (interior, border, vector x, vector y)
+    windows     the shifted, zoomed and turned views of the map that the training samples are
+    preprocess  what makes a sample in a loader process: the image, the 4 target maps (interior, border, vector x, vector y)
+                from the labels, and the mask of what counts in the loss
     data        the tiles of a split, with their images and targets made in loader processes
     augment     crop, flips, rotations and colour changes on the GPU
     model       the frozen encoder, the decoder, and the compiled forward pass

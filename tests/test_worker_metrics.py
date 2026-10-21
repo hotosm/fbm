@@ -7,7 +7,7 @@ from hot_worker.metrics import (
     shared_array,
     summary,
 )
-from hot_worker.targets import rasterise
+from hot_worker.preprocess import tile_targets
 from postprocess_vector import DEFAULT
 from worker_data import SIZE, TILE, label_box
 
@@ -16,7 +16,7 @@ LABELS = [label_box(4, 4, 28, 28), label_box(36, 36, 60, 60)]
 
 def probabilities(labels: list[dict[str, bytes]]) -> np.ndarray:
     """The target maps as float probabilities: what a perfect model predicts."""
-    return rasterise(labels, TILE, SIZE, 2.0, 1.0).astype(np.float32) / 255
+    return tile_targets(labels, TILE, SIZE, 2.0, 1.0).astype(np.float32) / 255
 
 
 def test_a_perfect_prediction_matches_every_building():
@@ -41,7 +41,7 @@ def test_summary_is_segmentation_quality_times_recognition_quality():
 
 
 def test_pixel_metrics_of_a_perfect_and_of_an_empty_prediction():
-    target = torch.from_numpy(rasterise(LABELS, TILE, SIZE, 2.0, 1.0)).float().unsqueeze(0) / 255
+    target = torch.from_numpy(tile_targets(LABELS, TILE, SIZE, 2.0, 1.0)).float().unsqueeze(0) / 255
     perfect = (target - 0.5) * 40  # sigmoid(logits) ~ target
     metrics = PixelMetrics()
     metrics.update(perfect, target)
@@ -64,7 +64,7 @@ def test_the_pool_scores_tiles_from_shared_memory():
 
 def test_the_pool_reads_uint8_maps_as_probabilities():
     maps = shared_array(np.uint8, (1, 4, SIZE, SIZE))
-    maps[:] = rasterise(LABELS, TILE, SIZE, 2.0, 1.0)
+    maps[:] = tile_targets(LABELS, TILE, SIZE, 2.0, 1.0)
     with PanopticPool(maps, procs=1) as pool:
         (tp, fp, fn, _) = pool.map([(0, LABELS, TILE, DEFAULT)])[0]
     assert (tp, fp, fn) == (2, 0, 0)
