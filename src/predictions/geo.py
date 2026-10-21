@@ -1,10 +1,11 @@
-"""Label map to polygons: the buildings a model found on a tile, as WKB in lon/lat like the labels of the dataset. The work is done in Rust (rust/, the `hotpost` module)."""
+"""Label map to polygons: the buildings a model found on a tile, as WKB in lon/lat like the labels of the dataset. The work is done by `hotpost` (rust/, or its
+Python mirror src/hotpost_py when the Rust is not installed or HOT_POSTPROCESS=python)."""
 
 from dataclasses import asdict
 from typing import NamedTuple
 
-import hotpost
 import numpy as np
+from hotpost_py import hotpost
 
 from inference import postprocess_vector
 from pipeline.tile import Z
@@ -49,7 +50,7 @@ def _settings(regularise: regular.Settings | None) -> dict | None:
 def vectorise(labels: np.ndarray, score: np.ndarray, x: int, y: int, simplify_px: float, min_hole_px: float = 2.0, regularise: regular.Settings | None = None) -> Vectorised:
     """One polygon (or multipolygon) per instance of `labels` (0 = background), simplified by `simplify_px` pixels (1 px removes the staircase of a pixel outline), holes
     under `min_hole_px` pixels filled, in lon/lat of tile (x, y). The mean of `score` inside the instance is its score.
-    With `regularise`, the outlines are regular instead (squared walls, round huts, no overlaps) and `simplify_px` is not used. Runs in Rust (rust/, `hotpost`)."""
+    With `regularise`, the outlines are regular instead (squared walls, round huts, no overlaps) and `simplify_px` is not used. Runs in `hotpost`."""
     labels = np.ascontiguousarray(labels, np.int32)
     found, foreground, area = hotpost.vectorise(labels, np.ascontiguousarray(score, np.float32), x, y, Z, _settings(regularise), simplify_px, min_hole_px)
     return Vectorised(found, foreground, area)
@@ -57,6 +58,6 @@ def vectorise(labels: np.ndarray, score: np.ndarray, x: int, y: int, simplify_px
 
 def vectorise_maps(maps: np.ndarray, x: int, y: int, flow: postprocess_vector.Settings, simplify_px: float, regularise: regular.Settings | None = None) -> Vectorised:
     """`vectorise` of the instances `postprocess_vector.instance_map` finds in uint8 maps [4, grid, grid] (value / 255), scored with the interior probability: the whole
-    step after the model in Rust, without the float maps in between."""
+    step after the model in `hotpost`, without the float maps in between."""
     found, foreground, area = hotpost.vectorise_maps(np.ascontiguousarray(maps, np.uint8), x, y, Z, asdict(flow), _settings(regularise), simplify_px)
     return Vectorised(found, foreground, area)
