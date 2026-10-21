@@ -18,6 +18,7 @@ pub type Poly = Vec<Ring>; // exterior, then holes
 const DX: [i32; 4] = [1, 0, -1, 0];
 const DY: [i32; 4] = [0, 1, 0, -1];
 
+#[derive(Debug, PartialEq)]
 pub struct Traced {
     pub w: usize,
     pub h: usize,
@@ -26,37 +27,74 @@ pub struct Traced {
     pub rings: Vec<TRing>,      // all rings, unit-step vertices
 }
 
+#[derive(Debug, PartialEq)]
 pub struct TRing {
     pub comp: i32,
     pub verts: Vec<(i32, i32)>, // unit steps, open (the start is not repeated)
     pub outer: bool,
 }
 
+/// The 4-connected components of equal ids > 0, numbered 1.. in the raster order of their first pixel. Run-based: the horizontal
+/// runs of one id per row, joined (union-find) to the overlapping runs of the same id in the row above.
 fn components4(labels: &[i32], h: usize, w: usize) -> (Vec<i32>, Vec<i32>) {
+    let mut runs: Vec<(usize, usize, i32)> = Vec::new(); // (start, end exclusive, id), pixel indices, raster order
+    let mut row_start = vec![0usize; h + 1];
+    for y in 0..h {
+        row_start[y] = runs.len();
+        let row = &labels[y * w..(y + 1) * w];
+        let mut x = 0;
+        while x < w {
+            let k = row[x];
+            let x0 = x;
+            x += 1;
+            while x < w && row[x] == k {
+                x += 1;
+            }
+            if k > 0 {
+                runs.push((y * w + x0, y * w + x, k));
+            }
+        }
+    }
+    row_start[h] = runs.len();
+    let mut parent: Vec<u32> = (0..runs.len() as u32).collect();
+    let find = |parent: &mut Vec<u32>, mut i: u32| -> u32 {
+        while parent[i as usize] != i {
+            let g = parent[parent[i as usize] as usize];
+            parent[i as usize] = g;
+            i = g;
+        }
+        i
+    };
+    for y in 1..h {
+        let (mut a, ae) = (row_start[y - 1], row_start[y]);
+        for b in row_start[y]..row_start[y + 1] {
+            let (b0, b1, k) = runs[b];
+            let (b0, b1) = (b0 - y * w, b1 - y * w);
+            while a < ae && runs[a].1 - (y - 1) * w <= b0 {
+                a += 1;
+            }
+            let mut j = a;
+            while j < ae && runs[j].0 - (y - 1) * w < b1 {
+                if runs[j].2 == k {
+                    let (ra, rb) = (find(&mut parent, j as u32), find(&mut parent, b as u32));
+                    if ra != rb {
+                        parent[ra.max(rb) as usize] = ra.min(rb); // the root stays the first run
+                    }
+                }
+                j += 1;
+            }
+        }
+    }
     let mut comp = vec![0i32; h * w];
     let mut comp_label = vec![0i32];
-    let mut stack = Vec::new();
-    for i in 0..h * w {
-        if labels[i] <= 0 || comp[i] != 0 {
-            continue;
+    let mut number = vec![0i32; runs.len()];
+    for (i, &(s, e, k)) in runs.iter().enumerate() {
+        let r = find(&mut parent, i as u32) as usize;
+        if number[r] == 0 {
+            number[r] = comp_label.len() as i32;
+            comp_label.push(k);
         }
-        let c = comp_label.len() as i32;
-        comp_label.push(labels[i]);
-        comp[i] = c;
-        stack.push(i);
-        while let Some(p) = stack.pop() {
-            let (y, x) = (p / w, p % w);
-            let mut visit = |q: usize| {
-                if comp[q] == 0 && labels[q] == labels[i] {
-                    comp[q] = c;
-                    stack.push(q);
-                }
-            };
-            if x > 0 { visit(p - 1); }
-            if x + 1 < w { visit(p + 1); }
-            if y > 0 { visit(p - w); }
-            if y + 1 < h { visit(p + w); }
-        }
+        comp[s..e].fill(number[r]);
     }
     (comp, comp_label)
 }
@@ -115,6 +153,23 @@ pub fn trace(labels: &[i32], h: usize, w: usize) -> Traced {
         }
     }
     Traced { w, h, comp, comp_label, rings }
+}
+
+/// `t` with only the components `keep[c]`, renumbered in order: what `trace` gives for the labels with the others blanked. Removing
+/// whole components neither joins nor splits the rest, and an edge of c only asks whether the pixel across is c, so the remaining rings
+/// and their scan order are unchanged.
+pub fn keep_components(t: Traced, keep: &[bool]) -> Traced {
+    let mut number = vec![0i32; t.comp_label.len()];
+    let mut comp_label = vec![0i32];
+    for c in 1..t.comp_label.len() {
+        if keep[c] {
+            number[c] = comp_label.len() as i32;
+            comp_label.push(t.comp_label[c]);
+        }
+    }
+    let comp = t.comp.iter().map(|&c| number[c as usize]).collect();
+    let rings = t.rings.into_iter().filter(|r| keep[r.comp as usize]).map(|r| TRing { comp: number[r.comp as usize], ..r }).collect();
+    Traced { w: t.w, h: t.h, comp, comp_label, rings }
 }
 
 fn corners(v: &[(i32, i32)]) -> Vec<(i32, i32)> {
@@ -410,4 +465,81 @@ pub fn to_geojson(polys: &[(i32, Vec<Poly>)]) -> String {
     }
     s.push_str("]}");
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// the per-pixel flood fill components4 replaced
+    fn flood4(labels: &[i32], h: usize, w: usize) -> (Vec<i32>, Vec<i32>) {
+        let mut comp = vec![0i32; h * w];
+        let mut comp_label = vec![0i32];
+        let mut stack = Vec::new();
+        for i in 0..h * w {
+            if labels[i] <= 0 || comp[i] != 0 {
+                continue;
+            }
+            let c = comp_label.len() as i32;
+            comp_label.push(labels[i]);
+            comp[i] = c;
+            stack.push(i);
+            while let Some(p) = stack.pop() {
+                let (y, x) = (p / w, p % w);
+                for q in [(x > 0).then(|| p - 1), (x + 1 < w).then(|| p + 1), (y > 0).then(|| p - w), (y + 1 < h).then(|| p + w)].into_iter().flatten() {
+                    if comp[q] == 0 && labels[q] == labels[i] {
+                        comp[q] = c;
+                        stack.push(q);
+                    }
+                }
+            }
+        }
+        (comp, comp_label)
+    }
+
+    /// label maps: noise of a few ids (many small, winding pieces, some ids < 0), and overlapping random boxes with background noise
+    fn maps() -> Vec<(Vec<i32>, usize, usize)> {
+        let mut seed = 12345u64;
+        let mut rnd = |n: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let mut out = Vec::new();
+        for &(h, w) in &[(1, 1), (1, 7), (7, 1), (13, 17), (64, 64), (97, 61)] {
+            for ids in [1, 2, 4] {
+                out.push(((0..h * w).map(|_| rnd(ids + 1) as i32 - (rnd(5) == 0) as i32).collect(), h, w));
+            }
+            let mut l = vec![0i32; h * w];
+            for k in 1..=12 {
+                let (r0, c0) = (rnd(h as u64) as usize, rnd(w as u64) as usize);
+                let (r1, c1) = ((r0 + 1 + rnd(h as u64 / 2 + 1) as usize).min(h), (c0 + 1 + rnd(w as u64 / 2 + 1) as usize).min(w));
+                for r in r0..r1 {
+                    for c in c0..c1 {
+                        l[r * w + c] = if rnd(9) == 0 { 0 } else { k };
+                    }
+                }
+            }
+            out.push((l, h, w));
+        }
+        out
+    }
+
+    #[test]
+    fn components4_is_the_flood_fill() {
+        for (l, h, w) in maps() {
+            assert_eq!(components4(&l, h, w), flood4(&l, h, w), "{h}x{w}");
+        }
+    }
+
+    #[test]
+    fn keep_components_is_the_trace_of_the_rest() {
+        for (l, h, w) in maps() {
+            for m in [2usize, 3, 5] {
+                let t = trace(&l, h, w);
+                let keep: Vec<bool> = (0..t.comp_label.len()).map(|c| c > 0 && c % m != 1).collect();
+                let rest: Vec<i32> = t.comp.iter().map(|&c| if keep[c as usize] { t.comp_label[c as usize] } else { 0 }).collect();
+                assert_eq!(keep_components(t, &keep), trace(&rest, h, w), "{h}x{w} m {m}");
+            }
+        }
+    }
 }

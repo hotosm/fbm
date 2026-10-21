@@ -21,7 +21,7 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 use geo::{Area, BooleanOps, BoundingRect, Coord, Intersects, LineString, MinimumRotatedRect, MultiPolygon, Polygon, Rect, Simplify, Validation};
 
-use crate::polygons::{per_component, simplify_coverage, trace, Poly};
+use crate::polygons::{keep_components, per_component, simplify_coverage, trace, Poly};
 
 const REFERENCE_GRID: f64 = 512.0;
 
@@ -121,8 +121,14 @@ pub fn outlines(labels: &[i32], h: usize, w: usize, settings: &Settings) -> Vec<
         }
     }
     // 3. the rest: one coverage, simplified, then each piece squared
-    let rest_arg: Vec<i32> = t.comp.iter().map(|&c| if kept[c as usize] && !round[t.comp_label[c as usize] as usize] { t.comp_label[c as usize] } else { 0 }).collect();
-    let simple = simplify_coverage(&trace(&rest_arg, hu, wu), s.tolerance * up as f64);
+    //    (the trace of the cover with the other pieces blanked, taken from `t` instead of traced again)
+    let rest: Vec<bool> = (0..ncomp).map(|c| kept[c] && !round[t.comp_label[c] as usize]).collect();
+    #[cfg(debug_assertions)]
+    let rest_arg: Vec<i32> = t.comp.iter().map(|&c| if rest[c as usize] { t.comp_label[c as usize] } else { 0 }).collect();
+    let rest_t = keep_components(t, &rest);
+    #[cfg(debug_assertions)]
+    assert!(rest_t == trace(&rest_arg, hu, wu), "keep_components differs from the trace");
+    let simple = simplify_coverage(&rest_t, s.tolerance * up as f64);
     let mut squared: Vec<(usize, MultiPolygon<f64>)> = simple
         .into_iter()
         .map(|(k, ps)| {

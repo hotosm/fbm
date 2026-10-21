@@ -26,7 +26,7 @@ import numpy as np
 from shapely.geometry import MultiPolygon, Polygon
 
 from hotpost_py import geo
-from hotpost_py.polygons import Poly, per_component, simplify_coverage, trace
+from hotpost_py.polygons import Poly, keep_components, per_component, simplify_coverage, trace
 
 REFERENCE_GRID = 512.0
 
@@ -90,11 +90,11 @@ def outlines(labels: np.ndarray, h: int, w: int, settings: Settings) -> list[tup
                 round_[k] = True
                 huts.append((k, MultiPolygon([e])))
     # 3. the rest: one coverage, simplified, then each piece squared
+    #    (the trace of the cover with the other pieces blanked, taken from `t` instead of traced again)
     comp_label = np.asarray(t.comp_label, np.int32)
     rest = np.asarray(kept) & ~np.asarray(round_)[comp_label]
-    rest_arg = np.where(rest[t.comp], comp_label[t.comp], 0).astype(np.int32)
-    assert rest_arg.shape == (hu, wu)
-    simple = simplify_coverage(trace(rest_arg), s.tolerance * up)
+    assert t.comp.shape == (hu, wu)
+    simple = simplify_coverage(keep_components(t, rest), s.tolerance * up)
     squared = [(k, union_all([snap(to_polygon(p, scale), s) for p in ps])) for k, ps in simple]
     squared.sort(key=lambda kg: (-geo.unsigned_area(kg[1]), kg[0]))
     # 4. no overlaps
