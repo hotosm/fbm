@@ -64,7 +64,7 @@ def iou(a, b) -> float:
     return shapely.intersection(a, b).area / u if u > 0 else 1.0
 
 
-def assert_same_found(rs, pyf, exact: bool, w: int | None):
+def assert_same_found(rs, pyf, exact: bool):
     (ra, fa, aa), (rb, fb, ab) = rs, pyf
     assert fa == fb
     assert [r[0] for r in ra] == [r[0] for r in rb]
@@ -81,11 +81,7 @@ def assert_same_found(rs, pyf, exact: bool, w: int | None):
             assert ba == bb
         else:
             assert iou(ga, gb) > 0.999, ka
-            if w is not None:  # pixel coordinates
-                # the Rust's make_valid (i_overlay) moves a vertex on the tile edge by ~1e-7 px, which its border test (<= 0, >= w)
-                # then misses: there the Python says True (the intended result) and the Rust False
-                x0, y0, x1, y1 = ga.bounds
-                assert ba == bb or (bb and not ba and min(abs(x0), abs(y0), abs(x1 - w), abs(y1 - w)) < 1e-6)
+            assert ba == bb, ka
 
 
 @pytest.mark.parametrize("maps", TILES, ids=lambda m: f"{m.shape[-1]}px")
@@ -98,7 +94,7 @@ def test_instance_map_is_bit_exact(maps):
 @pytest.mark.parametrize("simplify_px", [0.0, 1.0])
 def test_pixel_outlines_are_bit_exact(maps, simplify_px):
     args = (maps, IDENTITY, {}, None, simplify_px)
-    assert_same_found(hotpost.vectorise_maps_affine(*args), py.vectorise_maps_affine(*args), exact=True, w=maps.shape[-1])
+    assert_same_found(hotpost.vectorise_maps_affine(*args), py.vectorise_maps_affine(*args), exact=True)
 
 
 @pytest.mark.parametrize("maps", TILES, ids=lambda m: f"{m.shape[-1]}px")
@@ -110,7 +106,7 @@ def test_regular_outlines_agree(maps):
     for k in rs:
         assert iou(shapely.from_wkb(rs[k]), shapely.from_wkb(pys[k])) > 0.999, k
     args = (maps, IDENTITY, {}, reg)
-    assert_same_found(hotpost.vectorise_maps_affine(*args), py.vectorise_maps_affine(*args), exact=False, w=maps.shape[-1])
+    assert_same_found(hotpost.vectorise_maps_affine(*args), py.vectorise_maps_affine(*args), exact=False)
 
 
 def test_lonlat_agrees():
@@ -133,7 +129,7 @@ def test_vectorise_takes_python_instances():
     for reg in (None, hotpost.regular_defaults()):
         args = (labels, score, 280000, 230000, 19, reg, 1.0)
         rs, pys = hotpost.vectorise(*args), py.vectorise(*args)
-        assert_same_found(rs, pys, exact=False, w=None)
+        assert_same_found(rs, pys, exact=False)
         if reg is None:
             assert [r[3] for r in rs[0]] == [r[3] for r in pys[0]]
 

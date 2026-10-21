@@ -14,6 +14,10 @@ from shapely.geometry import MultiPolygon, Polygon
 from hotpost_py import geo, regular
 from hotpost_py.polygons import per_component, trace
 
+# how close (px) to the tile edge a building counts as touching it, as the Rust: its make_valid (i_overlay) moves edge vertices
+# ~4e-8 px inwards; the regular outlines are on a 1e-3 px grid, so any value < 5e-4 is safe
+BORDER_EPS = 1e-6
+
 
 @dataclass
 class Instance:
@@ -96,11 +100,7 @@ def vectorise_to(labels: np.ndarray, score: np.ndarray, h: int, w: int, georef: 
         geometry = MultiPolygon([Polygon(to_lonlat(p.exterior), [to_lonlat(hl) for hl in p.interiors if geo.polygon_area(Polygon(hl)) >= min_hole_px]) for p in parts])
         if not geo.is_valid(geometry):
             geometry = regular.make_valid(geometry)
-        # border: the same test as the Rust. Known difference: with regularise, the Rust's make_valid (i_overlay) always rebuilds the
-        # rounded outline and moves edge vertices ~4e-8 px inwards, so a building on the tile edge can get border=False there. GEOS here
-        # leaves a valid outline untouched, so it gets True, the intended result. Suggested Rust fix: a tolerance e = 1e-6 in vectorise_to's border test
-        # (bb.min().x <= e || ... || bb.max().y >= h - e; the outline is on a 1e-3 px grid, so any e < 5e-4 is safe); mirror it here.
-        out.instances.append(Instance(id_, geometry, float(sums[id_] / max(counts[id_], 1)), x0 <= 0 or y0 <= 0 or x1 >= w or y1 >= h))
+        out.instances.append(Instance(id_, geometry, float(sums[id_] / max(counts[id_], 1)), x0 <= BORDER_EPS or y0 <= BORDER_EPS or x1 >= w - BORDER_EPS or y1 >= h - BORDER_EPS))
     return out
 
 

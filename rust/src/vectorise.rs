@@ -6,6 +6,10 @@ use geo::{Area, BoundingRect, Coord, LineString, MultiPolygon, Polygon, Simplify
 use crate::polygons::{per_component, trace};
 use crate::regular::{self, make_valid};
 
+/// How close (px) to the tile edge a building counts as touching it: make_valid (i_overlay) moves edge vertices ~4e-8 px inwards,
+/// and the regular outlines are on a 1e-3 px grid, so any value < 5e-4 is safe.
+const BORDER_EPS: f64 = 1e-6;
+
 pub struct Instance {
     pub id: i32,
     pub geometry: MultiPolygon<f64>, // lon/lat (or the affine's CRS); one part is written as a Polygon
@@ -101,7 +105,7 @@ pub fn vectorise_to(labels: &[i32], score: &[f32], h: usize, w: usize, georef: G
             id,
             geometry,
             score: sums[k] / counts[k].max(1) as f64,
-            border: bb.min().x <= 0.0 || bb.min().y <= 0.0 || bb.max().x >= w as f64 || bb.max().y >= h as f64,
+            border: bb.min().x <= BORDER_EPS || bb.min().y <= BORDER_EPS || bb.max().x >= w as f64 - BORDER_EPS || bb.max().y >= h as f64 - BORDER_EPS,
         });
     }
     out
