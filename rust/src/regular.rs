@@ -6,16 +6,18 @@
 //!    are an exact sub-pixel coverage: touching neighbours share their wall vertices. Pieces under `min_area` are dropped.
 //! 2. Round instances (circularity >= `round_circ` and area / minimum rotated rectangle <= `round_rect`) become a `round_n`-gon of
 //!    the ellipse with their second moments (regular.py: cv2.fitEllipse on the outline) when it has IoU >= `round_fit` with the
-//!    outline; else they are squared like the rest.
+//!    outline, the circle of its area when its minor / major axis is >= `round_aspect`; else they are squared like the rest.
 //! 3. The rest: the coverage simplification of polygons.rs (shared-edge aware Visvalingam-Whyatt; regular.py: GEOS
 //!    coverage_simplify) at `tolerance`, then every edge within `snap_deg` of the polygon's main axis or its perpendicular is made
-//!    exactly parallel to it, runs of diagonal edges shorter than `chamfer` px at a corner are dropped, and corners are re-intersected.
-//!    A snap that moves a corner more than `max_move` px, changes the area by > 15 % or the shape by > 30 % is not taken.
+//!    exactly parallel to it, runs of diagonal edges at a corner are dropped when shorter than `chamfer` px or when the walls they cut
+//!    need lengthening by at most `corner` of their length to meet (and are a straight cut), and corners are re-intersected.
+//!    A snap that moves a corner more than `max_move` px, changes the area by > 15 % or the shape by > 30 % is not taken. The main axis is
+//!    tried twice, from the minimum rotated rectangle and from the walls' directions; the snap nearer the polygon wins.
 //! 4. Overlaps are removed, round huts first, then larger first.
 //!
 //! Lengths are px of a 512-px tile and scaled to the label map's grid. Coordinates are pixels, x right, y down.
 
-use std::f64::consts::PI;
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 use geo::{Area, BooleanOps, BoundingRect, Coord, Intersects, LineString, MinimumRotatedRect, MultiPolygon, Polygon, Rect, Simplify, Validation};
 
@@ -30,10 +32,12 @@ pub struct Settings {
     pub tolerance: f64,
     pub snap_deg: f64,
     pub chamfer: f64,
+    pub corner: f64, // a diagonal corner is squared when the walls it cuts are lengthened by at most this share of their length
     pub max_move: f64,
     pub round_circ: f64,
     pub round_rect: f64,
     pub round_fit: f64,
+    pub round_aspect: f64, // a round hut whose ellipse's minor / major axis is at least this becomes a circle
     pub round_n: usize,
     pub min_area: f64, // px²: smaller pieces are dropped
 }
@@ -46,10 +50,12 @@ impl Default for Settings {
             tolerance: 6.0,
             snap_deg: 25.0,
             chamfer: 6.0,
+            corner: 0.35,
             max_move: 3.0,
             round_circ: 0.85,
             round_rect: 0.84,
             round_fit: 0.9,
+            round_aspect: 0.8,
             round_n: 16,
             min_area: 4.0,
         }
@@ -311,16 +317,23 @@ fn is_round(g: &Polygon<f64>, s: &Settings) -> bool {
     circularity >= s.round_circ && a / rect.max(1e-9) <= s.round_rect
 }
 
-/// The ellipse with the outline's area moments, as a round_n-gon, if it fits the outline (IoU >= round_fit).
+/// The ellipse with the outline's area moments, as a round_n-gon, if it fits the outline (IoU >= round_fit); then the circle of its
+/// area instead when it is nearly one (minor / major axis >= round_aspect).
 fn ellipse(g: &Polygon<f64>, s: &Settings) -> Option<Polygon<f64>> {
-    let e = moment_ellipse(g.exterior(), s.round_n)?;
+    let m = moments(g.exterior())?;
+    let e = ngon(m, s.round_n);
     let gm = MultiPolygon::new(vec![g.clone()]);
     let union = e.union(&gm).unsigned_area();
-    (e.is_valid() && union > 0.0 && e.intersection(&gm).unsigned_area() / union >= s.round_fit).then_some(e)
+    if !(e.is_valid() && union > 0.0 && e.intersection(&gm).unsigned_area() / union >= s.round_fit) {
+        return None;
+    }
+    let [cx, cy, ea, eb, _] = m;
+    let r = (ea * eb).sqrt();
+    Some(if eb >= s.round_aspect * ea { ngon([cx, cy, r, r, 0.0], s.round_n) } else { e })
 }
 
-/// The ellipse whose area and second moments are those of the ring's region (a disc's own), as an n-gon.
-fn moment_ellipse(r: &LineString<f64>, n: usize) -> Option<Polygon<f64>> {
+/// The ellipse whose area and second moments are those of the ring's region (a disc's own): its centre, semi-axes and angle.
+fn moments(r: &LineString<f64>) -> Option<[f64; 5]> {
     if r.0.len() < 6 {
         return None;
     }
@@ -349,8 +362,12 @@ fn moment_ellipse(r: &LineString<f64>, n: usize) -> Option<Polygon<f64>> {
     if l2 <= 0.0 {
         return None;
     }
-    let (ea, eb) = (2.0 * l1.sqrt(), 2.0 * l2.sqrt()); // a solid ellipse's variance along a semi-axis is axis² / 4
-    let th = 0.5 * (2.0 * mxy).atan2(mxx - myy);
+    // a solid ellipse's variance along a semi-axis is axis² / 4
+    Some([cx, cy, 2.0 * l1.sqrt(), 2.0 * l2.sqrt(), 0.5 * (2.0 * mxy).atan2(mxx - myy)])
+}
+
+/// The ellipse [centre x, centre y, semi-axes, angle] as an n-gon.
+fn ngon([cx, cy, ea, eb, th]: [f64; 5], n: usize) -> Polygon<f64> {
     let (ct, st) = (th.cos(), th.sin());
     let mut pts: Vec<Coord<f64>> = (0..n)
         .map(|i| {
@@ -360,7 +377,7 @@ fn moment_ellipse(r: &LineString<f64>, n: usize) -> Option<Polygon<f64>> {
         })
         .collect();
     pts.push(pts[0]);
-    Some(Polygon::new(LineString::from(pts), Vec::new()))
+    Polygon::new(LineString::from(pts), Vec::new())
 }
 
 fn main_axis(p: &Polygon<f64>) -> Option<f64> {
@@ -374,37 +391,80 @@ fn main_axis(p: &Polygon<f64>) -> Option<f64> {
     Some(e.y.atan2(e.x))
 }
 
+/// The axis of the walls: the length-weighted mean edge direction mod 90°, then that of the edges within 15° of it (so diagonal edges don't
+/// pull it). Where steps or a ragged side make the minimum rotated rectangle square to the tile, this still follows the walls.
+fn edge_axis(p: &Polygon<f64>) -> Option<f64> {
+    let edges: Vec<(f64, f64)> = p
+        .exterior()
+        .0
+        .windows(2)
+        .filter_map(|w| {
+            let (dx, dy) = (w[1].x - w[0].x, w[1].y - w[0].y);
+            let l = dx.hypot(dy);
+            (l > 0.0).then(|| (dy.atan2(dx), l))
+        })
+        .collect();
+    let (mut sx, mut sy, mut sw) = (0.0, 0.0, 0.0);
+    for &(a, l) in &edges {
+        sx += l * (4.0 * a).cos();
+        sy += l * (4.0 * a).sin();
+        sw += l;
+    }
+    if sw == 0.0 || sx.hypot(sy) < 1e-9 * sw {
+        return None;
+    }
+    let axis = sy.atan2(sx) / 4.0;
+    let (mut nd, mut nw) = (0.0, 0.0);
+    for &(a, l) in &edges {
+        let d = (a - axis + FRAC_PI_4).rem_euclid(FRAC_PI_2) - FRAC_PI_4; // the edge's deviation from the axis, mod 90°
+        if d.abs() <= 15f64.to_radians() {
+            nd += l * d;
+            nw += l;
+        }
+    }
+    Some(if nw > 0.0 { axis + nd / nw } else { axis })
+}
+
+/// The piece squared to the minimum rotated rectangle's axis or to its walls' axis (`edge_axis`), whichever outline is nearer the piece's own.
 fn snap(p: &Polygon<f64>, s: &Settings) -> MultiPolygon<f64> {
     let keep = || MultiPolygon::new(vec![p.clone()]);
     let pa = p.unsigned_area();
     if pa < s.min_area {
         return keep();
     }
-    let Some(axis) = main_axis(p) else { return keep() };
-    let ext = &p.exterior().0;
-    let open: Vec<[f64; 2]> = ext[..ext.len() - 1].iter().map(|c| [c.x, c.y]).collect();
-    let Some(ring) = snap_ring(&open, axis, s, 1.5) else { return keep() };
-    let mut pts: Vec<Coord<f64>> = ring.iter().map(|c| Coord { x: c[0], y: c[1] }).collect();
-    pts.push(pts[0]);
-    let mut q = Polygon::new(LineString::from(pts), Vec::new());
-    if !q.is_valid() {
-        match make_valid(&MultiPolygon::new(vec![q])).0.into_iter().max_by(|a, b| a.unsigned_area().total_cmp(&b.unsigned_area())) {
-            Some(g) => q = Polygon::new(g.exterior().clone(), Vec::new()),
-            None => return keep(),
+    let mut best: Option<(f64, MultiPolygon<f64>)> = None;
+    for axis in [main_axis(p), edge_axis(p)].into_iter().flatten() {
+        if let Some((q, x)) = snap_to(p, pa, axis, s) {
+            if best.as_ref().is_none_or(|(bx, _)| x < *bx) {
+                best = Some((x, q));
+            }
         }
     }
-    let q = q.simplify(0.05); // drop exactly collinear points
-    let qa = q.unsigned_area();
-    let pm = keep();
-    let qm = MultiPolygon::new(vec![q]);
-    if qa == 0.0 || (qa - pa).abs() > 0.15 * pa || qm.xor(&pm).unsigned_area() > 0.3 * pa {
-        return pm;
-    }
+    let Some((_, qm)) = best else { return keep() };
     if p.interiors().is_empty() {
         return qm;
     }
     let holes = MultiPolygon::new(p.interiors().iter().map(|h| Polygon::new(h.clone(), Vec::new())).collect());
     qm.difference(&holes)
+}
+
+/// The piece's outer ring squared to `axis` and the area of its difference from the piece; None if the snap is not taken.
+fn snap_to(p: &Polygon<f64>, pa: f64, axis: f64, s: &Settings) -> Option<(MultiPolygon<f64>, f64)> {
+    let ext = &p.exterior().0;
+    let open: Vec<[f64; 2]> = ext[..ext.len() - 1].iter().map(|c| [c.x, c.y]).collect();
+    let ring = snap_ring(&open, axis, s, 1.5)?;
+    let mut pts: Vec<Coord<f64>> = ring.iter().map(|c| Coord { x: c[0], y: c[1] }).collect();
+    pts.push(pts[0]);
+    let mut q = Polygon::new(LineString::from(pts), Vec::new());
+    if !q.is_valid() {
+        let g = make_valid(&MultiPolygon::new(vec![q])).0.into_iter().max_by(|a, b| a.unsigned_area().total_cmp(&b.unsigned_area()))?;
+        q = Polygon::new(g.exterior().clone(), Vec::new());
+    }
+    let q = q.simplify(0.05); // drop exactly collinear points
+    let qa = q.unsigned_area();
+    let qm = MultiPolygon::new(vec![q]);
+    let x = qm.xor(&MultiPolygon::new(vec![p.clone()])).unsigned_area();
+    (qa != 0.0 && (qa - pa).abs() <= 0.15 * pa && x <= 0.3 * pa).then_some((qm, x))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -456,7 +516,7 @@ fn snap_ring(c: &[[f64; 2]], axis: f64, s: &Settings, jog: f64) -> Option<Vec<[f
     }
     let mut origin: Vec<[f64; 2]> = groups.iter().map(|g| p[g[0]]).collect();
     if s.chamfer > 0.0 {
-        drop_chamfers(&mut lines, &mut origin, s.chamfer, jog);
+        drop_chamfers(&mut lines, &mut origin, s.chamfer, s.corner, jog);
     }
     let m = lines.len();
     if m < 3 {
@@ -485,9 +545,9 @@ fn snap_ring(c: &[[f64; 2]], axis: f64, s: &Settings, jog: f64) -> Option<Vec<[f
     Some(out.into_iter().map(|v| [v[0] * ca + v[1] * sa, -v[0] * sa + v[1] * ca]).collect())
 }
 
-/// Drop short runs of free edges between an H and a V line (the corner becomes square), and short runs between two parallel lines
-/// less than `jog` apart (merged).
-fn drop_chamfers(lines: &mut Vec<Line>, origin: &mut Vec<[f64; 2]>, chamfer: f64, jog: f64) {
+/// Drop runs of free edges between an H and a V line that are short (< `chamfer`) or are a straight cut of a corner whose walls they shorten
+/// by at most `corner` of their length (the corner becomes square), and short runs between two parallel lines less than `jog` apart (merged).
+fn drop_chamfers(lines: &mut Vec<Line>, origin: &mut Vec<[f64; 2]>, chamfer: f64, corner: f64, jog: f64) {
     let free_length = |l: &Line| match l {
         Line::F(a, b) => (b[0] - a[0]).hypot(b[1] - a[1]),
         _ => 0.0,
@@ -510,17 +570,21 @@ fn drop_chamfers(lines: &mut Vec<Line>, origin: &mut Vec<[f64; 2]>, chamfer: f64
             if k == j && run.len() >= m - 1 {
                 break;
             }
-            if run.iter().map(|&r| free_length(&lines[r])).sum::<f64>() >= chamfer {
-                continue;
-            }
+            let short = run.iter().map(|&r| free_length(&lines[r])).sum::<f64>() < chamfer;
             let (drop, replace) = match (lines[j], lines[k]) {
-                (Line::H(a), Line::H(b)) | (Line::V(a), Line::V(b)) if (a - b).abs() < jog => {
+                (Line::H(a), Line::H(b)) | (Line::V(a), Line::V(b)) if short && (a - b).abs() < jog => {
                     let mut d = run.clone();
                     d.push(k);
                     let mid = (a + b) / 2.0;
                     (d, Some(if matches!(lines[j], Line::H(_)) { Line::H(mid) } else { Line::V(mid) }))
                 }
-                (Line::H(_), Line::V(_)) | (Line::V(_), Line::H(_)) => (run.clone(), None),
+                (Line::H(_), Line::V(_)) | (Line::V(_), Line::H(_))
+                    if short
+                        || small_corner(lines[j], lines[k], [origin[j], origin[run[0]]], [origin[k], origin[(k + 1) % m]], corner)
+                            && straight(&run.iter().map(|&r| origin[r]).chain([origin[k]]).collect::<Vec<_>>(), jog) =>
+                {
+                    (run.clone(), None)
+                }
                 _ => continue,
             };
             if m - drop.len() < 4 {
@@ -536,6 +600,25 @@ fn drop_chamfers(lines: &mut Vec<Line>, origin: &mut Vec<[f64; 2]>, chamfer: f64
             break;
         }
     }
+}
+
+/// Whether the corner of the H / V lines `a` (from a[0] to a[1]) and `b` (from b[0] to b[1]) lengthens each of them by at most `corner`
+/// of its length, beyond the run of free edges from a[1] to b[0] that cuts it.
+fn small_corner(la: Line, lb: Line, a: [[f64; 2]; 2], b: [[f64; 2]; 2], corner: f64) -> bool {
+    let d = |p: [f64; 2], q: [f64; 2]| (q[0] - p[0]).hypot(q[1] - p[1]);
+    intersect(la, lb).is_some_and(|q| d(a[1], q) <= corner * d(a[0], a[1]) && d(q, b[0]) <= corner * d(b[0], b[1]))
+}
+
+/// Whether the run through `points` stays within max(`jog`, 15 % of its chord) of the chord from its first to its last point: a cut corner,
+/// not a step or a wing (which squaring the corner would erase).
+fn straight(points: &[[f64; 2]], jog: f64) -> bool {
+    let ([x0, y0], [x1, y1]) = (points[0], points[points.len() - 1]);
+    let chord = (x1 - x0).hypot(y1 - y0);
+    if chord == 0.0 {
+        return false;
+    }
+    let tol = jog.max(0.15 * chord);
+    points[1..points.len() - 1].iter().all(|&[x, y]| ((x1 - x0) * (y - y0) - (y1 - y0) * (x - x0)).abs() / chord <= tol)
 }
 
 fn intersect(l1: Line, l2: Line) -> Option<[f64; 2]> {
@@ -587,6 +670,75 @@ mod tests {
         let (_, d) = out.iter().find(|(k, _)| *k == 2).unwrap();
         assert_eq!(d.0[0].exterior().0.len(), 17);
         assert!((d.unsigned_area() - PI * 225.0).abs() < 60.0, "{}", d.unsigned_area());
+    }
+
+    #[test]
+    fn a_tilted_building_is_squared_to_its_walls() {
+        // a model outline (18515_309335_301323) whose minimum rotated rectangle is square to the tile (90°) while its walls are at about -6°
+        let c = [
+            (161.0, 0.0), (231.5, 0.0), (231.75, 0.0), (232.75, 3.25), (206.0, 11.25), (199.25, 21.0), (200.5, 32.0), (210.5, 33.75), (215.0, 56.25),
+            (220.0, 114.75), (230.0, 178.25), (230.0, 198.75), (221.75, 201.0), (187.0, 200.75), (179.0, 135.75), (177.0, 98.25), (168.0, 59.75),
+        ];
+        let p = Polygon::new(LineString::from(c.iter().map(|&(x, y)| Coord { x, y }).collect::<Vec<_>>()), Vec::new());
+        assert!((main_axis(&p).unwrap().to_degrees() - 90.0).abs() < 1e-6);
+        let q = snap(&p, &Settings::default());
+        let ring = &q.0[0].exterior().0;
+        let len = |w: &[Coord<f64>]| (w[1] - w[0]).x.hypot((w[1] - w[0]).y);
+        let longest = ring.windows(2).max_by(|a, b| len(a).total_cmp(&len(b))).unwrap();
+        let e = longest[1] - longest[0];
+        let tilt = (e.y.atan2(e.x).to_degrees() + 45.0).rem_euclid(90.0) - 45.0;
+        assert!((tilt + 6.3).abs() < 1.5, "{tilt}");
+    }
+
+    #[test]
+    fn a_wing_at_a_corner_is_not_squared_away() {
+        // H, a wing out past the H line and back, V, H, V: the corner is near enough for `corner`, but the run is not a straight cut
+        let wing = || {
+            let lines = vec![Line::H(0.0), Line::F([80.0, 0.0], [88.0, -12.0]), Line::F([88.0, -12.0], [100.0, 8.0]), Line::V(100.0), Line::H(60.0), Line::V(0.0)];
+            let origin = vec![[0.0, 0.0], [80.0, 0.0], [88.0, -12.0], [100.0, 8.0], [100.0, 60.0], [0.0, 60.0]];
+            (lines, origin)
+        };
+        let (mut lines, mut origin) = wing();
+        drop_chamfers(&mut lines, &mut origin, 6.0, 0.35, 1.5);
+        assert_eq!(lines.len(), 6);
+        // the same corner cut by one straight edge is squared
+        let (mut lines, mut origin) = wing();
+        lines.splice(1..3, [Line::F([80.0, 0.0], [100.0, 8.0])]);
+        origin.remove(2);
+        drop_chamfers(&mut lines, &mut origin, 6.0, 0.35, 1.5);
+        assert_eq!(lines.len(), 4);
+    }
+
+    #[test]
+    fn a_cut_corner_is_squared_and_a_near_circle_is_a_circle() {
+        let (h, w) = (128, 128);
+        let mut labels = vec![0i32; h * w];
+        rect(&mut labels, w, 1, 10, 50, 10, 70);
+        for r in 10..50 {
+            for c in 10..70 {
+                if (r - 10) + (69 - c) < 8 {
+                    labels[r * w + c] = 0; // an 8 px chamfer, longer than `chamfer`
+                }
+            }
+        }
+        for r in 0..h {
+            for c in 0..w {
+                if ((r as f64 - 90.0) / 14.0).powi(2) + ((c as f64 - 90.0) / 15.0).powi(2) < 1.0 {
+                    labels[r * w + c] = 2; // minor / major 0.93
+                }
+            }
+        }
+        let out = outlines(&labels, h, w, &Settings::default());
+        let (_, b) = out.iter().find(|(k, _)| *k == 1).unwrap();
+        assert_eq!(b.0[0].exterior().0.len(), 5, "{:?}", b.0[0].exterior());
+        let (_, d) = out.iter().find(|(k, _)| *k == 2).unwrap();
+        assert_eq!(d.0[0].exterior().0.len(), 17, "{:?}", d.0[0].exterior());
+        let ring = &d.0[0].exterior().0[..16];
+        let (cx, cy) = (ring.iter().map(|c| c.x).sum::<f64>() / 16.0, ring.iter().map(|c| c.y).sum::<f64>() / 16.0);
+        let radii: Vec<f64> = ring.iter().map(|c| (c.x - cx).hypot(c.y - cy)).collect();
+        let (lo, hi) = radii.iter().fold((f64::MAX, 0f64), |(lo, hi), &r| (lo.min(r), hi.max(r)));
+        assert!(hi - lo < 1e-6, "{radii:?}");
+        assert!((d.unsigned_area() - PI * 210.0).abs() < 60.0, "{}", d.unsigned_area());
     }
 
     #[test]

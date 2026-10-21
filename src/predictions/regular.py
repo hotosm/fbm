@@ -1,6 +1,7 @@
 """Regular outlines for a label map: sub-pixel walls, simplified, edges snapped square to each building's axis; round huts stay round.
 
-The pipeline runs the Rust port (rust/src/regular.rs, through predictions.geo); this is the reference it was ported from. `Settings` is what both take.
+The pipeline runs the Rust port (rust/src/regular.rs, through predictions.geo); this is the reference it was ported from. `Settings` is what both take. The port has since
+squared larger diagonal corners (`corner`), made near-circular huts circles (`round_aspect`) and also tries the walls' own axis when squaring; this reference ignores those.
 
 The T5 recipe of outputs/watershed_regular (2026-10-15), with a stricter round guard:
 
@@ -38,10 +39,12 @@ class Settings:
     tolerance: float = 6.0
     snap_deg: float = 25.0
     chamfer: float = 6.0
+    corner: float = 0.35  # a diagonal corner is squared when the walls it cuts are lengthened by at most this share of their length
     max_move: float = 3.0
     round_circ: float = 0.85  # 0.8 / 0.86 made 8 % of the benchmark's buildings round, mostly square ones; this makes 2 %
     round_rect: float = 0.84
     round_fit: float = 0.9  # T5 used 0.85, which turned too many square-ish buildings into ellipses
+    round_aspect: float = 0.8  # a round hut whose ellipse's minor / major axis is at least this becomes a circle
     round_n: int = 16
     min_area: float = 4.0  # px²: smaller pieces are dropped
 

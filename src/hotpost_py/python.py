@@ -31,7 +31,7 @@ def flow_settings(d: dict) -> instances.Settings:
 def regular_settings(d: dict) -> regular.Settings:
     """regular.Settings from a dict with its field names (the defaults for the ones left out)"""
     s = regular.Settings()
-    keys = ("sigma", "up", "tolerance", "snap_deg", "chamfer", "max_move", "round_circ", "round_rect", "round_fit", "round_n", "min_area")
+    keys = ("sigma", "up", "tolerance", "snap_deg", "chamfer", "corner", "max_move", "round_circ", "round_rect", "round_fit", "round_aspect", "round_n", "min_area")
     return regular.Settings(**{k: get(d, k, getattr(s, k)) for k in keys})
 
 
@@ -49,7 +49,7 @@ def square(shape: tuple) -> tuple[int, int]:
 def regular_defaults() -> dict:
     """The default regular.Settings, as a dict."""
     s = regular.Settings()
-    return {k: getattr(s, k) for k in ("sigma", "tolerance", "snap_deg", "chamfer", "max_move", "round_circ", "round_rect", "round_fit", "min_area", "up", "round_n")}
+    return {k: getattr(s, k) for k in ("sigma", "tolerance", "snap_deg", "chamfer", "corner", "max_move", "round_circ", "round_rect", "round_fit", "round_aspect", "min_area", "up", "round_n")}
 
 
 def vectorise_maps(maps: np.ndarray, x: int, y: int, z: int, flow: dict, regularise: dict | None, simplify_px: float = 1.0, min_hole_px: float = 2.0) -> Found:

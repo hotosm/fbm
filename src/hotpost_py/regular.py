@@ -4,10 +4,13 @@ building's axis; round huts stay round.
 1. Each instance's indicator is blurred (`sigma`), upsampled `up` times and the argmax against a 0.5 background taken. Its outlines are an
    exact sub-pixel coverage: touching neighbours share their wall vertices. Pieces under `min_area` are dropped.
 2. Round instances (circularity >= `round_circ` and area / minimum rotated rectangle <= `round_rect`) become a `round_n`-gon of the
-   ellipse with their second moments when it has IoU >= `round_fit` with the outline; else they are squared like the rest.
+   ellipse with their second moments when it has IoU >= `round_fit` with the outline, the circle of its area when its minor / major
+   axis is >= `round_aspect`; else they are squared like the rest.
 3. The rest: the coverage simplification of polygons.py at `tolerance`, then every edge within `snap_deg` of the polygon's main axis or
-   its perpendicular is made exactly parallel to it, runs of diagonal edges shorter than `chamfer` px at a corner are dropped, and corners
-   are re-intersected. A snap that moves a corner more than `max_move` px, changes the area by > 15 % or the shape by > 30 % is not taken.
+   its perpendicular is made exactly parallel to it, runs of diagonal edges at a corner are dropped when shorter than `chamfer` px or when
+   the walls they cut need lengthening by at most `corner` of their length to meet (and are a straight cut), and corners are re-intersected.
+   A snap that moves a corner more than `max_move` px, changes the area by > 15 % or the shape by > 30 % is not taken. The main axis is
+   tried twice, from the minimum rotated rectangle and from the walls' directions; the snap nearer the polygon wins.
 4. Overlaps are removed, round huts first, then larger first.
 
 Lengths are px of a 512-px tile and scaled to the label map's grid. Coordinates are pixels, x right, y down. Steps 1-3 up to the
@@ -15,6 +18,7 @@ snapping are the Rust's arithmetic in the same order (the sub-pixel cover and th
 (union, difference, xor, make_valid) are GEOS here and i_overlay in Rust, so the outlines agree to float precision, not bit for bit.
 """
 
+import itertools
 import math
 from dataclasses import dataclass, replace
 
@@ -34,10 +38,12 @@ class Settings:
     tolerance: float = 6.0
     snap_deg: float = 25.0
     chamfer: float = 6.0
+    corner: float = 0.35  # a diagonal corner is squared when the walls it cuts are lengthened by at most this share of their length
     max_move: float = 3.0
     round_circ: float = 0.85
     round_rect: float = 0.84
     round_fit: float = 0.9
+    round_aspect: float = 0.8  # a round hut whose ellipse's minor / major axis is at least this becomes a circle
     round_n: int = 16
     min_area: float = 4.0  # px²: smaller pieces are dropped
 
@@ -243,18 +249,21 @@ def is_round(g: Polygon, s: Settings) -> bool:
 
 
 def ellipse(g: Polygon, s: Settings) -> Polygon | None:
-    """The ellipse with the outline's area moments, as a round_n-gon, if it fits the outline (IoU >= round_fit)."""
-    e = moment_ellipse(list(g.exterior.coords), s.round_n)
-    if e is None:
+    """The ellipse with the outline's area moments, as a round_n-gon, if it fits the outline (IoU >= round_fit); then the circle of its
+    area instead when it is nearly one (minor / major axis >= round_aspect)."""
+    m = moments(list(g.exterior.coords))
+    if m is None:
         return None
+    e = ngon(*m, s.round_n)
     union = geo.unsigned_area(geo.union(e, g))
-    if geo.is_valid(e) and union > 0 and geo.unsigned_area(geo.intersection(e, g)) / union >= s.round_fit:
-        return e
-    return None
+    if not (geo.is_valid(e) and union > 0 and geo.unsigned_area(geo.intersection(e, g)) / union >= s.round_fit):
+        return None
+    cx, cy, ea, eb, _ = m
+    return ngon(cx, cy, math.sqrt(ea * eb), math.sqrt(ea * eb), 0.0, s.round_n) if eb >= s.round_aspect * ea else e
 
 
-def moment_ellipse(r: list, n: int) -> Polygon | None:
-    """The ellipse whose area and second moments are those of the ring's region (a disc's own), as an n-gon."""
+def moments(r: list) -> tuple[float, float, float, float, float] | None:
+    """The ellipse whose area and second moments are those of the ring's region (a disc's own): its centre, semi-axes and angle."""
     if len(r) < 6:
         return None
     a = cx = cy = sxx = syy = sxy = 0.0
@@ -278,8 +287,12 @@ def moment_ellipse(r: list, n: int) -> Polygon | None:
     l1, l2 = mean + d, mean - d
     if l2 <= 0:
         return None
-    ea, eb = 2.0 * math.sqrt(l1), 2.0 * math.sqrt(l2)  # a solid ellipse's variance along a semi-axis is axis² / 4
-    th = 0.5 * math.atan2(2.0 * mxy, mxx - myy)
+    # a solid ellipse's variance along a semi-axis is axis² / 4
+    return cx, cy, 2.0 * math.sqrt(l1), 2.0 * math.sqrt(l2), 0.5 * math.atan2(2.0 * mxy, mxx - myy)
+
+
+def ngon(cx: float, cy: float, ea: float, eb: float, th: float, n: int) -> Polygon:
+    """The ellipse with centre (cx, cy), semi-axes ea, eb and angle th as an n-gon."""
     st, ct = geo.sincos(th)
     pts = []
     for i in range(n):
@@ -300,32 +313,73 @@ def main_axis(p: Polygon) -> float | None:
     return math.atan2(e[1], e[0])
 
 
+def edge_axis(p: Polygon) -> float | None:
+    """The axis of the walls: the length-weighted mean edge direction mod 90°, then that of the edges within 15° of it (so diagonal edges don't
+    pull it). Where steps or a ragged side make the minimum rotated rectangle square to the tile, this still follows the walls."""
+    c = list(p.exterior.coords)
+    edges = []
+    for (x0, y0), (x1, y1) in itertools.pairwise(c):
+        dx, dy = x1 - x0, y1 - y0
+        length = geo.hypot(dx, dy)
+        if length > 0:
+            edges.append((math.atan2(dy, dx), length))
+    sx = sy = sw = 0.0
+    for a, length in edges:
+        sx += length * math.cos(4.0 * a)
+        sy += length * math.sin(4.0 * a)
+        sw += length
+    if sw == 0 or geo.hypot(sx, sy) < 1e-9 * sw:
+        return None
+    axis = math.atan2(sy, sx) / 4.0
+    nd = nw = 0.0
+    for a, length in edges:
+        d = (a - axis + math.pi / 4) % (math.pi / 2) - math.pi / 4  # the edge's deviation from the axis, mod 90°
+        if abs(d) <= math.radians(15.0):
+            nd += length * d
+            nw += length
+    return axis + nd / nw if nw > 0 else axis
+
+
 def snap(p: Polygon, s: Settings) -> MultiPolygon:
+    """The piece squared to the minimum rotated rectangle's axis or to its walls' axis (`edge_axis`), whichever outline is nearer the piece's own."""
     keep = MultiPolygon([p])
     pa = geo.polygon_area(p)
     if pa < s.min_area:
         return keep
-    axis = main_axis(p)
-    if axis is None:
+    best = None
+    for axis in (main_axis(p), edge_axis(p)):
+        if axis is None:
+            continue
+        r = snap_to(p, pa, axis, s)
+        if r is not None and (best is None or r[1] < best[1]):
+            best = r
+    if best is None:
         return keep
-    ring = snap_ring(list(p.exterior.coords)[:-1], axis, s, 1.5)
-    if ring is None:
-        return keep
-    q = Polygon(ring + ring[:1])
-    if not geo.is_valid(q):
-        parts = list(make_valid(q).geoms)
-        if not parts:
-            return keep
-        q = Polygon(max(parts, key=geo.polygon_area).exterior)
-    q = geo.simplify(q, 0.05)  # drop exactly collinear points
-    qa = geo.polygon_area(q)
-    qm = MultiPolygon([q])
-    if qa == 0 or abs(qa - pa) > 0.15 * pa or geo.unsigned_area(geo.xor(qm, keep)) > 0.3 * pa:
-        return keep
+    qm = best[0]
     if not p.interiors:
         return qm
     holes = MultiPolygon([Polygon(h) for h in p.interiors])
     return geo.difference(qm, holes)
+
+
+def snap_to(p: Polygon, pa: float, axis: float, s: Settings) -> tuple[MultiPolygon, float] | None:
+    """The piece's outer ring squared to `axis` and the area of its difference from the piece; None if the snap is not taken."""
+    ring = snap_ring(list(p.exterior.coords)[:-1], axis, s, 1.5)
+    if ring is None:
+        return None
+    q = Polygon(ring + ring[:1])
+    if not geo.is_valid(q):
+        parts = list(make_valid(q).geoms)
+        if not parts:
+            return None
+        q = Polygon(max(parts, key=geo.polygon_area).exterior)
+    q = geo.simplify(q, 0.05)  # drop exactly collinear points
+    qa = geo.polygon_area(q)
+    qm = MultiPolygon([q])
+    x = geo.unsigned_area(geo.xor(qm, MultiPolygon([p])))
+    if qa == 0 or abs(qa - pa) > 0.15 * pa or x > 0.3 * pa:
+        return None
+    return qm, x
 
 
 # a line of the snapped ring: ("H", y), ("V", x) or ("F", a, b) (free, through a and b)
@@ -375,7 +429,7 @@ def snap_ring(c: list, axis: float, s: Settings, jog: float) -> list | None:
         lines.append(("H", mean(1)) if kind[g[0]] == 0 else ("V", mean(0)) if kind[g[0]] == 1 else ("F", p[g[0]], p[(g[-1] + 1) % n]))
     origin = [p[g[0]] for g in groups]
     if s.chamfer > 0:
-        lines, origin = drop_chamfers(lines, origin, s.chamfer, jog)
+        lines, origin = drop_chamfers(lines, origin, s.chamfer, s.corner, jog)
     m = len(lines)
     if m < 3:
         return None
@@ -395,9 +449,9 @@ def snap_ring(c: list, axis: float, s: Settings, jog: float) -> list | None:
     return [(v[0] * ca + v[1] * sa, -v[0] * sa + v[1] * ca) for v in out]
 
 
-def drop_chamfers(lines: list, origin: list, chamfer: float, jog: float) -> tuple[list, list]:
-    """Drop short runs of free edges between an H and a V line (the corner becomes square), and short runs between two parallel lines
-    less than `jog` apart (merged)."""
+def drop_chamfers(lines: list, origin: list, chamfer: float, corner: float, jog: float) -> tuple[list, list]:
+    """Drop runs of free edges between an H and a V line that are short (< `chamfer`) or are a straight cut of a corner whose walls they shorten
+    by at most `corner` of their length (the corner becomes square), and short runs between two parallel lines less than `jog` apart (merged)."""
 
     def free_length(line) -> float:
         return geo.hypot(line[2][0] - line[1][0], line[2][1] - line[1][1]) if line[0] == "F" else 0.0
@@ -418,12 +472,14 @@ def drop_chamfers(lines: list, origin: list, chamfer: float, jog: float) -> tupl
             total = 0.0
             for r in run:
                 total += free_length(lines[r])
-            if total >= chamfer:
-                continue
             a, b = lines[j], lines[k]
-            if a[0] == b[0] and a[0] in "HV" and abs(a[1] - b[1]) < jog:
+            if total < chamfer and a[0] == b[0] and a[0] in "HV" and abs(a[1] - b[1]) < jog:
                 drop, replace_ = run + [k], (a[0], (a[1] + b[1]) / 2.0)
-            elif {a[0], b[0]} == {"H", "V"}:
+            elif {a[0], b[0]} == {"H", "V"} and (
+                total < chamfer
+                or small_corner(a, b, origin[j], origin[run[0]], origin[k], origin[(k + 1) % m], corner)
+                and straight([origin[r] for r in run] + [origin[k]], jog)
+            ):
                 drop, replace_ = run, None
             else:
                 continue
@@ -436,6 +492,28 @@ def drop_chamfers(lines: list, origin: list, chamfer: float, jog: float) -> tupl
             changed = True
             break
     return lines, origin
+
+
+def small_corner(a, b, a0, a1, b0, b1, corner: float) -> bool:
+    """Whether the corner of the H / V lines `a` (from a0 to a1) and `b` (from b0 to b1) lengthens each of them by at most `corner` of its
+    length, beyond the run of free edges from a1 to b0 that cuts it."""
+    q = intersect(a, b)
+    if q is None:
+        return False
+    return geo.hypot(q[0] - a1[0], q[1] - a1[1]) <= corner * geo.hypot(a1[0] - a0[0], a1[1] - a0[1]) and geo.hypot(
+        q[0] - b0[0], q[1] - b0[1]
+    ) <= corner * geo.hypot(b1[0] - b0[0], b1[1] - b0[1])
+
+
+def straight(points: list, jog: float) -> bool:
+    """Whether the run through `points` stays within max(`jog`, 15 % of its chord) of the chord from its first to its last point: a cut corner,
+    not a step or a wing (which squaring the corner would erase)."""
+    (x0, y0), (x1, y1) = points[0], points[-1]
+    chord = geo.hypot(x1 - x0, y1 - y0)
+    if chord == 0:
+        return False
+    tol = max(jog, 0.15 * chord)
+    return all(abs((x1 - x0) * (y - y0) - (y1 - y0) * (x - x0)) / chord <= tol for x, y in points[1:-1])
 
 
 def intersect(l1, l2) -> tuple[float, float] | None:
