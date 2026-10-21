@@ -21,9 +21,13 @@ PATCH = 16  # px of one token of the ViT
 VIT = "facebook/dinov3-vits16-pretrain-lvd1689m"  # gated: the HF token must have accepted the licence
 TAPS = (2, 5, 8, 11)  # the blocks of the ViT whose output goes to the decoder
 DIM = 384  # channels of the ViT
-ENCODERS = {  # --encoder: the ViT on the hub, the blocks that are tapped, and its channels; both web-trained, so ImageNet's MEAN, STD
+ENCODERS = {  # --encoder: the backbone on the hub, the blocks (ConvNeXt: stages) that are tapped by default, and the channels of each tap
     "vits16": (VIT, TAPS, DIM),
     "vitl16": ("facebook/dinov3-vitl16-pretrain-lvd1689m", (5, 11, 17, 23), 1024),
+    "vits16plus": ("facebook/dinov3-vits16plus-pretrain-lvd1689m", TAPS, DIM),  # 29M, gated SiLU MLP
+    # distilled ConvNeXts: stages at strides 8, 16, 32 (96/192/384/768 channels per stage), brought to the stride-16 grid
+    "convnext-tiny": ("facebook/dinov3-convnext-tiny-pretrain-lvd1689m", (1, 2, 3), (96, 192, 384, 768)),
+    "convnext-small": ("facebook/dinov3-convnext-small-pretrain-lvd1689m", (1, 2, 3), (96, 192, 384, 768)),
 }
 
 
@@ -59,8 +63,23 @@ class Config:
     weight_decay: float = option(1e-4, "the weight decay of AdamW (decoupled: each step shrinks the weights by lr x this)")
     decoder_hidden: int = option(128, "channels of the decoder's trunk, where the ViT's layers are fused: a multiple of 32 (128 in the published models)")
     decoder_fine: int = option(2, "multiplier of the channels at 1/4, 1/2 and full size: 1, 2 (the wide decoder of v0.4-lr-wide) or 4")
-    encoder: str = option("vits16", "the frozen DINOv3 ViT: vits16 (21M parameters, the published models), or vitl16 (300M)")
-    img_size: int = option(512, "px; the images are this large when the ViT sees them (a multiple of 16)")
+    encoder: str = option(
+        "vits16", "the frozen DINOv3: vits16 (21M parameters, the published models), vitl16 (300M), vits16plus (29M), convnext-tiny (28M), convnext-small (50M)"
+    )
+    img_size: int = option(512, "px; the size of the decoder's output and the targets (and of what the ViT sees, unless --vit-size)")
+    vit_size: int = option(0, "px the ViT sees (a multiple of 16), the image resized from --img-size; 0 = --img-size. 384 = 0.56x the tokens of 512")
+    taps: str = option(
+        "", "the blocks (ConvNeXt: stages) whose output goes to the decoder, joined with a comma, e.g. 2,5,8; the blocks after the last are"
+        " not run (a truncated ViT); empty = the encoder's default"
+    )
+    token_pool: int = option(-1, "ViT block after which the patch tokens are 2x2 average-pooled (4x fewer for the later blocks); -1 = none")
+    decoder_trunk: int = option(2, "ConvBlocks in the decoder's trunk after the fusion")
+    decoder_fusion: str = option("blocks", "how the taps are fused: blocks (a ConvBlock after each tap), or sum (the projections summed, one ConvBlock)")
+    decoder_conv: str = option("full", "the decoder's 3x3 convs: full, or dw (depthwise-separable: a depthwise 3x3 and a 1x1)")
+    decoder_norm: str = option("gn", "the decoder's norm: gn (GroupNorm), or bn (BatchNorm, folded into the convs for inference)")
+    decoder_act: str = option("gelu", "the decoder's activation: gelu or relu")
+    decoder_convs: int = option(2, "3x3 convs per ConvBlock: 2, or 1")
+    decoder_out: str = option("full", "full: the last stage (final_up) at --img-size; half: no final_up, the logits at half size upsampled bilinearly")
     limit: int = option(0, "the first N tiles of each split, for a smoke test; 0 = all")
     border_radius: float = option(2.0, "px; the border target falls from 1 on the outline to 0 this far away, on both sides")
     interior_margin: float = option(1.0, "px; the interior target stops this far inside the outline")
@@ -104,7 +123,15 @@ class Config:
         if self.decoder_hidden < 32 or self.decoder_hidden % 32 or self.decoder_fine not in (1, 2, 4) or self.weight_decay < 0:  # GroupNorm's 32 groups
             raise ValueError("decoder-hidden must be a multiple of 32, decoder-fine 1, 2 or 4, and weight-decay at least 0")
         if self.encoder not in ENCODERS:
-            raise ValueError("encoder must be vits16 or vitl16")
+            raise ValueError(f"encoder must be one of {', '.join(ENCODERS)}")
+        if self.vit_size % PATCH or (self.vit_size and self.vit_size > self.img_size):
+            raise ValueError(f"vit-size must be 0 or a multiple of {PATCH} up to img-size")
+        if self.decoder_fusion not in ("blocks", "sum") or self.decoder_conv not in ("full", "dw") or self.decoder_norm not in ("gn", "bn"):
+            raise ValueError("decoder-fusion must be blocks or sum, decoder-conv full or dw, decoder-norm gn or bn")
+        if self.decoder_act not in ("gelu", "relu") or self.decoder_out not in ("full", "half") or self.decoder_convs not in (1, 2) or self.decoder_trunk < 0:
+            raise ValueError("decoder-act must be gelu or relu, decoder-out full or half, decoder-convs 1 or 2, decoder-trunk at least 0")
+        if self.token_pool >= 0 and (self.encoder.startswith("convnext") or self.token_pool >= max(self.tap_blocks) or (self.vit_px // PATCH) % 2):
+            raise ValueError("token-pool needs a ViT, a block before the last tap, and an even grid")
 
     @property
     def torch_device(self) -> "torch.device":
@@ -113,9 +140,35 @@ class Config:
         return torch.device(self.device or ("cuda" if torch.cuda.is_available() else "cpu"))
 
     @property
+    def vit_px(self) -> int:
+        """px the backbone sees."""
+        return self.vit_size or self.img_size
+
+    @property
+    def tap_blocks(self) -> tuple[int, ...]:
+        return tuple(int(t) for t in self.taps.split(",")) if self.taps else ENCODERS[self.encoder][1]
+
+    @property
     def grid(self) -> int:
-        """Tokens per side of the ViT's output."""
-        return self.img_size // PATCH
+        """Tokens per side of the ViT's output (ConvNeXt: of its stride-16 stage)."""
+        return self.vit_px // PATCH
+
+    def decoder_kwargs(self) -> dict[str, Any]:
+        """The Decoder's architecture, as written to config.json (the prediction code reads it back from there)."""
+        return decoder_kwargs(vars(self))
+
+
+def decoder_kwargs(cfg: dict[str, Any]) -> dict[str, Any]:
+    """The Decoder's knobs from a config.json; a key a published (older) config does not have takes the default of before."""
+    return {
+        "trunk": cfg.get("decoder_trunk", 2),
+        "fusion": cfg.get("decoder_fusion", "blocks"),
+        "conv": cfg.get("decoder_conv", "full"),
+        "norm": cfg.get("decoder_norm", "gn"),
+        "act": cfg.get("decoder_act", "gelu"),
+        "convs": cfg.get("decoder_convs", 2),
+        "out_scale": cfg.get("decoder_out", "full"),
+    }
 
 
 def _or_none(kind: Any) -> Any:

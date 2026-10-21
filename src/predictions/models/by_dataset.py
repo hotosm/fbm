@@ -19,6 +19,21 @@ from predictions.geo import Vectorised, vectorise_maps
 from predictions.model import Instances, Prediction, PredictionModel, register
 from predictions.models._common import Weights, fetch, git_commit
 
+def run_config(weights: Weights) -> dict:
+    """The config.json the training run uploaded next to its dinov3_decoder.pt (train-hot writes it, cli.py), or {} when there is none."""
+    if weights.repo == "unpublished":
+        path = weights.path.with_name("config.json")
+        return json.loads(path.read_text()) if path.exists() else {}
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import EntryNotFoundError
+
+    try:
+        name = f"{weights.subfolder}/config.json" if weights.subfolder else "config.json"
+        return json.loads(Path(hf_hub_download(weights.repo, name, revision=weights.revision)).read_text())
+    except EntryNotFoundError:
+        return {}
+
+
 INSTANCES_RS = Path(__file__).resolve().parents[3] / "rust" / "src" / "instances.rs"  # the Rust port of postprocess_vector that `polygons` runs
 
 
@@ -33,13 +48,14 @@ class ByDataset(PredictionModel):
     grid = 512  # the decoder's output size: the maps are reduced to SIZE for the file, the buildings are found on the full maps
     vector_work = (2, 3)  # `work` is the decoder's maps as they are
 
-    def __init__(self, weights: Weights, flow: postprocess_vector.Settings = postprocess_vector.DEFAULT, encoder: str = "vits16"):
+    def __init__(self, weights: Weights, flow: postprocess_vector.Settings = postprocess_vector.DEFAULT, encoder: str | None = None):
         self.weights, self.flow, self.encoder = weights, flow, encoder
 
     @classmethod
     def add_arguments(cls, parser: argparse.ArgumentParser) -> None:
         parser.add_argument("--threshold", action="append", default=[], metavar="NAME=VALUE", help="a setting of the vector watershed, e.g. footprint_interior=0.38; repeat for several")
-        parser.add_argument("--encoder", choices=("vits16", "vitl16"), default="vits16", help="the frozen DINOv3 the decoder was trained on (train-hot --encoder)")
+        parser.add_argument("--encoder", choices=("vits16", "vitl16", "vits16plus", "convnext-tiny", "convnext-small"), default=None,
+                            help="the frozen DINOv3 the decoder was trained on (train-hot --encoder); default: the run's config.json, else vits16")
         parser.add_argument("--weights", required=True, help="the decoder: a file, or hub:<org>/<repo>/<path>[@revision], e.g. hub:LundAISociety/dinov3-building-segmenter-by-dataset/v1/dinov3_decoder.pt")
 
     @classmethod
@@ -53,21 +69,33 @@ class ByDataset(PredictionModel):
 
         self._torch, self._net = torch, net
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"))
-        self.vit = net.load_vit(self.device, self.encoder)
+        cfg = run_config(self.weights)  # the training run's config.json next to the weights: the architecture; {} for the older models without one
+        self.encoder = self.encoder or cfg.get("encoder", "vits16")
+        _, default_taps, self.dim = net.ENCODERS[self.encoder]
+        self.taps = tuple(int(t) for t in cfg["taps"].split(",")) if cfg.get("taps") else default_taps
+        self.out_size = cfg.get("img_size", 512)  # the decoder's output
+        self.vit_size = cfg.get("vit_size") or self.out_size  # what the backbone sees
+        self.token_pool = cfg.get("token_pool", -1)
+        self.vit = net.load_vit(self.device, self.encoder, self.taps)  # a ViT without the blocks after the last tap
         state = torch.load(self.weights.path, map_location=self.device)
-        _, self.taps, self.dim = net.ENCODERS[self.encoder]
-        assert state["projections.0.weight"].shape[1] == self.dim, f"the decoder takes {state['projections.0.weight'].shape[1]} channels, {self.encoder} has {self.dim}: pass --encoder"
-        self.decoder = net.Decoder.from_state(state).to(self.device).eval()  # its widths read from the weights
+        first = self.dim if isinstance(self.dim, int) else self.dim[self.taps[0]]
+        assert state["projections.0.weight"].shape[1] == first, f"the decoder takes {state['projections.0.weight'].shape[1]} channels, {self.encoder} has {first}: pass --encoder"
+        self.decoder = net.Decoder.from_state(state, cfg).to(self.device).eval().fold_norms()  # widths from the weights, the rest from config.json
 
     def predict(self, tiles: np.ndarray) -> Prediction:
         torch, net = self._torch, self._net
         F = torch.nn.functional
-        size = self.grid
+        size = self.out_size
         with torch.no_grad(), torch.autocast(self.device.type, torch.bfloat16):
             x = torch.from_numpy(tiles).to(self.device).permute(0, 3, 1, 2).float() / 255
             xn = net.normalise(F.interpolate(x, size=(size, size), mode="bilinear", align_corners=False))
-            features = net.encode(self.vit, xn, size // 16, self.taps, self.dim)
-            p = torch.sigmoid(self.decoder(features.to(torch.bfloat16), (size, size), xn).float())
+            # as in training (Networks.logits): the backbone sees the image at img_size resized to vit_size
+            xs = xn if self.vit_size == size else F.interpolate(xn, size=(self.vit_size,) * 2, mode="bilinear", align_corners=False)
+            features = net.encode(self.vit, xs, self.vit_size // 16, self.taps, self.dim, self.token_pool)
+            features = features.to(torch.bfloat16) if isinstance(features, torch.Tensor) else [f.to(torch.bfloat16) for f in features]
+            p = torch.sigmoid(self.decoder(features, (size, size), xn).float())
+        if size != self.grid:  # a model trained with --img-size 256: the watershed and the file expect self.grid (512) px maps
+            p = F.interpolate(p, size=(self.grid, self.grid), mode="bilinear", align_corners=False)
         # 2x2 mean for the interior, max for the thin perimeter; the third slot is 1 minus the length of the vector inside buildings, its square root
         # spread out so the weak pull of a dark roof still shows
         length = ((p[:, 2:3] * 2 - 1) ** 2 + (p[:, 3:4] * 2 - 1) ** 2).sqrt().clamp(max=1)
@@ -90,7 +118,7 @@ class ByDataset(PredictionModel):
         return {
             "repo": w.repo,
             "revision": w.revision,
-            "description": f"DINOv3 {'ViT-L/16' if self.encoder == 'vitl16' else 'ViT-S/16'} + decoder trained on one dataset version" + (f" ({w.subfolder})" if w.subfolder else ""),
+            "description": f"DINOv3 {self.encoder} + decoder trained on one dataset version" + (f" ({w.subfolder})" if w.subfolder else ""),
             "postprocess": json.dumps({"file": "rust/src/instances.rs", "commit": git_commit(INSTANCES_RS), "repo": "lundaisociety/dataset-hot", "watershed": "vector", "thresholds": asdict(self.flow)}),
             "score": "mean interior probability inside the instance",
         }

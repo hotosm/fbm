@@ -282,8 +282,11 @@ T_RUN = time.time()
 EXIT_SLOW_HOST = 3  # of train_worker.py: this machine trains much slower than a healthy one with its GPU
 MAX_PODS = 3  # pods one run may use: a slow or vanished one is replaced, and the job goes on from the last finished epoch
 HEALTHY_SPS = {"NVIDIA GeForce RTX 3090": 149, "NVIDIA GeForce RTX 4090": 229, "NVIDIA GeForce RTX 5090": 300}  # training samples/s of healthy pods with HEALTHY_RECIPE (2026-10-12). a bad host once trained at 0.3x; the windows cost the loader about twice what a tile did, so a healthy pod with few CPUs can be slower than the GPU is
-HEALTHY_RECIPE = ("vits16", 128, 1, 512, 32)  # what HEALTHY_SPS was measured with: the narrow decoder. the wide trunk (--decoder-hidden 256) trains at about half of it, so the table alone replaced healthy pods
-def recipe(cfg: dict) -> tuple: return tuple(cfg.get(k) for k in ("encoder", "decoder_hidden", "decoder_fine", "img_size", "batch_size"))  # what decides samples/s on a given GPU
+RECIPE_DEFAULTS = {"vit_size": 0, "taps": "", "token_pool": -1, "decoder_trunk": 2, "decoder_fusion": "blocks", "decoder_conv": "full", "decoder_norm": "gn",
+                   "decoder_act": "gelu", "decoder_convs": 2, "decoder_out": "full"}  # the architecture knobs older config.jsons don't have, at what they were then
+HEALTHY_RECIPE = ("vits16", 128, 1, 512, 32, *RECIPE_DEFAULTS.values())  # what HEALTHY_SPS was measured with: the narrow decoder. the wide trunk (--decoder-hidden 256) trains at about half of it, so the table alone replaced healthy pods
+def recipe(cfg: dict) -> tuple:  # what decides samples/s on a given GPU
+    return (*(cfg.get(k) for k in ("encoder", "decoder_hidden", "decoder_fine", "img_size", "batch_size")), *(cfg.get(k, d) for k, d in RECIPE_DEFAULTS.items()))
 
 def expected_sps(gpu: str) -> float | None:
     """samples/s of a healthy pod with this GPU on this run's recipe: the median over earlier runs of it on that GPU (their out/perf.jsonl), else HEALTHY_SPS when the recipe is the one it was measured with; None when unknown"""

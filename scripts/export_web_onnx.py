@@ -45,19 +45,34 @@ class Layers(tuple):
 
 
 class Full(nn.Module):
-    def __init__(self, vit, decoder):
+    def __init__(self, vit, decoder, cfg: dict | None = None):
+        """`cfg`: the run's config.json (img_size, vit_size, taps, token_pool, encoder); {} = the published 512 px, taps 2,5,8,11 model."""
         super().__init__()
+        cfg = cfg or {}
         self.vit, self.decoder = vit, decoder
+        self.out = cfg.get("img_size", 512)
+        self.vit_size = cfg.get("vit_size") or self.out
+        _, default_taps, self.dim = net.ENCODERS[cfg.get("encoder", "vits16")]
+        self.taps = tuple(int(t) for t in cfg["taps"].split(",")) if cfg.get("taps") else default_taps
+        self.token_pool = cfg.get("token_pool", -1)
         self.register_buffer("mean", torch.tensor(net.MEAN).view(1, 3, 1, 1))
         self.register_buffer("std", torch.tensor(net.STD).view(1, 3, 1, 1))
 
     def forward(self, image):
         x = image.permute(0, 3, 1, 2).to(self.mean.dtype) / 255
-        xn = (F.interpolate(x, size=(512, 512), mode="bilinear", align_corners=False) - self.mean) / self.std
-        hidden = self.vit(pixel_values=xn, output_hidden_states=True).hidden_states
-        g = 512 // 16
-        feats = Layers(self.vit.norm(hidden[i + 1])[:, 1 + net.REGISTERS :].reshape(1, g, g, net.DIM).permute(0, 3, 1, 2) for i in net.TAPS)
-        p = torch.sigmoid(self.decoder(feats, (512, 512), xn))
+        n = self.out
+        xn = (F.interpolate(x, size=(n, n), mode="bilinear", align_corners=False) - self.mean) / self.std
+        xs = xn if self.vit_size == n else F.interpolate(xn, size=(self.vit_size,) * 2, mode="bilinear", align_corners=False)
+        g = self.vit_size // 16
+        if isinstance(self.dim, int) and self.token_pool < 0:
+            hidden = self.vit(pixel_values=xs, output_hidden_states=True).hidden_states  # a truncated ViT (load_vit) has only the blocks up to the last tap
+            feats = Layers(self.vit.norm(hidden[i + 1])[:, 1 + net.REGISTERS :].reshape(1, g, g, self.dim).permute(0, 3, 1, 2) for i in self.taps)
+        else:  # token pooling or a ConvNeXt: the training's encode, as a list (no 5-d stack)
+            out = net.encode(self.vit, xs, g, self.taps, self.dim, self.token_pool)
+            feats = Layers(out.unbind(1) if isinstance(out, torch.Tensor) else out)
+        p = torch.sigmoid(self.decoder(feats, (n, n), xn))
+        if n != 512:  # map-inspector's watershed reads 512 px maps
+            p = F.interpolate(p, size=(512, 512), mode="bilinear", align_corners=False)
         return torch.round(p * 255).to(torch.uint8)
 
 
@@ -70,10 +85,20 @@ def main() -> None:
 
     from transformers import AutoModel
 
-    vit = AutoModel.from_pretrained(net.VIT, dtype=torch.float32, attn_implementation="eager").eval().requires_grad_(False)
+    import json
+
+    from huggingface_hub import hf_hub_download
+
+    cfg = json.loads(Path(hf_hub_download(MODELS, f"{args.folder}/config.json")).read_text())
+    encoder = cfg.get("encoder", "vits16")
+    vit = AutoModel.from_pretrained(net.ENCODERS[encoder][0], dtype=torch.float32, **({} if encoder.startswith("convnext") else {"attn_implementation": "eager"}))
+    taps = tuple(int(t) for t in cfg["taps"].split(",")) if cfg.get("taps") else net.ENCODERS[encoder][1]
+    if not encoder.startswith("convnext"):
+        vit.model.layer = vit.model.layer[: max(taps) + 1]  # truncated ViT: the later blocks are not in the graph
+    vit = vit.eval().requires_grad_(False)
     state = torch.load(fetch(f"hub:{MODELS}/{args.folder}/dinov3_decoder.pt").path, map_location="cpu")
-    decoder = net.Decoder.from_state(state).eval()
-    model = Full(vit, decoder).eval()
+    decoder = net.Decoder.from_state(state, cfg).eval().fold_norms()
+    model = Full(vit, decoder, cfg).eval()
 
     dummy = torch.randint(0, 255, (1, 256, 256, 3), dtype=torch.uint8)
     fp32 = args.out / "model_fp32.onnx"
@@ -86,7 +111,7 @@ def main() -> None:
 
         AttentionInterface.register("eager32", eager32)
         vit.config._attn_implementation = "eager32"
-        torch.onnx.export(Full(vit, decoder).half().eval(), (dummy,), str(fp16), input_names=["image"], output_names=["maps"], opset_version=17,
+        torch.onnx.export(Full(vit, decoder, cfg).half().eval(), (dummy,), str(fp16), input_names=["image"], output_names=["maps"], opset_version=17,
                           dynamo=False, dynamic_axes={"image": {1: "h", 2: "w"}})
 
     from onnxruntime.quantization import QuantType, quantize_dynamic
