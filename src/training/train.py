@@ -13,6 +13,7 @@
 # every pod of a run is named <run> (run = trn-YYYYmmdd-HHMMSS-xxx) so teardown / reaping is a name match
 import argparse
 import atexit
+import dataclasses
 import io
 import json
 import os
@@ -21,6 +22,7 @@ import secrets
 import shlex
 import shutil
 import signal
+import statistics
 import subprocess
 import sys
 import tarfile
@@ -45,6 +47,7 @@ ap.add_argument("--max-hours", type=float, default=8, help="hard limit on the po
 ap.add_argument("--local", action="store_true", help="run the worker on this machine instead of a pod: same job directory, arguments and log, nothing billed; the device defaults to mps on a Mac. --out-repo is optional then (results stay in outputs/local/<run>/job/out)")
 ap.add_argument("--gpu", default="NVIDIA GeForce RTX 4090,NVIDIA GeForce RTX 3090,NVIDIA RTX A5000,NVIDIA RTX A6000,NVIDIA A40,NVIDIA L40S", help="RunPod GPU type ids, comma separated, tried in this order"); ap.add_argument("--cloud", default="COMMUNITY", choices=["SECURE", "COMMUNITY"], help="RunPod cloud; community is about 2.5x cheaper, secure steadier. a pod that is slow or disappears is replaced and the job resumes from its last finished epoch")
 ap.add_argument("--fallback-secure", action=argparse.BooleanOptionalAction, default=True, help="RunPod: when the community cloud has none of the GPUs, take them on the secure cloud (about 2.5x the price)")
+ap.add_argument("--slow-frac", type=float, default=.4, help="RunPod: replace a pod that trains slower than this part of the samples/s a healthy one reaches with its GPU and this recipe (earlier runs of the same encoder, decoder, image size and batch in outputs/runpod, else the measured table for the narrow decoder); no check when neither is known. 0 = no check; --min-sps N sets the floor itself")
 ap.add_argument("--min-vcpu", type=int, default=16, help="RunPod: vCPUs per GPU wanted; the targets are computed on the CPU in the loader workers. 12 and 8 are tried when nothing has that many"); ap.add_argument("--budget", type=float, default=10, help="RunPod: dollars the pod may cost; the job is stopped before that (pod price x time, setup included)")
 ap.add_argument("--runpod-image", default="runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu22.04"); ap.add_argument("--pod-disk-gb", type=int, default=60)
 ap.add_argument("--runpod", action="store_true", help=argparse.SUPPRESS)  # RunPod is the default now; kept so old command lines are not passed on to the worker, which would stop on it after the pod is already billing
@@ -278,8 +281,27 @@ T_RUN = time.time()
 
 EXIT_SLOW_HOST = 3  # of train_worker.py: this machine trains much slower than a healthy one with its GPU
 MAX_PODS = 3  # pods one run may use: a slow or vanished one is replaced, and the job goes on from the last finished epoch
-HEALTHY_SPS = {"NVIDIA GeForce RTX 3090": 149, "NVIDIA GeForce RTX 4090": 229, "NVIDIA GeForce RTX 5090": 300}  # training samples/s of healthy pods (batch 32, 512 px, 2026-10-12)
-SLOW_FRAC = .4  # a pod below this part of that is replaced: a bad host once trained at 0.3x. the windows cost the loader about twice what a tile did, so a healthy pod with few CPUs can be slower than the GPU is
+HEALTHY_SPS = {"NVIDIA GeForce RTX 3090": 149, "NVIDIA GeForce RTX 4090": 229, "NVIDIA GeForce RTX 5090": 300}  # training samples/s of healthy pods with HEALTHY_RECIPE (2026-10-12). a bad host once trained at 0.3x; the windows cost the loader about twice what a tile did, so a healthy pod with few CPUs can be slower than the GPU is
+HEALTHY_RECIPE = ("vits16", 128, 1, 512, 32)  # what HEALTHY_SPS was measured with: the narrow decoder. the wide trunk (--decoder-hidden 256) trains at about half of it, so the table alone replaced healthy pods
+def recipe(cfg: dict) -> tuple: return tuple(cfg.get(k) for k in ("encoder", "decoder_hidden", "decoder_fine", "img_size", "batch_size"))  # what decides samples/s on a given GPU
+
+def expected_sps(gpu: str) -> float | None:
+    """samples/s of a healthy pod with this GPU on this run's recipe: the median over earlier runs of it on that GPU (their out/perf.jsonl), else HEALTHY_SPS when the recipe is the one it was measured with; None when unknown"""
+    seen = []
+    for out in out_root().glob(f"{PREFIX}*/out"):
+        try:
+            if json.loads((out / "system.json").read_text()).get("gpu") != gpu or recipe(json.loads((out / "config.json").read_text())) != recipe(CFG): continue
+            sps = [p["samples_per_s"] for p in map(json.loads, (out / "perf.jsonl").read_text().splitlines()) if p.get("kind") == "train" and p.get("samples_per_s")]
+        except (OSError, ValueError, KeyError): continue
+        if len(sps) >= 10: seen.append(statistics.median(sps))  # a slow host is stopped at its 3rd window, so it doesn't count
+    if seen: return statistics.median(seen)
+    return HEALTHY_SPS.get(gpu) if recipe(CFG) == HEALTHY_RECIPE else None
+
+def min_sps_args(gpu: str) -> list[str]:
+    if "--min-sps" in EXTRA or not A.slow_frac: return []
+    sps = expected_sps(gpu)
+    if sps is None: log(f"no healthy speed known for {gpu} with this recipe: no slow-pod check"); return []
+    log(f"slow-pod check: replaced below {A.slow_frac * sps:.0f} samples/s ({A.slow_frac:g} x {sps:.0f})"); return ["--min-sps", str(round(A.slow_frac * sps))]
 RESUME_FILES = ("resume.pt", "dinov3_decoder_best.pt", "metrics.json", "loss_history.json", "perf.jsonl")  # of out/, what a replacement pod needs to continue
 class PodLost(Exception): pass
 
@@ -372,7 +394,7 @@ def run_runpod(run, wargs_for, tok, outdir):
         for _ in range(MAX_PODS):
             pod = start_pod(body); hours = hours_for(A.price)
             box, gpu = connect(pod, keydir, hours); mark("setup_done")
-            extra = [*(["--resume"] if restore(box, outdir) else []), *(["--min-sps", str(round(SLOW_FRAC * HEALTHY_SPS[gpu]))] if gpu in HEALTHY_SPS and "--min-sps" not in EXTRA else [])]
+            extra = [*(["--resume"] if restore(box, outdir) else []), *min_sps_args(gpu)]
             try: code = run_job(box, keydir, [*wargs_for(max(hours - (time.time() - t0) / 3600, .5)), *extra, *device_args(), *procs_args(box, pod.get("vcpuCount"))], tok, t0, hours, outdir, alive=lambda: pod_alive(pod["id"]))
             except PodLost as e: log(f"{e}: replacing it"); mark("pod_lost", pod=pod["id"]); code = None
             if code is not None and code != EXIT_SLOW_HOST: break
@@ -400,7 +422,7 @@ def run_runpod(run, wargs_for, tok, outdir):
 
 
 def main() -> None:
-    global A, EXTRA
+    global A, EXTRA, CFG
     A, EXTRA = ap.parse_known_args()
     if A.watchdog: return watchdog(A.watchdog, A.parent, A.deadline)
     if A.reap: return reap()
@@ -410,7 +432,7 @@ def main() -> None:
     tok = "<token>" if A.dry_run else hf_token()
     # worker arguments: what we know + whatever the user passed that we don't parse (epochs, lr, ...)
     def wargs_for(hours: float) -> list[str]: return [ds, "--work", "work", "--out", "out", "--run-id", run, *(["--out-repo", A.out_repo] if A.out_repo else []), "--project-weights", "project_weights.json", "--max-minutes", str(int(hours * 60 - 25)), *EXTRA]
-    cfg = parse_args(wargs_for(A.max_hours))  # the worker's own parser: a flag it does not know stops the launcher here, not on the pod after billing has started
+    cfg = parse_args(wargs_for(A.max_hours)); CFG = dataclasses.asdict(cfg)  # the worker's own parser: a flag it does not know stops the launcher here, not on the pod after billing has started
     if not A.dry_run: preflight_hf(ds, tok, cfg)
     if A.local: run_local(run, wargs_for(A.max_hours), tok)
     else: run_runpod(run, wargs_for, tok, out_root() / run)

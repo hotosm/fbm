@@ -6,6 +6,9 @@
   decoder) and `--weight-decay` (AdamW, default 1e-4 as before). The defaults train the same network as before.
 - `Decoder.from_state` rebuilds a decoder of any width from its weights; `make-predictions by-dataset` and `export_web_onnx.py` use it, so
   they load a wider trunk. The hub repo's own `model.py` still assumes a trunk of 128.
+- `train-hot`'s slow-pod check knows the recipe: a healthy pod's samples/s is the median of earlier runs with the same GPU, encoder, decoder,
+  image size and batch (`outputs/runpod/*/out/perf.jsonl`), else the 2026-10-12 table, which only holds for the narrow decoder; no check
+  when neither applies. `--slow-frac` (default 0.4, 0 = off) sets the share. The table had replaced healthy pods training the wide trunk.
 
 ## Cleanup: branch `cleanup`
 
