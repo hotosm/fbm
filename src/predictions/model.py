@@ -39,7 +39,7 @@ class PredictionModel(ABC):
     grid: ClassVar[int] = SIZE  # px per side at which `instances` finds the buildings (the model's native output size)
     simplify_px: ClassVar[float] = 1.0  # polygon simplification in px of that grid: about 1 removes the staircase of a pixel outline
     vector_work: tuple[int, int] | None = None  # the x and y maps of a vector field in `Prediction.work` (axis 1, stored as (v + 1) / 2), which `predictions.tta` turns with the maps
-    tta: int = 1  # copies of each tile whose maps are averaged (`make-predictions --tta`, default 2; see predictions.tta)
+    tta: int = 1  # copies of each tile whose maps are averaged (`make-predictions --tta`, default 1; see predictions.tta)
     regularise: regular.Settings | None = None  # regular outlines (squared walls, round huts) instead of simplified pixel outlines: `make-predictions` sets it unless `--no-regularise`
 
     @classmethod
