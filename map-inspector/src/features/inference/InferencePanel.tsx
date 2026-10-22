@@ -176,7 +176,7 @@ export function InferencePanel(): React.JSX.Element {
             <span key={i} className="mr-2 inline-block" title={JSON.stringify(c.detail)}>
               {c.what} <b className="text-ink">{ms(c.ms)} ms</b>
               {typeof c.detail.modelMb === "number" &&
-                ` (${c.detail.modelMb.toFixed(0)} MB, download ${ms(c.detail.downloadMs as number)}, session ${ms(c.detail.sessionMs as number)})`}
+                ` (ORT wasm ${ms(c.detail.wasmMs as number)}, ${c.detail.modelMb.toFixed(0)} MB, download ${ms(c.detail.downloadMs as number)}, session ${ms(c.detail.sessionMs as number)})`}
               {typeof c.detail.bootMs === "number" &&
                 ` (boot ${ms(c.detail.bootMs)}, packages ${ms(c.detail.packagesMs as number)}, import ${ms(c.detail.importMs as number)})`}
             </span>

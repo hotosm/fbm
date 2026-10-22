@@ -5,13 +5,23 @@ import type { ModelInit, ModelReady, ModelResult, ModelRun } from "./protocol";
 import { serve } from "./rpc";
 
 // fetches z19 imagery tiles and runs the ONNX model on them (onnxruntime-web, WebGPU or WASM). Fetches overlap; session runs go one at a
-// time, in the order asked for. ORT is loaded from the app's /ort/ folder (tools/ort-assets.ts), not bundled: its threaded wasm starts
-// workers from its own script URL, which must be the plain file
+// time, in the order asked for. ORT is loaded from the app's /ort/ folder (tools/inference-assets.ts), not bundled: its threaded wasm starts
+// workers from its own script URL, which must be the plain file. Its wasm comes gzipped (.wasm.gz) and is unpacked here
 
 let ort: typeof Ort | null = null;
 let session: Ort.InferenceSession | null = null;
 let queue: Promise<unknown> = Promise.resolve();
 const now = (): number => performance.now();
+
+// ORT's wasm binary from <ortBase><name>.gz. A host may already have decoded it (Content-Encoding: gzip), so unpack only gzip bytes
+async function ortWasm(url: string): Promise<ArrayBuffer> {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`onnxruntime wasm: HTTP ${r.status}`);
+  const buf = await r.arrayBuffer();
+  const head = new Uint8Array(buf, 0, 2);
+  if (head[0] !== 0x1f || head[1] !== 0x8b) return buf;
+  return new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+}
 
 // one at a time, in call order, whether the previous one failed or not
 function serial<T>(fn: () => Promise<T>): Promise<T> {
@@ -33,6 +43,10 @@ async function init(m: ModelInit): Promise<ModelReady> {
   lib.env.wasm.wasmPaths = m.ortBase;
   lib.env.wasm.numThreads = m.threads;
   let t = now();
+  const wasm = m.runtime === "webgpu" ? "ort-wasm-simd-threaded.asyncify.wasm" : "ort-wasm-simd-threaded.wasm";
+  lib.env.wasm.wasmBinary = await ortWasm(`${m.ortBase}${wasm}.gz`);
+  const wasmMs = now() - t;
+  t = now();
   const r = await fetch(m.modelUrl);
   if (!r.ok) throw new Error(`model ${m.variant}: HTTP ${r.status}`);
   const buf = await r.arrayBuffer();
@@ -42,6 +56,7 @@ async function init(m: ModelInit): Promise<ModelReady> {
   ort = lib;
   return {
     modelMb: buf.byteLength / 1e6,
+    wasmMs,
     downloadMs,
     sessionMs: now() - t,
     threads: lib.env.wasm.numThreads,

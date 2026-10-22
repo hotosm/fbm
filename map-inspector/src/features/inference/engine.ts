@@ -31,7 +31,14 @@ import {
 // runs the model and the postprocessing on the z19 tiles in view, a few at a time. Workers: the ONNX model (one per model
 // configuration; a new one replaces it) and RUST_WORKERS for the Rust postprocessing
 
-const MODELS_URL = new URL(import.meta.env.VITE_INFERENCE_MODELS ?? "models/", document.baseURI).href;
+// the ONNX exports of the default model (v0.4.1-vit320-lite, whose postprocessing settings core/inference.ts holds): a build loads them from
+// Hugging Face, `pnpm dev` from public/models/. VITE_INFERENCE_MODELS overrides either
+const HF_MODELS =
+  "https://huggingface.co/LundAISociety/dinov3-building-segmenter-by-dataset/resolve/main/web-inference/v0.4.1-vit320-lite/";
+const MODELS_URL = new URL(
+  import.meta.env.VITE_INFERENCE_MODELS ?? (import.meta.env.DEV ? "models/" : HF_MODELS),
+  document.baseURI,
+).href;
 const RUST_WORKERS = 2;
 const ORT_URL = new URL("ort/", document.baseURI).href;
 const now = (): number => performance.now();

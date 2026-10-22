@@ -11,7 +11,7 @@ export type Reply<T> =
 // model.worker: one ONNX session per worker (ORT's thread count is fixed once its wasm has started)
 export interface ModelInit {
   readonly type: "init";
-  readonly ortBase: string; // absolute URL of the folder with ort.*.min.mjs and its .wasm files
+  readonly ortBase: string; // absolute URL of the folder with ort.*.min.mjs and its .wasm.gz files
   readonly modelUrl: string;
   readonly variant: Variant;
   readonly runtime: Runtime;
@@ -19,6 +19,7 @@ export interface ModelInit {
 }
 export interface ModelReady {
   readonly modelMb: number;
+  readonly wasmMs: number; // fetching and unpacking ORT's wasm
   readonly downloadMs: number;
   readonly sessionMs: number;
   readonly threads: number;
