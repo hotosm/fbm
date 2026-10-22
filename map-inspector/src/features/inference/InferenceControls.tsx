@@ -108,7 +108,7 @@ export function InferenceControls(): React.JSX.Element {
         label="Tiles in flight"
         icon={Gauge}
         value={limit}
-        options={[1, 2, 3, 4, 5].map((n) => ({ id: n, label: `${n} in flight` }))}
+        options={[1, 2, 3, 4, 5, 6, 8, 10, 12, 16].map((n) => ({ id: n, label: `${n} in flight` }))}
         onChange={setLimit}
       />
     </>

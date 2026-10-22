@@ -28,10 +28,11 @@ import {
   useInference,
 } from "./store";
 
-// runs the model and the postprocessing on the z19 tiles in view, a few at a time. Two workers: the ONNX model (one per model
-// configuration; a new one replaces it) and the Rust postprocessing
+// runs the model and the postprocessing on the z19 tiles in view, a few at a time. Workers: the ONNX model (one per model
+// configuration; a new one replaces it) and RUST_WORKERS for the Rust postprocessing
 
 const MODELS_URL = new URL(import.meta.env.VITE_INFERENCE_MODELS ?? "models/", document.baseURI).href;
+const RUST_WORKERS = 2;
 const ORT_URL = new URL("ort/", document.baseURI).href;
 const now = (): number => performance.now();
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -51,13 +52,14 @@ interface Snapshot {
 class Engine {
   private map: MapLibre | null = null;
   private active = false;
-  private readonly scheduler = new TileScheduler(3);
+  private readonly scheduler = new TileScheduler(useInference.getState().limit);
   // layer key -> tile "x/y" -> features ([] for a tile with no imagery or no buildings)
   private readonly results = new Map<string, Map<string, Feature[]>>();
   private readonly failed = new Set<string>();
   private readonly snapshots = new Map<string, Snapshot>();
   private model: Model | null = null;
-  private rust: { rpc: Rpc; ready: Promise<void> } | null = null;
+  private rust: { rpc: Rpc; ready: Promise<void> }[] | null = null;
+  private nextRust = 0;
 
   constructor() {
     useInference.subscribe((s, prev) => {
@@ -286,18 +288,21 @@ class Engine {
     return this.model;
   }
 
+  // the Rust workers, used in turn, so the postprocessing of one tile doesn't wait for another's
   private async ensureRust(): Promise<Rpc> {
-    if (!this.rust) {
+    this.rust ??= Array.from({ length: RUST_WORKERS }, (_, i) => {
       const rpc = new Rpc(new Worker(new URL("../../workers/rust.worker.ts", import.meta.url), { type: "module" }));
       const ready = (async () => {
         const t = now();
         const r = await rpc.call<{ initMs: number }>({ type: "init", settings: POST_SETTINGS });
-        this.oneTime({ what: "rust", ms: now() - t, detail: { initMs: r.initMs } });
+        this.oneTime({ what: `rust ${i + 1}`, ms: now() - t, detail: { initMs: r.initMs } });
       })();
-      this.rust = { rpc, ready };
-    }
-    await this.rust.ready;
-    return this.rust.rpc;
+      return { rpc, ready };
+    });
+    const worker = this.rust[this.nextRust++ % this.rust.length];
+    if (!worker) throw new Error("no rust worker");
+    await worker.ready;
+    return worker.rpc;
   }
 
   private oneTime(c: OneTimeCost): void {

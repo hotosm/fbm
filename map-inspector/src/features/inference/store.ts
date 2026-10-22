@@ -47,7 +47,7 @@ export interface JobView {
 
 interface InferenceState {
   config: InferenceConfig;
-  limit: number; // tiles in flight, 1-5
+  limit: number; // tiles in flight, 1-16
   minZoom: number;
   // the imagery picked by hand; null follows the selected project's OAM imagery
   custom: Imagery | null;
@@ -80,7 +80,7 @@ const defaultThreads = (): number =>
 
 export const useInference = create<InferenceState>((set) => ({
   config: { variant: "fp16", runtime: "webgpu", threads: defaultThreads(), regularise: true }, // the server's polygons
-  limit: 3,
+  limit: 10,
   minZoom: 17,
   custom: null,
   projectImagery: null,
@@ -100,7 +100,7 @@ export const useInference = create<InferenceState>((set) => ({
     set((s) => ({ config: { ...s.config, ...patch } }));
   },
   setLimit: (limit) => {
-    set({ limit: Math.max(1, Math.min(5, limit)) });
+    set({ limit: Math.max(1, Math.min(16, limit)) });
   },
   setCustom: (custom) => {
     set({ custom });
