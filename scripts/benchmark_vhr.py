@@ -4,9 +4,11 @@ LundAISociety/dinov3-building-segmenter-by-dataset.
 The benchmark masks are binary, so ground-truth instances are the 8-connected components of the mask. component_pq matches the
 8-connected components of the predicted footprint, strict_pq the predicted instances, both at IoU above 0.5, pooled over the chips;
 pixel metrics are pooled as well. Predictions are scored at 512 px against the mask upsampled by nearest neighbour. Each run scores
-the model twice: with the settings of its postprocess.json and with the defaults of postprocess_vector.
+the model twice: with the settings of its postprocess.json and with the defaults of postprocess_vector; a local --weights with a metrics.json next to
+it is also scored with its own run's validation-tuned settings (panoptic_tuned).
 
 Usage: uv run python scripts/benchmark_vhr.py <folder in the model repo, e.g. v0.4> [--out benchmark.json] [--revision <model repo rev>] [--encoder vitl16]
+       [--weights outputs/runpod/<run>/out/dinov3_decoder_best.pt]  (a local decoder, its config.json next to it; the folder then only gives postprocess.json)
 """
 
 import argparse
@@ -96,13 +98,14 @@ def main() -> None:
     parser.add_argument("--revision", default=None, help="revision of the model repo (default main)")
     parser.add_argument("--out", type=Path, help="where to write the benchmark.json (default: print only)")
     parser.add_argument("--batch", type=int, default=16)
+    parser.add_argument("--weights", type=Path, help="a local decoder (e.g. a run's out/dinov3_decoder_best.pt) instead of the folder's; the folder's postprocess.json is still used")
     parser.add_argument("--encoder", choices=("vits16", "vitl16"), default="vits16", help="the frozen DINOv3 of the model (train-hot --encoder)")
     args = parser.parse_args()
 
     rev = f"@{args.revision}" if args.revision else ""
     pp = json.loads(Path(hf_hub_download(MODELS, f"{args.folder}/postprocess.json", revision=args.revision)).read_text())
     tuned = Settings.from_pairs([f"{k}={v}" for k, v in pp["settings_used"].items()])
-    model = ByDataset(fetch(f"hub:{MODELS}/{args.folder}/dinov3_decoder.pt{rev}"), tuned, args.encoder)
+    model = ByDataset(fetch(str(args.weights) if args.weights else f"hub:{MODELS}/{args.folder}/dinov3_decoder.pt{rev}"), tuned, args.encoder)
     model.load()
 
     table = pq.read_table(hf_hub_download(BENCH, "data/train-00000-of-00001.parquet", repo_type="dataset", revision=BENCH_REV)).to_pylist()
@@ -120,16 +123,23 @@ def main() -> None:
     out = {
         "benchmark": BENCH,
         "revision": BENCH_REV,
-        "model": f"{MODELS}/{args.folder} ({model.weights.revision[:8]})",
+        "model": str(args.weights) if args.weights else f"{MODELS}/{args.folder} ({model.weights.revision[:8]})",
         "chips": len(table),
         "protocol": "The benchmark masks are binary, so ground-truth instances are the 8-connected components of the mask (touching buildings merge, so dense chips are undercounted). component_pq matches connected components of the predicted footprint, strict_pq matches the predicted instances, both at IoU above 0.5; pixel metrics are pooled over chips; predictions are scored at 512 px against the mask upsampled by nearest neighbour. No test-time augmentation.",
         "thresholds": f"the settings of {args.folder}/postprocess.json (found by the training run's sweep on its validation tiles; nothing was tuned on the benchmark): {pp['settings_used']}",
         "results": score(table, gts, maps, tuned),
         "results_default_settings": score(table, gts, maps, DEFAULT),
     }
+    run_metrics = args.weights.with_name("metrics.json") if args.weights else None
+    if run_metrics and run_metrics.exists() and "panoptic_tuned" in (m := json.loads(run_metrics.read_text())):
+        own = m["panoptic_tuned"]["thresholds"]
+        out["run_thresholds"] = own
+        out["results_run_settings"] = score(table, gts, maps, Settings.from_pairs([f"{k}={v}" for k, v in own.items()]))
     a, d = out["results"]["all"], out["results_default_settings"]["all"]
     print(f"{args.folder}: pixel F1 {a['pixel_f1']} IoU {a['pixel_iou']}  component PQ {a['component_pq_sq_rq'][0]}  strict PQ {a['strict_pq_sq_rq'][0]} (defaults {d['strict_pq_sq_rq'][0]})  "
           f"found/stated {a['pred_instances'] / a['stated_buildings']:.0%}  empty chips with a detection {out['results']['band=empty']['chips_with_any_prediction']}/100")
+    if "results_run_settings" in out:
+        print(f"  strict PQ with the run's own tuned settings {out['run_thresholds']}: {out['results_run_settings']['all']['strict_pq_sq_rq'][0]}")
     if args.out:
         args.out.write_text(json.dumps(out, indent=1) + "\n")
 

@@ -2,7 +2,7 @@ import type { Feature, FeatureCollection, Geometry, Position } from "geojson";
 
 import { lat, lon, toTile, ZOOM } from "./tile";
 
-// in-browser inference of the by-dataset model (frozen DINOv3 ViT-S/16 + decoder, exported to ONNX by scripts/export_web_onnx.py): the
+// in-browser inference of the by-dataset model (frozen DINOv3 ViT-S/16 + decoder, by default v0.4.1-vit320-lite, exported to ONNX by scripts/export_web_onnx.py): the
 // options that can be compared, the z19 tiles of a view in the order they are worked on, and the pixel -> lon/lat arithmetic
 
 export type Variant = "fp32" | "fp16" | "int8" | "int8conv";
@@ -27,11 +27,12 @@ export const configKey = (c: InferenceConfig): string => `${modelKey(c)}/${c.reg
 export const configLabel = (c: InferenceConfig): string =>
   `${c.variant} · ${c.runtime === "wasm" ? `WASM ${c.threads}t` : "WebGPU"}` + (c.regularise ? " · regularised" : "");
 
-// postprocessing settings of v0.4.1-lr-wide (its settings.json on the model hub); what the Rust worker is started with
+// postprocessing settings of the default model, v0.4.1-vit320-lite (ViT at 320 px, light decoder; the panoptic_tuned thresholds of its
+// training run, trn-20261021-225837-1b2); what the Rust worker is started with. v0.4.1-lr-wide's were 0.73 / 0.05 / 155 / 12
 export const POST_SETTINGS = {
-  FOOTPRINT_INTERIOR: 0.73,
-  FOOTPRINT_BORDER: 0.05,
-  FLOW_STEPS: 155,
+  FOOTPRINT_INTERIOR: 0.78,
+  FOOTPRINT_BORDER: 0.01,
+  FLOW_STEPS: 156,
   FLOW_MIN_PX: 12,
   MIN_INSTANCE_AREA: 25,
 } as const;

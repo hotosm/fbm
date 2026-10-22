@@ -6,6 +6,9 @@ the `work` array the watershed reads. fp16 traces the attention scores in fp32 (
 int8 quantises only MatMul/Gemm weights (dynamic); int8conv also the convolutions, which costs accuracy (strict PQ 0.439 against 0.454).
 
     uv run --with onnx --with onnxscript --with onnxconverter-common python scripts/export_web_onnx.py v0.4.1-lr-wide map-inspector/public/models
+    ... export_web_onnx.py --weights outputs/runpod/<run>/out/dinov3_decoder_best.pt <empty folder>   (a local decoder, its config.json next to it)
+
+Existing model_*.onnx in the folder are kept, not overwritten: export into an empty folder.
 """
 
 import argparse
@@ -78,8 +81,9 @@ class Full(nn.Module):
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("folder")
+    ap.add_argument("folder", nargs="?", help="folder of the model repo, e.g. v0.4.1-lr-wide (or --weights)")
     ap.add_argument("out", type=Path)
+    ap.add_argument("--weights", type=Path, help="a local decoder instead of the folder's, with its run's config.json next to it")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
 
@@ -89,14 +93,16 @@ def main() -> None:
 
     from huggingface_hub import hf_hub_download
 
-    cfg = json.loads(Path(hf_hub_download(MODELS, f"{args.folder}/config.json")).read_text())
+    assert bool(args.folder) != bool(args.weights), "give a model repo folder or --weights"
+    config = args.weights.with_name("config.json") if args.weights else Path(hf_hub_download(MODELS, f"{args.folder}/config.json"))
+    cfg = json.loads(config.read_text())
     encoder = cfg.get("encoder", "vits16")
     vit = AutoModel.from_pretrained(net.ENCODERS[encoder][0], dtype=torch.float32, **({} if encoder.startswith("convnext") else {"attn_implementation": "eager"}))
     taps = tuple(int(t) for t in cfg["taps"].split(",")) if cfg.get("taps") else net.ENCODERS[encoder][1]
     if not encoder.startswith("convnext"):
         vit.model.layer = vit.model.layer[: max(taps) + 1]  # truncated ViT: the later blocks are not in the graph
     vit = vit.eval().requires_grad_(False)
-    state = torch.load(fetch(f"hub:{MODELS}/{args.folder}/dinov3_decoder.pt").path, map_location="cpu")
+    state = torch.load((args.weights or fetch(f"hub:{MODELS}/{args.folder}/dinov3_decoder.pt").path), map_location="cpu")
     decoder = net.Decoder.from_state(state, cfg).eval().fold_norms()
     model = Full(vit, decoder, cfg).eval()
 
