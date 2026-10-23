@@ -3,18 +3,20 @@ import { type Map as MapLibre } from "maplibre-gl";
 
 import {
   type Bounds,
+  cellBox,
   configKey,
   configLabel,
   type InferenceConfig,
   type Job,
+  modelFiles,
   modelKey,
-  POST_SETTINGS,
   TileScheduler,
-  type Variant,
   VARIANTS,
-  viewTiles,
+  viewCells,
+  windowOrigin,
 } from "@/core/inference";
-import { type Imagery, tileUrlOf } from "@/sources/oamCatalog";
+import { TILE_PX } from "@/core/tile";
+import { type Imagery } from "@/sources/oamCatalog";
 import type { ModelReady, ModelResult, RustResult } from "@/workers/protocol";
 import { Rpc } from "@/workers/rpc";
 
@@ -28,17 +30,19 @@ import {
   useInference,
 } from "./store";
 
-// runs the model and the postprocessing on the z19 tiles in view, a few at a time. Workers: the ONNX model (one per model
+// runs the model and the postprocessing on the cells in view (z19 tiles at stride 256; see windowOrigin), a few at a time. Workers: the ONNX model (one per model
 // configuration; a new one replaces it) and RUST_WORKERS for the Rust postprocessing
 
-// the ONNX exports of the default model (v0.4.1-vit320-lite, whose postprocessing settings core/inference.ts holds): a build loads them from
-// Hugging Face, `pnpm dev` from public/models/. VITE_INFERENCE_MODELS overrides either
-const HF_MODELS =
-  "https://huggingface.co/LundAISociety/dinov3-building-segmenter-by-dataset/resolve/main/web-inference/v0.4.1-vit320-lite/";
-const MODELS_URL = new URL(
-  import.meta.env.VITE_INFERENCE_MODELS ?? (import.meta.env.DEV ? "models/" : HF_MODELS),
-  document.baseURI,
-).href;
+// where each model's ONNX exports are (core/inference.ts MODEL_FILES): `pnpm dev` loads them from public/models/<folder>/, a build from
+// Hugging Face (the models with a hub folder only). VITE_INFERENCE_MODELS (a folder holding the <folder>/s) overrides either
+const HF_MODELS = "https://huggingface.co/LundAISociety/dinov3-building-segmenter-by-dataset/resolve/main/";
+const LOCAL_MODELS = import.meta.env.VITE_INFERENCE_MODELS ?? (import.meta.env.DEV ? "models/" : null);
+// the folder of a configuration's model_<variant>.onnx; null when this build has no copy of that model
+function modelsUrl(c: InferenceConfig): string | null {
+  const m = modelFiles(c);
+  if (LOCAL_MODELS !== null) return new URL(`${m.folder}/`, new URL(LOCAL_MODELS, document.baseURI)).href;
+  return m.hub === null ? null : `${HF_MODELS}${m.hub}/`;
+}
 const RUST_WORKERS = 2;
 const ORT_URL = new URL("ort/", document.baseURI).href;
 const now = (): number => performance.now();
@@ -71,6 +75,8 @@ class Engine {
   constructor() {
     useInference.subscribe((s, prev) => {
       if (s.limit !== prev.limit) this.scheduler.limit = s.limit;
+      if (this.probed && (s.config.encoder !== prev.config.encoder || s.config.decoder !== prev.config.decoder))
+        void this.probeFiles();
       if (
         s.config !== prev.config ||
         s.limit !== prev.limit ||
@@ -82,24 +88,42 @@ class Engine {
     });
   }
 
-  // which model files exist, and whether this browser has WebGPU
+  // whether this browser has WebGPU, then which files the model has
   private async probe(): Promise<void> {
     // the DOM types promise navigator.gpu, but browsers without WebGPU have none
     const webgpu = "gpu" in navigator ? (await navigator.gpu.requestAdapter().catch(() => null)) !== null : false;
+    useInference.setState({ webgpu });
+    if (!webgpu && useInference.getState().config.runtime === "webgpu")
+      useInference.getState().setConfig({ runtime: "wasm" });
+    await this.probeFiles();
+  }
+
+  private probing = 0;
+
+  // which model_<variant>.onnx the current encoder x decoder has; a variant it lacks is replaced by one it has
+  private async probeFiles(): Promise<void> {
+    const token = ++this.probing;
+    const config = useInference.getState().config;
+    const url = modelsUrl(config);
+    useInference.setState({ available: null, sizes: {} });
     const found = await Promise.all(
       VARIANTS.map(async (v) => {
-        const r = await fetch(`${MODELS_URL}model_${v}.onnx`, { method: "HEAD" }).catch(() => null);
+        if (url === null) return null;
+        const r = await fetch(`${url}model_${v}.onnx`, { method: "HEAD" }).catch(() => null);
         // a dev server answers unknown paths with the app's index.html
-        return r?.ok && !(r.headers.get("content-type") ?? "").includes("text/html") ? v : null;
+        if (!r?.ok || (r.headers.get("content-type") ?? "").includes("text/html")) return null;
+        // Hugging Face gives an LFS file's size as x-linked-size
+        const size = Number(r.headers.get("x-linked-size") ?? r.headers.get("content-length"));
+        return { v, mb: size > 0 ? size / 1e6 : null };
       }),
     );
-    const available = found.filter((v): v is Variant => v !== null);
-    const { config } = useInference.getState();
-    const patch: { -readonly [K in keyof InferenceConfig]?: InferenceConfig[K] } = {};
-    if (!webgpu && config.runtime === "webgpu") patch.runtime = "wasm";
-    if (!available.includes(config.variant) && available[0]) patch.variant = available[0];
-    useInference.setState({ webgpu, available });
-    if (Object.keys(patch).length) useInference.getState().setConfig(patch);
+    if (token !== this.probing) return;
+    const present = found.filter((f) => f !== null);
+    const available = present.map((f) => f.v);
+    const sizes = Object.fromEntries(present.flatMap((f) => (f.mb === null ? [] : [[f.v, f.mb]])));
+    useInference.setState({ available, sizes });
+    const { variant } = useInference.getState().config;
+    if (!available.includes(variant) && available[0]) useInference.getState().setConfig({ variant: available[0] });
   }
 
   attach(map: MapLibre | null): void {
@@ -135,10 +159,10 @@ class Engine {
     let jobs: Job[] = [];
     // what each job is to be run with; jobs that are no longer wanted or running are forgotten
     for (const k of [...this.snapshots.keys()]) if (!this.scheduler.isRunning(k)) this.snapshots.delete(k);
-    if (this.active && b && zoomOk && imagery && s.available !== null) {
+    if (this.active && b && zoomOk && imagery && s.available?.includes(s.config.variant)) {
       const layer = layerKeyOf(s.config, imagery.id);
       const snap: Snapshot = { config: s.config, imagery, layer };
-      jobs = viewTiles(b).map((t) => {
+      jobs = viewCells(b, s.config.stride).map((t) => {
         const key = `${layer}|${t.x}/${t.y}`;
         if (!this.snapshots.has(key)) this.snapshots.set(key, snap);
         return { ...t, key };
@@ -162,15 +186,16 @@ class Engine {
 
   private publish(): void {
     const running = [...this.snapshots.keys()].filter((k) => this.scheduler.isRunning(k));
+    const stride = (key: string): number => this.snapshots.get(key)?.config.stride ?? TILE_PX;
     useInference.setState({
       inFlight: this.scheduler.inFlight,
       queued: this.scheduler.queued,
       dropped: this.scheduler.dropped,
       jobs: [
-        ...this.scheduler.queuedJobs.map((j) => ({ x: j.x, y: j.y, state: "queued" as const })),
+        ...this.scheduler.queuedJobs.map((j) => ({ x: j.x, y: j.y, stride: stride(j.key), state: "queued" as const })),
         ...running.map((k) => {
           const [x, y] = (k.split("|").at(-1) ?? "0/0").split("/").map(Number);
-          return { x: x ?? 0, y: y ?? 0, state: "running" as const };
+          return { x: x ?? 0, y: y ?? 0, stride: stride(k), state: "running" as const };
         }),
       ],
     });
@@ -184,14 +209,26 @@ class Engine {
       const { config, imagery } = snap;
       const model = this.ensureModel(config);
       await model.ready;
-      const m = await model.rpc.call<ModelResult>({ type: "run", url: tileUrlOf(imagery.template, job.x, job.y) });
+      const o = windowOrigin(job, config.stride);
+      const m = await model.rpc.call<ModelResult>({ type: "run", template: imagery.template, ox: o.x, oy: o.y });
       let instancesMs = 0;
       let polygonsMs = 0;
       let features: Feature[] = [];
       if (m.maps) {
         const rust = await this.ensureRust();
         const mode = config.regularise ? "regular" : "polygons";
-        const r = await rust.call<RustResult>({ type: "run", maps: m.maps, x: job.x, y: job.y, mode }, [m.maps.buffer]);
+        const r = await rust.call<RustResult>(
+          {
+            type: "run",
+            maps: m.maps,
+            settings: modelFiles(config).settings,
+            ox: o.x,
+            oy: o.y,
+            cell: cellBox(job, config.stride),
+            mode,
+          },
+          [m.maps.buffer],
+        );
         instancesMs = r.instancesMs;
         polygonsMs = r.polygonsMs;
         features = r.features;
@@ -269,7 +306,7 @@ class Engine {
     if (this.model?.key === key) return this.model;
     this.model?.rpc.terminate();
     const rpc = new Rpc(new Worker(new URL("../../workers/model.worker.ts", import.meta.url), { type: "module" }));
-    const label = configLabel(config).split(" · ").slice(0, 2).join(" · ");
+    const label = configLabel(config).split(" · ").slice(0, 3).join(" · ");
     const ready = (async () => {
       useInference.setState({ phase: `Loading model ${label}…` });
       const t = now();
@@ -277,7 +314,7 @@ class Engine {
         const r = await rpc.call<ModelReady>({
           type: "init",
           ortBase: ORT_URL,
-          modelUrl: `${MODELS_URL}model_${config.variant}.onnx`,
+          modelUrl: `${modelsUrl(config) ?? ""}model_${config.variant}.onnx`,
           variant: config.variant,
           runtime: config.runtime,
           threads: config.threads,
@@ -301,7 +338,7 @@ class Engine {
       const rpc = new Rpc(new Worker(new URL("../../workers/rust.worker.ts", import.meta.url), { type: "module" }));
       const ready = (async () => {
         const t = now();
-        const r = await rpc.call<{ initMs: number }>({ type: "init", settings: POST_SETTINGS });
+        const r = await rpc.call<{ initMs: number }>({ type: "init" });
         this.oneTime({ what: `rust ${i + 1}`, ms: now() - t, detail: { initMs: r.initMs } });
       })();
       return { rpc, ready };

@@ -1,12 +1,21 @@
-import { Cpu, Gauge, MonitorCog } from "lucide-react";
+import { Cpu, Gauge, Grid3x3, MonitorCog } from "lucide-react";
 
-import { type Runtime, type Variant, VARIANTS } from "@/core/inference";
+import {
+  cellMargin,
+  type Decoder,
+  DECODERS,
+  type Encoder,
+  ENCODERS,
+  type Runtime,
+  STRIDES,
+  type Variant,
+  VARIANTS,
+} from "@/core/inference";
 import { Segmented } from "@/ui/primitives";
 
 import { ImageryPicker } from "./ImageryPicker";
 import { useInference } from "./store";
 
-const SIZES: Record<Variant, string> = { fp32: "98 MB", fp16: "49 MB", int8: "35 MB", int8conv: "25 MB" };
 const MAX_THREADS = Math.max(1, (globalThis.navigator as Navigator | undefined)?.hardwareConcurrency ?? 4);
 
 function Select<T extends string | number>({
@@ -44,25 +53,45 @@ function Select<T extends string | number>({
   );
 }
 
-// the options of the Inference mode, in the strip above the map: imagery, model file, runtime (and WASM threads), postprocessing (Rust
-// or Python, regularised or not), and how many tiles may be in flight
+// the options of the Inference mode, in the strip above the map: imagery, encoder (DINOv3 or distilled) and decoder (4.1w or 4.1w-fast), model file, runtime (and WASM threads), postprocessing (Rust
+// or Python, regularised or not), the stride of the model's windows, and how many tiles may be in flight
 export function InferenceControls(): React.JSX.Element {
   const config = useInference((s) => s.config);
   const limit = useInference((s) => s.limit);
   const available = useInference((s) => s.available);
+  const sizes = useInference((s) => s.sizes);
   const webgpu = useInference((s) => s.webgpu);
   const { setConfig, setLimit } = useInference.getState();
 
   return (
     <>
       <ImageryPicker />
+      <Segmented<Encoder>
+        label="Encoder"
+        value={config.encoder}
+        onChange={(encoder) => {
+          setConfig({ encoder });
+        }}
+        options={ENCODERS}
+      />
+      <Segmented<Decoder>
+        label="Decoder"
+        value={config.decoder}
+        onChange={(decoder) => {
+          setConfig({ decoder });
+        }}
+        options={DECODERS}
+      />
+      {available?.length === 0 && (
+        <span className="text-xs text-red-400">no model files for this encoder + decoder</span>
+      )}
       <Select<Variant>
         label="Model file"
         icon={Cpu}
         value={config.variant}
         options={VARIANTS.map((v) => ({
           id: v,
-          label: `${v} (${SIZES[v]})${available && !available.includes(v) ? " – missing" : ""}`,
+          label: `${v}${sizes[v] ? ` (${Math.round(sizes[v])} MB)` : ""}${available && !available.includes(v) ? " – missing" : ""}`,
           disabled: available !== null && !available.includes(v),
         }))}
         onChange={(variant) => {
@@ -104,6 +133,18 @@ export function InferenceControls(): React.JSX.Element {
         />
         Regularise
       </label>
+      <Select<number>
+        label="Stride: px between the model's 256 px windows; each keeps the buildings centred in its middle stride x stride px, so they have (256 - stride) / 2 px of context. 256 = whole tiles, no overlap; smaller costs (256 / stride)^2 times the model runs"
+        icon={Grid3x3}
+        value={config.stride}
+        options={STRIDES.map((s) => ({
+          id: s,
+          label: s === 256 ? "stride 256 (tiles)" : `stride ${s} (+${cellMargin(s)} px)`,
+        }))}
+        onChange={(stride) => {
+          setConfig({ stride });
+        }}
+      />
       <Select<number>
         label="Tiles in flight"
         icon={Gauge}

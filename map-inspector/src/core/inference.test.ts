@@ -1,14 +1,21 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  cellBox,
   configKey,
+  featureCentre,
   featuresToLonLat,
   type Job,
   median,
+  modelFiles,
+  modelKey,
   pixelToLonLat,
+  shiftFeatures,
   tilePolygon,
   TileScheduler,
+  viewCells,
   viewTiles,
+  windowOrigin,
 } from "./inference";
 import { lat, lon } from "./tile";
 
@@ -146,12 +153,99 @@ describe("helpers", () => {
     expect(median([4, 1, 2, 3])).toBe(2.5);
   });
 
+  it("encoder and decoder are part of the model's identity", () => {
+    const c = {
+      encoder: "dinov3",
+      decoder: "vit320-lite",
+      variant: "fp16",
+      runtime: "webgpu",
+      threads: 4,
+      regularise: false,
+      stride: 256,
+    } as const;
+    expect(modelKey({ ...c, encoder: "distilled" })).not.toBe(modelKey(c));
+    expect(modelKey({ ...c, decoder: "lr-wide" })).not.toBe(modelKey(c));
+    expect(modelFiles({ encoder: "distilled", decoder: "lr-wide" }).settings).toBe(
+      modelFiles({ encoder: "dinov3", decoder: "lr-wide" }).settings,
+    );
+  });
+
   it("thread count is part of a WASM configuration only", () => {
-    expect(configKey({ variant: "fp16", runtime: "webgpu", threads: 4, regularise: false })).toBe(
-      configKey({ variant: "fp16", runtime: "webgpu", threads: 8, regularise: false }),
+    expect(
+      configKey({
+        encoder: "dinov3",
+        decoder: "vit320-lite",
+        variant: "fp16",
+        runtime: "webgpu",
+        threads: 4,
+        regularise: false,
+        stride: 256,
+      }),
+    ).toBe(
+      configKey({
+        encoder: "dinov3",
+        decoder: "vit320-lite",
+        variant: "fp16",
+        runtime: "webgpu",
+        threads: 8,
+        regularise: false,
+        stride: 256,
+      }),
     );
-    expect(configKey({ variant: "fp16", runtime: "wasm", threads: 4, regularise: false })).not.toBe(
-      configKey({ variant: "fp16", runtime: "wasm", threads: 8, regularise: false }),
+    expect(
+      configKey({
+        encoder: "dinov3",
+        decoder: "vit320-lite",
+        variant: "fp16",
+        runtime: "wasm",
+        threads: 4,
+        regularise: false,
+        stride: 256,
+      }),
+    ).not.toBe(
+      configKey({
+        encoder: "dinov3",
+        decoder: "vit320-lite",
+        variant: "fp16",
+        runtime: "wasm",
+        threads: 8,
+        regularise: false,
+        stride: 256,
+      }),
     );
+  });
+});
+
+describe("strided windows", () => {
+  it("centres a 256 px window on each cell", () => {
+    expect(windowOrigin({ x: 10, y: 3 }, 192)).toEqual({ x: 10 * 192 - 32, y: 3 * 192 - 32 });
+    expect(windowOrigin({ x: 10, y: 3 }, 256)).toEqual({ x: 2560, y: 768 });
+    expect(cellBox({ x: 4, y: 1 }, 192)).toEqual([3, 0.75, 3.75, 1.5]);
+  });
+
+  it("lists the cells of a view, stride 256 being the tiles", () => {
+    const b = { west: lon(100.2), east: lon(103.8), north: lat(200.1), south: lat(202.9) };
+    expect(viewCells(b, 256)).toEqual(viewTiles(b));
+    // tiles 100..103 = px 25600..26623 -> cells 133..138 at 192 px (100.2 * 256 / 192 = 133.6, 103.8 * 256 / 192 = 138.4)
+    const xs = new Set(viewCells(b, 192).map((c) => c.x));
+    expect([...xs].sort((a, c) => a - c)).toEqual([133, 134, 135, 136, 137, 138]);
+  });
+
+  it("moves features by fractional tiles and finds their centre", () => {
+    const ring = [
+      [lon(100.25), lat(200.25)],
+      [lon(100.75), lat(200.25)],
+      [lon(100.75), lat(200.75)],
+      [lon(100.25), lat(200.75)],
+      [lon(100.25), lat(200.25)],
+    ];
+    const f = { type: "Feature" as const, properties: {}, geometry: { type: "Polygon" as const, coordinates: [ring] } };
+    const c = featureCentre(f)!;
+    expect(c.x).toBeCloseTo(100.5, 9);
+    expect(c.y).toBeCloseTo(200.5, 9);
+    const [moved] = shiftFeatures([f], 0.125, -0.25);
+    const m = featureCentre(moved!)!;
+    expect(m.x).toBeCloseTo(100.625, 9);
+    expect(m.y).toBeCloseTo(200.25, 9);
   });
 });

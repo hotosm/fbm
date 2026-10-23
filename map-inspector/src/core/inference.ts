@@ -1,16 +1,80 @@
 import type { Feature, FeatureCollection, Geometry, Position } from "geojson";
 
-import { lat, lon, toTile, ZOOM } from "./tile";
+import { lat, lon, TILE_PX, toTile, ZOOM } from "./tile";
 
-// in-browser inference of the by-dataset model (frozen DINOv3 ViT-S/16 + decoder, by default v0.4.1-vit320-lite, exported to ONNX by scripts/export_web_onnx.py): the
-// options that can be compared, the z19 tiles of a view in the order they are worked on, and the pixel -> lon/lat arithmetic
+// in-browser inference of the by-dataset model (frozen DINOv3 ViT-S/16 or a student distilled from it, + the v0.4.1-lr-wide or
+// -vit320-lite decoder, exported to ONNX by scripts/export_web_onnx.py): the options that can be compared, the z19 tiles of a view in
+// the order they are worked on, and the pixel -> lon/lat arithmetic
 
 export type Variant = "fp32" | "fp16" | "int8" | "int8conv";
 export type Runtime = "webgpu" | "wasm";
+// the ViT: the official DINOv3 ViT-S/16, or the 6-block student distilled from it (distill-dinov3/, s6-spread)
+export type Encoder = "dinov3" | "distilled";
+// the trained decoder: v0.4.1-lr-wide (ViT at 512 px, wide decoder) or v0.4.1-vit320-lite (ViT at 320 px, light decoder)
+export type Decoder = "lr-wide" | "vit320-lite";
 
 export const VARIANTS: readonly Variant[] = ["fp32", "fp16", "int8", "int8conv"];
+export const ENCODERS: readonly { id: Encoder; label: string }[] = [
+  { id: "dinov3", label: "DINOv3" },
+  { id: "distilled", label: "distilled" },
+];
+export const DECODERS: readonly { id: Decoder; label: string }[] = [
+  { id: "lr-wide", label: "4.1w" },
+  { id: "vit320-lite", label: "4.1w-fast" },
+];
+
+// postprocessing settings (the panoptic_tuned thresholds of each decoder's training run, from its hub postprocess.json); a student uses
+// its decoder's
+type PostSettings = Readonly<Record<string, number>>;
+const LR_WIDE_POST: PostSettings = {
+  FOOTPRINT_INTERIOR: 0.73,
+  FOOTPRINT_BORDER: 0.05,
+  FLOW_STEPS: 155,
+  FLOW_MIN_PX: 12,
+  MIN_INSTANCE_AREA: 25,
+};
+// v0.4.1-vit320-lite: training run trn-20261021-225837-1b2
+const VIT320_LITE_POST: PostSettings = {
+  FOOTPRINT_INTERIOR: 0.78,
+  FOOTPRINT_BORDER: 0.01,
+  FLOW_STEPS: 156,
+  FLOW_MIN_PX: 12,
+  MIN_INSTANCE_AREA: 25,
+};
+
+// each encoder x decoder: its folder of model_<variant>.onnx (under public/models/ in dev, or VITE_INFERENCE_MODELS), its folder on
+// Hugging Face (LundAISociety/dinov3-building-segmenter-by-dataset, the same files; null = local only) and its postprocessing settings.
+// The students (the s6-spread encoder + a hub decoder) were exported with scripts/export_web_onnx.py's Full, outside the repo
+export interface ModelFiles {
+  readonly folder: string;
+  readonly hub: string | null;
+  readonly settings: PostSettings;
+}
+export const MODEL_FILES: Readonly<Record<`${Encoder}/${Decoder}`, ModelFiles>> = {
+  "dinov3/lr-wide": { folder: "v0.4.1-lr-wide", hub: "web-inference/v0.4.1-lr-wide", settings: LR_WIDE_POST },
+  "dinov3/vit320-lite": {
+    folder: "v0.4.1-vit320-lite",
+    hub: "web-inference/v0.4.1-vit320-lite",
+    settings: VIT320_LITE_POST,
+  },
+  "distilled/lr-wide": {
+    folder: "student-s6-spread-lr-wide",
+    hub: "web-inference/student-s6-spread-lr-wide",
+    settings: LR_WIDE_POST,
+  },
+  "distilled/vit320-lite": {
+    folder: "student-s6-spread",
+    hub: "web-inference/student-s6-spread",
+    settings: VIT320_LITE_POST,
+  },
+};
+export const modelFiles = (c: Pick<InferenceConfig, "encoder" | "decoder">): ModelFiles =>
+  MODEL_FILES[`${c.encoder}/${c.decoder}`];
+const decoderLabel = (d: Decoder): string => DECODERS.find((x) => x.id === d)?.label ?? d;
 
 export interface InferenceConfig {
+  readonly encoder: Encoder;
+  readonly decoder: Decoder;
   readonly variant: Variant;
   readonly runtime: Runtime;
   // WASM threads; WebGPU also runs a few ops on the CPU, but its timing is about the GPU, so the count is not part of its identity there
@@ -18,24 +82,38 @@ export interface InferenceConfig {
   // the postprocessing is the pipeline's own, in Rust/wasm (rust/): regular outlines as make-predictions writes them, or else the model's
   // instances as exact pixel-edge polygons (= rasterio shapes)
   readonly regularise: boolean;
+  // px between the model's 256 px windows (see windowOrigin); 256 = one window per z19 tile, no overlap
+  readonly stride: number;
 }
 
 // the model's half of a configuration: a new one needs a new session (and a new worker, since ORT's thread count is fixed at start)
 export const modelKey = (c: InferenceConfig): string =>
-  c.runtime === "wasm" ? `${c.variant}/wasm/${c.threads}t` : `${c.variant}/webgpu`;
-export const configKey = (c: InferenceConfig): string => `${modelKey(c)}/${c.regularise ? "regular" : "pixels"}`;
+  `${c.encoder}/${c.decoder}/` + (c.runtime === "wasm" ? `${c.variant}/wasm/${c.threads}t` : `${c.variant}/webgpu`);
+export const configKey = (c: InferenceConfig): string =>
+  `${modelKey(c)}/${c.regularise ? "regular" : "pixels"}/s${c.stride}`;
 export const configLabel = (c: InferenceConfig): string =>
-  `${c.variant} · ${c.runtime === "wasm" ? `WASM ${c.threads}t` : "WebGPU"}` + (c.regularise ? " · regularised" : "");
+  `${c.encoder === "distilled" ? "distilled " : ""}${decoderLabel(c.decoder)} · ${c.variant} · ${c.runtime === "wasm" ? `WASM ${c.threads}t` : "WebGPU"}` +
+  (c.regularise ? " · regularised" : "") +
+  ` · stride ${c.stride}`;
 
-// postprocessing settings of the default model, v0.4.1-vit320-lite (ViT at 320 px, light decoder; the panoptic_tuned thresholds of its
-// training run, trn-20261021-225837-1b2); what the Rust worker is started with. v0.4.1-lr-wide's were 0.73 / 0.05 / 155 / 12
-export const POST_SETTINGS = {
-  FOOTPRINT_INTERIOR: 0.78,
-  FOOTPRINT_BORDER: 0.01,
-  FLOW_STEPS: 156,
-  FLOW_MIN_PX: 12,
-  MIN_INSTANCE_AREA: 25,
-} as const;
+// the model always sees a 256 px window (a z19 tile's size, so the imagery keeps the scale it was trained at). With stride s the windows
+// lie s px apart, and each keeps only the buildings whose centre is in its middle s x s px, its cell: a building near a cell's edge still
+// has (256 - s) / 2 px of imagery around it, instead of being cut at a tile edge. Cell (i, j) covers z19 pixels [i s, (i + 1) s)
+export const STRIDES: readonly number[] = [256, 224, 192, 160, 128];
+export const cellMargin = (stride: number): number => (TILE_PX - stride) / 2;
+// the top-left of cell c's window, in z19 pixels (tile x * 256 + px)
+export const windowOrigin = (c: XY, stride: number): XY => ({
+  x: c.x * stride - cellMargin(stride),
+  y: c.y * stride - cellMargin(stride),
+});
+// cell c in fractional z19 tile coordinates: [x0, y0, x1, y1)
+export const cellBox = (c: XY, stride: number): [number, number, number, number] => [
+  (c.x * stride) / TILE_PX,
+  (c.y * stride) / TILE_PX,
+  ((c.x + 1) * stride) / TILE_PX,
+  ((c.y + 1) * stride) / TILE_PX,
+];
+
 // the model's maps are 512 x 512 for a 256 px z19 tile
 export const GRID = 512;
 
@@ -52,10 +130,15 @@ export interface Bounds {
 }
 
 // the z19 tiles a view touches, nearest the view's centre first (distance between tile centres, in tiles); at most `limit` of them
-export function viewTiles(b: Bounds, limit = 2048): XY[] {
-  const n = 2 ** ZOOM;
-  const nw = toTile(Math.min(b.north, 85.05), Math.max(b.west, -180));
-  const se = toTile(Math.max(b.south, -85.05), Math.min(b.east, 180));
+export const viewTiles = (b: Bounds, limit = 2048): XY[] => viewCells(b, TILE_PX, limit);
+
+// the same for the cells of a stride (viewTiles = stride 256)
+export function viewCells(b: Bounds, stride: number, limit = 2048): XY[] {
+  const k = TILE_PX / stride;
+  const n = Math.ceil(2 ** ZOOM * k);
+  const scale = (t: { x: number; y: number }): { x: number; y: number } => ({ x: t.x * k, y: t.y * k });
+  const nw = scale(toTile(Math.min(b.north, 85.05), Math.max(b.west, -180)));
+  const se = scale(toTile(Math.max(b.south, -85.05), Math.min(b.east, 180)));
   const x0 = Math.max(0, Math.floor(nw.x));
   const x1 = Math.min(n - 1, Math.floor(se.x - 1e-9));
   const y0 = Math.max(0, Math.floor(nw.y));
@@ -90,15 +173,64 @@ export function featuresToLonLat(fc: FeatureCollection, x: number, y: number, gr
 }
 
 // the outline of a z19 tile, for drawing which tiles are queued, running and done
-export function tilePolygon(t: XY): Position[][] {
+export const tilePolygon = (t: XY): Position[][] => cellPolygon(t, TILE_PX);
+
+export function cellPolygon(c: XY, stride: number): Position[][] {
+  const [x0, y0, x1, y1] = cellBox(c, stride);
   const ring: Position[] = [
-    [lon(t.x), lat(t.y)],
-    [lon(t.x + 1), lat(t.y)],
-    [lon(t.x + 1), lat(t.y + 1)],
-    [lon(t.x), lat(t.y + 1)],
-    [lon(t.x), lat(t.y)],
+    [lon(x0), lat(y0)],
+    [lon(x1), lat(y0)],
+    [lon(x1), lat(y1)],
+    [lon(x0), lat(y1)],
+    [lon(x0), lat(y0)],
   ];
   return [ring];
+}
+
+// lon/lat positions moved by (dx, dy) z19 tiles (fractions allowed)
+export function shiftFeatures(features: readonly Feature[], dx: number, dy: number): Feature[] {
+  const f = (p: Position): Position => {
+    const t = toTile(p[1] ?? 0, p[0] ?? 0);
+    return [lon(t.x + dx), lat(t.y + dy)];
+  };
+  return features.map((feat) => {
+    const g = feat.geometry;
+    let geometry: Geometry = g;
+    if (g.type === "Polygon") geometry = { type: "Polygon", coordinates: mapRings(g.coordinates, f) };
+    else if (g.type === "MultiPolygon")
+      geometry = { type: "MultiPolygon", coordinates: g.coordinates.map((poly) => mapRings(poly, f)) };
+    return { ...feat, geometry };
+  });
+}
+
+// where a building is, in fractional z19 tile coordinates: the area centroid of the outer ring of its largest polygon
+export function featureCentre(feat: Feature): XY | null {
+  const g = feat.geometry;
+  const polys = g.type === "Polygon" ? [g.coordinates] : g.type === "MultiPolygon" ? g.coordinates : [];
+  let best: XY | null = null;
+  let bestArea = -1;
+  for (const poly of polys) {
+    const ring = (poly[0] ?? []).map((p) => toTile(p[1] ?? 0, p[0] ?? 0));
+    // relative to the first vertex, so the products stay small (tile coordinates are ~1e5)
+    const o = ring[0] ?? { x: 0, y: 0 };
+    let a = 0;
+    let cx = 0;
+    let cy = 0;
+    for (let i = 0; i + 1 < ring.length; i++) {
+      const p = ring[i] ?? o;
+      const q = ring[i + 1] ?? o;
+      const [px, py, qx, qy] = [p.x - o.x, p.y - o.y, q.x - o.x, q.y - o.y];
+      const cross = px * qy - qx * py;
+      a += cross;
+      cx += (px + qx) * cross;
+      cy += (py + qy) * cross;
+    }
+    if (Math.abs(a) > bestArea && a !== 0) {
+      bestArea = Math.abs(a);
+      best = { x: o.x + cx / (3 * a), y: o.y + cy / (3 * a) };
+    }
+  }
+  return best;
 }
 
 export function median(values: readonly number[]): number | null {

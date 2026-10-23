@@ -2,7 +2,7 @@ import type { FeatureCollection } from "geojson";
 import { type GeoJSONSource, type Map as MapLibre } from "maplibre-gl";
 import { useEffect, useRef } from "react";
 
-import { tilePolygon } from "@/core/inference";
+import { cellPolygon } from "@/core/inference";
 
 import { engine } from "./engine";
 import { type InferenceLayer, useInference } from "./store";
@@ -15,7 +15,7 @@ const setData = (m: MapLibre, id: string, data: FeatureCollection): void => {
   void m.getSource<GeoJSONSource>(id)?.setData(data);
 };
 
-// every configuration's buildings as a GeoJSON layer (outline and a light fill in its colour), and the outlines of the tiles queued
+// every configuration's buildings as a GeoJSON layer (outline and a light fill in its colour), and the outlines of the cells queued
 // (grey) and running (yellow). Pass null to take it all off the map
 export function useInferenceOverlay(map: MapLibre | null): void {
   const layers = useInference((s) => s.layers);
@@ -57,7 +57,7 @@ export function useInferenceOverlay(map: MapLibre | null): void {
       features: jobs.map((j) => ({
         type: "Feature",
         properties: { state: j.state },
-        geometry: { type: "Polygon", coordinates: tilePolygon(j) },
+        geometry: { type: "Polygon", coordinates: cellPolygon(j, j.stride) },
       })),
     });
   }, [map, jobs]);

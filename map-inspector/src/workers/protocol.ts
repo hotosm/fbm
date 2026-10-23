@@ -28,9 +28,13 @@ export interface ModelReady {
 }
 export interface ModelRun {
   readonly type: "run";
-  readonly url: string; // the z19 imagery tile
+  readonly template: string; // the imagery's z19 tile URL template ({z}/{x}/{y})
+  // the 256 px window's top-left in z19 pixels (tile x * 256 + px); it is cut from the up to 4 tiles under it
+  readonly ox: number;
+  readonly oy: number;
 }
-// `maps` is uint8 [4, 512, 512] (interior, perimeter, vx, vy); null when the imagery has nothing there (404, or fully transparent)
+// `maps` is uint8 [4, 512, 512] (interior, perimeter, vx, vy) over the window; null when the imagery has nothing there (404, or fully
+// transparent)
 export interface ModelResult {
   readonly maps: Uint8Array | null;
   readonly fetchMs: number;
@@ -40,13 +44,16 @@ export interface ModelResult {
 // rust.worker: the hotpost crate
 export interface RustInit {
   readonly type: "init";
-  readonly settings: Readonly<Record<string, number>>;
 }
 export interface RustRun {
   readonly type: "run";
   readonly maps: Uint8Array;
-  readonly x: number;
-  readonly y: number;
+  // the model's postprocessing settings (FOOTPRINT_INTERIOR, ...); a change makes a new Post
+  readonly settings: Readonly<Record<string, number>>;
+  // the window's top-left in z19 pixels, and the cell whose buildings (by centre) are kept, in fractional z19 tiles [x0, y0, x1, y1)
+  readonly ox: number;
+  readonly oy: number;
+  readonly cell: readonly [number, number, number, number];
   // regular: Post.vectorise, instances and regular outlines in one call; polygons: instances, then their exact pixel-edge polygons
   readonly mode: "regular" | "polygons";
 }

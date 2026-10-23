@@ -40,8 +40,9 @@ export interface InferenceLayer {
 }
 
 export interface JobView {
-  readonly x: number;
+  readonly x: number; // the cell, at `stride`
   readonly y: number;
+  readonly stride: number;
   readonly state: "queued" | "running";
 }
 
@@ -52,7 +53,8 @@ interface InferenceState {
   // the imagery picked by hand; null follows the selected project's OAM imagery
   custom: Imagery | null;
   projectImagery: Imagery | null;
-  available: readonly Variant[] | null; // model files present; null while checking
+  available: readonly Variant[] | null; // the current encoder x decoder's model files present; null while checking
+  sizes: Partial<Record<Variant, number>>; // their sizes in MB, where the server says
   webgpu: boolean | null;
   zoomOk: boolean;
   inFlight: number;
@@ -79,12 +81,21 @@ const defaultThreads = (): number =>
   Math.max(1, Math.min(8, (globalThis.navigator as Navigator | undefined)?.hardwareConcurrency ?? 4));
 
 export const useInference = create<InferenceState>((set) => ({
-  config: { variant: "fp16", runtime: "webgpu", threads: defaultThreads(), regularise: true }, // the server's polygons
+  config: {
+    encoder: "dinov3",
+    decoder: "vit320-lite",
+    variant: "fp16",
+    runtime: "webgpu",
+    threads: defaultThreads(),
+    regularise: true,
+    stride: 192,
+  }, // the server's polygons
   limit: 10,
-  minZoom: 17,
+  minZoom: 14,
   custom: null,
   projectImagery: null,
   available: null,
+  sizes: {},
   webgpu: null,
   zoomOk: false,
   inFlight: 0,
