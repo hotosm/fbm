@@ -233,12 +233,30 @@ export function featureCentre(feat: Feature): XY | null {
   return best;
 }
 
+// how long at least one of the intervals [start, end) was open: the time something was being worked on
+export function busyMs(intervals: readonly (readonly [number, number])[]): number {
+  const sorted = [...intervals].sort((a, b) => a[0] - b[0]);
+  let total = 0;
+  let open: [number, number] | null = null;
+  for (const [a, b] of sorted) {
+    if (open && a <= open[1]) open[1] = Math.max(open[1], b);
+    else {
+      if (open) total += open[1] - open[0];
+      open = [a, b];
+    }
+  }
+  return open ? total + open[1] - open[0] : total;
+}
+
 export function median(values: readonly number[]): number | null {
   if (values.length === 0) return null;
   const s = [...values].sort((a, b) => a - b);
   const m = s.length >> 1;
   return s.length % 2 ? (s[m] ?? null) : ((s[m - 1] ?? 0) + (s[m] ?? 0)) / 2;
 }
+
+// the Rust postprocessing workers, used in turn
+export const RUST_WORKERS = 2;
 
 export interface Job extends XY {
   readonly key: string;

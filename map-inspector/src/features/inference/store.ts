@@ -7,6 +7,7 @@ import { type Imagery } from "@/sources/oamCatalog";
 // live in the engine, outside React; a layer's `version` changes when its data does
 
 export interface TileRecord {
+  readonly layer: string; // layerKeyOf(config, imagery)
   readonly config: string;
   readonly imagery: string;
   readonly x: number;
@@ -18,6 +19,8 @@ export interface TileRecord {
   // the four stages added up, and the time from the tile being handed out to its result (waiting for the model included)
   readonly totalMs: number;
   readonly wallMs: number;
+  readonly startMs: number; // performance.now() when handed out and when done
+  readonly endMs: number;
   readonly buildings: number;
   readonly empty: boolean; // the imagery had nothing there; not counted in the medians
 }

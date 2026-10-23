@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  busyMs,
   cellBox,
   configKey,
   featureCentre,
@@ -213,6 +214,21 @@ describe("helpers", () => {
         stride: 256,
       }),
     );
+  });
+});
+
+describe("busyMs", () => {
+  it("adds up the time any interval was open, overlaps once", () => {
+    expect(busyMs([])).toBe(0);
+    expect(busyMs([[0, 10]])).toBe(10);
+    expect(
+      busyMs([
+        [5, 15],
+        [0, 10],
+        [30, 40],
+        [32, 35],
+      ]),
+    ).toBe(25);
   });
 });
 

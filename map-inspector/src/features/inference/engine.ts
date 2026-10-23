@@ -10,6 +10,7 @@ import {
   type Job,
   modelFiles,
   modelKey,
+  RUST_WORKERS,
   TileScheduler,
   VARIANTS,
   viewCells,
@@ -43,7 +44,6 @@ function modelsUrl(c: InferenceConfig): string | null {
   if (LOCAL_MODELS !== null) return new URL(`${m.folder}/`, new URL(LOCAL_MODELS, document.baseURI)).href;
   return m.hub === null ? null : `${HF_MODELS}${m.hub}/`;
 }
-const RUST_WORKERS = 2;
 const ORT_URL = new URL("ort/", document.baseURI).href;
 const now = (): number => performance.now();
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -234,6 +234,7 @@ class Engine {
         features = r.features;
       }
       this.store(snap, job, features, {
+        layer: snap.layer,
         config: configKey(config),
         imagery: imagery.id,
         x: job.x,
@@ -244,6 +245,8 @@ class Engine {
         polygonsMs,
         totalMs: m.fetchMs + m.modelMs + instancesMs + polygonsMs,
         wallMs: now() - started,
+        startMs: started,
+        endMs: now(),
         buildings: features.length,
         empty: m.maps === null,
       });
