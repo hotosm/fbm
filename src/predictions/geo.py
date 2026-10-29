@@ -1,11 +1,10 @@
-"""Label map to polygons: the buildings a model found on a tile, as WKB in lon/lat like the labels of the dataset. The work is done by `hotpost` (rust/, or its
-Python mirror src/hotpost_py when the Rust is not installed or HOT_POSTPROCESS=python)."""
+"""Label map to polygons: the buildings a model found on a tile, as WKB in lon/lat like the labels of the dataset. The work is done by `hotpost` (rust/)."""
 
 from dataclasses import asdict
 from typing import NamedTuple
 
+import hotpost
 import numpy as np
-from hotpost_py import hotpost
 
 from inference import postprocess_vector
 from pipeline.tile import Z

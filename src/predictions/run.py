@@ -12,11 +12,11 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from importlib.metadata import version
 from multiprocessing.pool import AsyncResult, Pool
 from pathlib import Path
 
 import cv2
-import hotpost_py
 import numpy as np
 import pyarrow as pa
 
@@ -125,7 +125,7 @@ def run(model: PredictionModel, stream: TileStream, out: Path, prediction_id: st
         flush(current)
     provenance = model.provenance()
     folder = out / "predictions" / prediction_id
-    common = {"model": f"{provenance['repo']}@{provenance['revision']}", "src": source, "polygons_by": hotpost_py.describe()}
+    common = {"model": f"{provenance['repo']}@{provenance['revision']}", "src": source, "polygons_by": f"hotpost {version('hotpost')} (rust/)"}
     shape = {"regularise": json.dumps(model.regularise.describe())} if model.regularise else {}
     common |= {"tta": json.dumps(tta.TRANSFORMS[model.tta])} if model.tta > 1 else {}  # (quarter turns, mirrored) of the copies averaged
     parts.merge("channels", starts, folder / "channels.parquet", {"size": SIZE, "levels": LEVELS, "channels": ",".join(model.channels), **common})
