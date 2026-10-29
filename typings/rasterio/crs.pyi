@@ -1,0 +1,3 @@
+"""Partial stubs for rasterio.crs: the repo only passes a CRS on to `rasterio.warp`."""
+
+class CRS: ...

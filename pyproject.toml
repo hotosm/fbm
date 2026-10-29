@@ -64,6 +64,9 @@ hotpost = { path = "rust" }
 
 [tool.pyright]
 include = ["src", "tests", "scripts", "map-inspector/tools"]
+typeCheckingMode = "strict"
+reportMissingTypeStubs = false  # untyped third-party packages: nothing here to fix
+reportUnnecessaryTypeIgnoreComment = true  # an ignore that no longer silences anything is a leftover
 extraPaths = ["src/training", "src/inference"]  # the pod has hot_worker/ and postprocess_vector.py next to train_worker.py, and imports them as top-level modules
 venvPath = "."
 venv = ".venv"

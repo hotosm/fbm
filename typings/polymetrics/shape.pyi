@@ -1,0 +1,6 @@
+"""Partial stubs for polymetrics.shape."""
+
+from geopandas import GeoDataFrame
+
+def avg_vertex_count(gdf: GeoDataFrame) -> float: ...
+def orthogonality(gdf: GeoDataFrame, tol_deg: float = 5.0) -> float: ...

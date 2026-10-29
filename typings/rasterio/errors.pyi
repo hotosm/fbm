@@ -1,0 +1,3 @@
+"""Partial stubs for rasterio.errors."""
+
+class NotGeoreferencedWarning(UserWarning): ...

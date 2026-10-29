@@ -1,0 +1,3 @@
+from pyarrow import DataType
+
+def is_fixed_size_binary(t: DataType) -> bool: ...
