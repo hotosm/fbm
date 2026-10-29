@@ -1,11 +1,10 @@
 import type { Feature, FeatureCollection, LineString, Polygon } from "geojson";
 
-import { lat, lon, TILE_PX, toTile } from "./tile";
+import { lat, lon, toTile } from "./tile";
 
-// the vector index splits every z19 tile into GRID x GRID patches of PATCH_PX tile pixels (the tile is scaled to 512 px for the encoder,
+// the vector index splits every z19 tile into GRID x GRID patches of TILE_PX / GRID tile pixels (the tile is scaled to 512 px for the encoder,
 // 16 px patches there). Row 0 is the north edge, column 0 the west edge
 export const GRID = 32;
-export const PATCH_PX = TILE_PX / GRID;
 
 export interface Patch {
   readonly project: number;

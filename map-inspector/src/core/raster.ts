@@ -16,7 +16,7 @@ export interface ChannelTile {
 // ground truth as geometry rather than pixels: each building's rings in the pixel coordinates of one z19 tile (0..256, fractional), so
 // it can be drawn at any zoom without the blockiness of a raster. `edges` are the parts of the outline that are real: the cuts where
 // the data was clipped to the tile's border are left out, so a building that spans several tiles is not scored by their seams
-export interface VectorBuilding {
+interface VectorBuilding {
   readonly osmId: number;
   readonly rings: readonly (readonly (readonly [number, number])[])[];
   readonly edges: readonly (readonly (readonly [number, number])[])[];

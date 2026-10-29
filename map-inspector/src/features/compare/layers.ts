@@ -27,7 +27,7 @@ export function commonChannels(sides: Sides, models: readonly PredictionInfo[]):
 const layer = (spec: LayerSpec, visible: boolean, opacity: number): PaneLayer => ({ spec, visible, opacity });
 
 // what one side draws: a model's channel or polygons, or a dataset's ground truth
-export function contentSpec(c: CompareConfig, side: string, channel: Overlay): LayerSpec {
+function contentSpec(c: CompareConfig, side: string, channel: Overlay): LayerSpec {
   if (c.subject !== "models") return { kind: "gt", dataset: side };
   return channel === "polygons" ? { kind: "polygons", set: side } : { kind: "pred", set: side, channel };
 }

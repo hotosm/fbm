@@ -50,7 +50,7 @@ export interface ModelFiles {
   readonly hub: string | null;
   readonly settings: PostSettings;
 }
-export const MODEL_FILES: Readonly<Record<`${Encoder}/${Decoder}`, ModelFiles>> = {
+const MODEL_FILES: Readonly<Record<`${Encoder}/${Decoder}`, ModelFiles>> = {
   "dinov3/lr-wide": { folder: "v0.4.1-lr-wide", hub: "web-inference/v0.4.1-lr-wide", settings: LR_WIDE_POST },
   "dinov3/vit320-lite": {
     folder: "v0.4.1-vit320-lite",

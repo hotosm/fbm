@@ -1,7 +1,7 @@
 import { Check, ChevronDown, type LucideIcon, Search, Star } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 
-export interface DropdownOption {
+interface DropdownOption {
   readonly id: string;
   readonly label: string;
   readonly hint?: string;

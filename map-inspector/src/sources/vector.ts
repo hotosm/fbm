@@ -62,7 +62,7 @@ export function mixedContentProblem(base: string, pageProtocol: string): string 
   return null;
 }
 
-export class SearchError extends Error {
+class SearchError extends Error {
   constructor(
     message: string,
     readonly status: number | null,

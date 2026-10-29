@@ -46,7 +46,7 @@ const STEPS = [
 ] as const;
 type Step = (typeof STEPS)[number][0];
 
-export interface StatRow {
+interface StatRow {
   readonly layer: string;
   readonly tiles: number;
   readonly perSecond: Readonly<Record<Step, number | null>>;
@@ -60,7 +60,7 @@ const sum = (xs: readonly number[]): number => xs.reduce((a, b) => a + b, 0);
 
 // per layer (configuration x imagery), over the tiles that had imagery: tiles/s of each step, and the median and the last of every stage
 // in ms per tile
-export function stats(records: readonly TileRecord[]): StatRow[] {
+function stats(records: readonly TileRecord[]): StatRow[] {
   const by = new Map<string, TileRecord[]>();
   for (const r of records) if (!r.empty) by.set(r.layer, [...(by.get(r.layer) ?? []), r]);
   return [...by].map(([layer, rs]) => {

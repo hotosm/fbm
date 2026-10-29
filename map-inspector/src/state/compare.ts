@@ -6,7 +6,7 @@ import { type Overlay } from "@/core/manifest";
 export type CompareSubject = "models" | "datasets";
 // side by side: two maps; swipe: one over the other behind a divider; blink: one map flipping between the two; diff: where they agree
 export type CompareMode = "side" | "swipe" | "blink" | "diff";
-export type CompareBase = "oam" | "imagery" | "osm";
+type CompareBase = "oam" | "imagery" | "osm";
 
 export interface Pair<T> {
   readonly a: T;

@@ -42,7 +42,7 @@ export interface InferenceLayer {
   readonly version: number;
 }
 
-export interface JobView {
+interface JobView {
   readonly x: number; // the cell, at `stride`
   readonly y: number;
   readonly stride: number;

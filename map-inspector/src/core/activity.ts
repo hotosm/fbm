@@ -2,7 +2,7 @@ import { create } from "zustand";
 
 // what the viewer is busy with, so the interface can say so when something takes a while. Anything slow reports here through
 // startTask; nothing in here knows how the interface shows it
-export interface Task {
+interface Task {
   readonly id: number;
   readonly label: string;
   readonly startedAt: number;

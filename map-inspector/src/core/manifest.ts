@@ -5,14 +5,14 @@ export type ChannelName = (typeof CHANNELS)[number];
 export const OVERLAYS = [...CHANNELS, "polygons"] as const;
 export type Overlay = (typeof OVERLAYS)[number];
 
-export interface DatasetEntry {
+interface DatasetEntry {
   readonly repo: string;
   readonly revision: string;
   readonly label: string;
   readonly tiles: number;
 }
 
-export interface ModelEntry {
+interface ModelEntry {
   readonly repo: string;
   readonly revision: string;
   readonly trained_on: string;
@@ -24,7 +24,7 @@ const capitalise = (s: string): string => `${s[0]?.toUpperCase() ?? ""}${s.slice
 export const channelName = (names: ChannelNames | undefined, channel: ChannelName): string =>
   capitalise(names?.[channel] ?? channel);
 
-export interface PredictionEntry {
+interface PredictionEntry {
   // the name to show, when the id is only a slug
   readonly label?: string;
   // what its channels are called, for the ones that are not what their slot is named (`{"contact": "depth"}`)

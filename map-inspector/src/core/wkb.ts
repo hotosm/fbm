@@ -2,8 +2,8 @@
 // and multipolygons. A geometry collection is read too, because repairing a shape (shapely.make_valid) can leave a polygon with a
 // stray line, and some prediction sets have them: its polygons are kept and its points and lines, which have no area, are left
 // out. Anything else is an error rather than a guess.
-export type Position = readonly [number, number];
-export type Ring = readonly Position[];
+type Position = readonly [number, number];
+type Ring = readonly Position[];
 export type PolygonRings = readonly Ring[]; // the outer ring first, then holes
 
 const POINT = 1;

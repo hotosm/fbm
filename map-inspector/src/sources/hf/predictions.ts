@@ -2,7 +2,7 @@ import { type Manifest } from "@/core/manifest";
 
 import { type PredictionFileSpec } from "../predictions";
 
-export const PREDICTIONS_REPO = "LundAISociety/hot-building-predictions";
+const PREDICTIONS_REPO = "LundAISociety/hot-building-predictions";
 const BASE = `https://huggingface.co/datasets/${PREDICTIONS_REPO}/resolve/main/`;
 
 const url = (path: string): { kind: "url"; url: string } => ({

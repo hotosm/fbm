@@ -55,7 +55,7 @@ tiles/part-XXXXX.parquet   one row per tile: project_id, tile_x, tile_y, split, 
 A tile is identified by its key (`project_id`, `tile_x`, `tile_y`), and the files are sorted by it. A project is one
 entry in the manifest (name, country, organisation, imagery URL, tile count, bounding box) plus a `project_id` on its
 tiles. `labels` lists the buildings on the tile, each cut to the tile: `osm_id`, `geometry` (WKB, lon/lat) and
-`is_clipped`. There is no mask column: the labels are the truth, and a mask is `pipeline.dataset.label_mask`.
+`is_clipped`. There is no mask column: the labels are the truth, and a mask is the labels rasterised on the tile grid (`pipeline.dataset.rasterise`).
 
 ```bash
 uv run run-pipeline --dataset build/v0 --split train --sample 100 --out outputs/try   # a quick trial on 100 tiles
