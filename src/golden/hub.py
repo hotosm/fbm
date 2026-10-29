@@ -51,8 +51,6 @@ from pipeline.layout import open_dataset
 REPO = "LundAISociety/hot-golden-set"
 BATCH = 10  # tiles a reviewer takes and commits at once
 CLAIM_TTL = 180  # min a batch stays its reviewer's; then the tiles not committed go back to the queue
-MAX_SHIFT_M = 6.0  # the shift search of the old align_shift step, kept in the queue's metadata for the reviews already made with it
-MIN_SHIFT_GAIN = 0.02
 
 
 class ReviewedTile(TypedDict):
@@ -137,8 +135,6 @@ def bake(out: Path, repo: str, tiles: int, n: int, stage: Path, upload: bool = T
         "batch": BATCH,
         "claim_ttl_min": CLAIM_TTL,
         "size": SIZE,
-        "max_shift_m": MAX_SHIFT_M,
-        "min_shift_gain": MIN_SHIFT_GAIN,
         "fit_min_gain": FIT_MIN_GAIN,
         "tiles": [{"rank": r, "key": items[r]["key"], "stratum": items[r]["stratum"]} for r in baked],
         "baked_at": datetime.now(UTC).isoformat(timespec="seconds"),

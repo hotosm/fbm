@@ -90,7 +90,7 @@ def _surfaces(
     overlap = np.rint(cv2.matchTemplate(om.astype(np.float32), pm.astype(np.float32), cv2.TM_CCORR))[::-1, ::-1]
     cum = np.pad(om.cumsum(0, dtype=np.int64).cumsum(1), ((1, 0), (1, 0)))
     labels = (cum[h:, w:] - cum[:-h, w:] - cum[h:, :-w] + cum[:-h, :-w])[::-1, ::-1]
-    return overlap, labels + int(pm.sum()) - overlap
+    return overlap, (labels + int(pm.sum()) - overlap).astype(np.float64)
 
 
 def measure(tiles: Iterable[Tile], predictions: PredictionSet, k: int = SEARCH_PX) -> NDArray[np.float64]:

@@ -193,12 +193,12 @@ def test_measure_finds_how_far_the_labels_have_to_move(predictions: PredictionSe
     meta = TileMeta(1, X, Y, 256, 256)
     west, _, east, _ = tile_bounds(X, Y)
     label = square(X, Y, (0.4, 0.6), (0.4, 0.6))
-    lined_up = Tile(np.zeros((256, 256, 3), dtype=np.uint8), [label], meta, "train", b"")
+    lined_up = Tile(np.zeros((256, 256, 3), dtype=np.uint8), [label], meta)
     assert best_shift(measure([lined_up], predictions, k=10)) == (0, 0)
     east_of_it = Building(7, shapely.affinity.translate(label.geometry, 6 * (east - west) / 256))  # 6 px east
-    surface = measure([Tile(lined_up.image, [east_of_it], meta, "train", b"")], predictions, k=10)
+    surface = measure([Tile(lined_up.image, [east_of_it], meta)], predictions, k=10)
     assert best_shift(surface) == (-6, 0)  # move it 6 px west
-    assert measure([Tile(lined_up.image, [], meta, "train", b"")], predictions, k=10).max() == 0  # no labels: nothing to measure
+    assert measure([Tile(lined_up.image, [], meta)], predictions, k=10).max() == 0  # no labels: nothing to measure
 
 
 def _building_across(x: int, y: int) -> Building:
@@ -239,8 +239,7 @@ def test_a_run_moves_only_the_labels_of_the_projects_with_a_shift(tmp_path: Path
     from pipeline.steps.global_shift import SHIFTS
 
     building = square(X, Y, (0.4, 0.6), (0.4, 0.6))
-    entry = project_entry("Mapping", "Colombia", "HOT", "https://tiles.example/{z}/{x}/{y}")
-    projects = {project: {**entry, "name": f"Project {project}"} for project in (*SHIFTS, 100)}
+    projects = {project: project_entry(f"Project {project}", "Colombia", "HOT", "https://tiles.example/{z}/{x}/{y}") for project in (*SHIFTS, 100)}
     rows: list[TileInput] = []
     for project, info in projects.items():
         for i in range(3):
@@ -257,8 +256,9 @@ def test_a_run_moves_only_the_labels_of_the_projects_with_a_shift(tmp_path: Path
     assert (tmp_path / "out" / "ignore.parquet").read_bytes() == b"areas"
     before = {t.meta.key: t for t in old.tiles(range(len(old)))}
     after = {t.meta.key: t for t in new.tiles(range(len(new)))}
+    images = {name: {(r["project_id"], r["tile_x"], r["tile_y"]): r["image"] for r in ds.rows(range(len(ds)))} for name, ds in (("old", old), ("new", new))}
+    assert images["new"] == images["old"]  # the images are copied as stored
     for key, tile in after.items():
-        assert tile.encoded == before[key].encoded  # the images are copied as stored
         if key[0] in SHIFTS:
             moved = shapely.from_wkb(to_pieces(tile.buildings, key[1], key[2])[0]["geometry"]).bounds
             was = shapely.from_wkb(to_pieces(before[key].buildings, key[1], key[2])[0]["geometry"]).bounds

@@ -76,12 +76,6 @@ class LabelsRow(KeyRow):
     labels: list[Piece]
 
 
-class TileRow(LabelsRow):
-    """A row of a tile file."""
-
-    image: StoredImage
-
-
 class TileInput(LabelsRow):
     """A tile as `build_table` takes it: the image is the encoded bytes."""
 
@@ -359,8 +353,6 @@ class Tile(NamedTuple):
     image: NDArray[np.uint8]  # HWC uint8 RGB
     buildings: list[Building]
     meta: TileMeta
-    split: str
-    encoded: bytes  # the image as stored
 
 
 class Dataset:
@@ -453,7 +445,7 @@ class Dataset:
             with Image.open(io.BytesIO(row["image"])) as im:
                 image = np.asarray(im.convert("RGB"))
             meta = TileMeta(row["project_id"], row["tile_x"], row["tile_y"], image.shape[1], image.shape[0])
-            yield Tile(image, from_pieces(row["labels"]), meta, row["split"], row["image"])
+            yield Tile(image, from_pieces(row["labels"]), meta)
 
 
 def open_dataset(source: str | None = None) -> Dataset:

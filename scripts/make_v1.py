@@ -14,11 +14,11 @@ Usage: uv run python scripts/make_v1.py <cleaned folder> <out folder> [--version
 # (pyarrow is used directly: the typed wrappers of pipeline.arrow describe only what the pipeline calls)
 import argparse
 import json
+from collections.abc import Collection
 from pathlib import Path
-from typing import Any
 
+import numpy as np
 import pyarrow as pa
-import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import shapely
 from huggingface_hub import hf_hub_download  # pyright: ignore[reportUnknownVariableType]  # its overloads mention an untyped tqdm
@@ -30,6 +30,8 @@ from pipeline.layout import (
     DATASET_REPO,
     KEY,
     SCHEMA,
+    ProjectEntry,
+    TileInput,
     add_tile_to_project,
     build_table,
     check_version,
@@ -59,12 +61,17 @@ def fair_buildings(label_geojson: str) -> list[Building]:
     return out
 
 
-def fair_tiles() -> tuple[pa.Table, pa.Table, dict[int, dict[str, Any]]]:
+def without_projects(table: pa.Table, projects: Collection[int]) -> pa.Table:
+    """`table` (with a `project_id` column) without the rows of `projects`."""
+    return table.filter(pa.array(~np.isin(table["project_id"].to_numpy(), sorted(projects))))
+
+
+def fair_tiles() -> tuple[pa.Table, pa.Table, dict[int, ProjectEntry]]:
     """The fAIr tiles as tables of the layout (sorted by key): the training ones (`TRAIN_FROM_FAIR`) and the validation ones, and their
     projects. Each of its splits is read in full."""
-    train: list[dict[str, Any]] = []
-    validation: list[dict[str, Any]] = []
-    projects: dict[int, dict[str, Any]] = {}
+    train: list[TileInput] = []
+    validation: list[TileInput] = []
+    projects: dict[int, ProjectEntry] = {}
     for name in FAIR_FILES:
         pf = pq.ParquetFile(hf_hub_download(FAIR_REPO, name, repo_type="dataset"))
         for group in range(pf.metadata.num_row_groups):
@@ -72,7 +79,7 @@ def fair_tiles() -> tuple[pa.Table, pa.Table, dict[int, dict[str, Any]]]:
                 x, y, project_id = r["tile_x"], r["tile_y"], r["project_id"]
                 project = projects.setdefault(project_id, project_entry(r["project_name"], r["country"], r["organisation"], r["imagery_url"]))
                 add_tile_to_project(project, x, y)
-                row = {"project_id": project_id, "tile_x": x, "tile_y": y, "image": r["image"]["bytes"], "labels": to_pieces(fair_buildings(r["label_geojson"]), x, y)}
+                row: TileInput = {"project_id": project_id, "tile_x": x, "tile_y": y, "image": r["image"]["bytes"], "labels": to_pieces(fair_buildings(r["label_geojson"]), x, y)}
                 (train if project_id in TRAIN_FROM_FAIR else validation).append(row)
     return build_table(train), build_table(validation), projects
 
@@ -87,7 +94,7 @@ def main() -> None:
     cleaned = json.loads((args.cleaned / "manifest.json").read_text())
     train: pa.Table = pa.concat_tables([pq.read_table(args.cleaned / f["path"]) for f in cleaned["tile_files"]]).cast(SCHEMA)
     train = train.sort_by([(k, "ascending") for k in KEY])
-    train = train.filter(pc.invert(pc.is_in(train["project_id"], pa.array(sorted(LEFT_OUT), pa.int32()))))
+    train = without_projects(train, LEFT_OUT)
     fair_train, validation, fair_projects = fair_tiles()
     train = pa.concat_tables([train, fair_train]).sort_by([(k, "ascending") for k in KEY])
     shared = {int(p) for p in cleaned["projects"] if int(p) not in LEFT_OUT} & {p for p in fair_projects if p not in TRAIN_FROM_FAIR}
@@ -108,7 +115,7 @@ def main() -> None:
     if problems := check_version(args.out):
         raise SystemExit("the written version is not valid: " + "; ".join(problems))
     ignore = pq.read_table(args.cleaned / "ignore.parquet")  # the `missing` step's areas, keyed by tile: all of them are train tiles now
-    pq.write_table(ignore.filter(pc.invert(pc.is_in(ignore["project_id"], pa.array(sorted(LEFT_OUT), pa.int32())))), args.out / "ignore.parquet")
+    pq.write_table(without_projects(ignore, LEFT_OUT), args.out / "ignore.parquet")
     write_card(args.out, manifest)
     print(f"wrote version {args.version}: {len(train)} train tiles, {len(validation)} validation tiles to {args.out}")
 
