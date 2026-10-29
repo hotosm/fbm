@@ -127,7 +127,7 @@ which predict contact dams instead, can no longer be run. Models and predictions
 
 ### The training run (`src/training`)
 
-`train-hot` rents a RunPod GPU pod (`--local` runs on this machine), ships the worker and always deletes the pod; `--reap` deletes
+`train-hot` rents a RunPod GPU pod (its GPUs, cloud, budget and limits are in `src/training/const.py`), ships the worker and always deletes the pod; `--reap` deletes
 leftovers. The worker is the package `hot_worker/`, started by `train_worker.py`: `config`, `targets` (a tile's labels to the
 four target maps), `data` and `windows` (what the model is shown), `augment`, `model`, `loss`, `metrics` and `validate` (pixel
 metrics, panoptic quality, the sweep of the watershed settings), `checkpoint`, `trainer` and `cli`. Its flags are the fields of
@@ -145,7 +145,7 @@ gives a share (`--sharp-share`, 0.5) of the samples sharper images of the tiles:
 ```bash
 uv run build-context --dataset outputs/v0.2-filtered --out outputs/context                                  # z20 imagery of the drone projects' train tiles
 uv run build-context --dataset outputs/v0.2-filtered --splits validation test --out outputs/context-rest   # and of the other splits
-uv run train-hot LundAISociety/hot-building-segmentation --revision v0.2 --context outputs/context,outputs/context-rest   # --local only: a pod cannot read these folders
+uv run train-hot LundAISociety/hot-building-segmentation --revision v0.2 --context outputs/context,outputs/context-rest   # a pod cannot read local folders: put them in a hub repo and pass that
 ```
 
 For a pod the sharper images are on the hub, in the private dataset `LundAISociety/hot-building-segmentation-highres` (the same

@@ -1,4 +1,4 @@
-"""The training run that train.py starts on a GPU machine (or here, with --local).
+"""The training run that train.py starts on a GPU machine.
 
 It trains the decoder of the building segmenter on top of a frozen DINOv3 ViT-S, on any dataset in the `pipeline.layout`
 format. The modules, from the data to the loop:

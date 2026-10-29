@@ -2,13 +2,13 @@
 # requires-python = ">=3.10"
 # dependencies = []
 # ///
-# one command: uv run train-hot <hf-dataset-link> [--out-repo <user/repo>]   trains the building segmenter's decoder (train_worker.py, the v0.4.1-lr-wide recipe unless flags change it, see hot_worker/config.py) on a dataset in the pipeline.layout format on a RunPod GPU pod (or here with --local) and always deletes the pod
+# one command: uv run train-hot <hf-dataset-link> [--out-repo <user/repo>]   trains the building segmenter's decoder (train_worker.py, the v0.4.1-lr-wide recipe unless flags change it, see hot_worker/config.py) on a dataset in the pipeline.layout format on a RunPod GPU pod and always deletes the pod
 # stdlib only: the pod is created over RunPod's REST API (key in $RUNPOD_API_KEY or ~/.config/runpod/api_key) and the job runs over ssh with a key made for the run
 # flow: preflight (cheap, before any billing) -> pod -> ship train_worker.py + the HF token -> run it, stream the log with a running cost, copy the results after every epoch -> pull results -> delete the pod. the worker pushes the checkpoints to --out-repo itself
 # what stops a forgotten pod, outermost last:
 #   1. try/finally here, with SIGTERM/SIGHUP turned into exceptions so a kill and a closed terminal still tear down; ^C is ignored while tearing down
-#   2. a detached watchdog process (own session) that tears the run down if this process dies without cleaning up (kill -9) or --max-hours (+ grace) passes. it does not survive the laptop being off
-#   3. a timer on the pod itself (runpodctl remove pod) that fires after --max-hours (+ grace), for the case that this process and its watchdog are both gone
+#   2. a detached watchdog process (own session) that tears the run down if this process dies without cleaning up (kill -9) or MAX_HOURS (+ grace) passes. it does not survive the laptop being off
+#   3. a timer on the pod itself (runpodctl remove pod) that fires after MAX_HOURS (+ grace), for the case that this process and its watchdog are both gone
 #   4. `uv run train-hot --reap` lists / deletes leftover pods by name; every run also warns at start if there are any
 # every pod of a run is named <run> (run = trn-YYYYmmdd-HHMMSS-xxx) so teardown / reaping is a name match
 import argparse
@@ -34,27 +34,19 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, NoReturn
 
+from training.const import BUDGET, CLOUD, GPUS, IMAGE, MAX_HOURS, MIN_VCPU, POD_DISK_GB, SLOW_FRAC
 from training.hot_worker.config import ENCODERS, Config, parse_args
 
 HERE = Path(__file__).resolve().parent
-OUTPUTS = HERE.parents[1] / "outputs"  # gitignored; a run lands in outputs/<runpod|local>/<run>
+OUTPUTS = HERE.parents[1] / "outputs"  # gitignored; a run lands in outputs/runpod/<run>
 PREFIX = "trn-"
 
 ap = argparse.ArgumentParser(description="train the building segmenter on an HF dataset on a RunPod GPU pod; flags it doesn't know are passed to train_worker.py (--revision, --train-split, --epochs, --context, --no-ignore, ...: see `python src/training/train_worker.py --help`)")
 ap.add_argument("dataset", nargs="?", help="HF dataset link or id in the pipeline.layout format (project_id, tile_x, tile_y, image, labels)")
-ap.add_argument("--out-repo", default=os.environ.get("OUT_REPO"), help="HF repo for the results (created private); results land in runs/<run>/. env OUT_REPO")
-ap.add_argument("--max-hours", type=float, default=8, help="hard limit on the pod's lifetime: the worker stops itself ~25 min before, the watchdog deletes the pod at it (+30 min grace)")
-ap.add_argument("--local", action="store_true", help="run the worker on this machine instead of a pod: same job directory, arguments and log, nothing billed; the device defaults to mps on a Mac. --out-repo is optional then (results stay in outputs/local/<run>/job/out)")
-ap.add_argument("--gpu", default="NVIDIA GeForce RTX 4090,NVIDIA GeForce RTX 3090,NVIDIA RTX A5000,NVIDIA RTX A6000,NVIDIA A40,NVIDIA L40S", help="RunPod GPU type ids, comma separated, tried in this order"); ap.add_argument("--cloud", default="COMMUNITY", choices=["SECURE", "COMMUNITY"], help="RunPod cloud; community is about 2.5x cheaper, secure steadier. a pod that is slow or disappears is replaced and the job resumes from its last finished epoch")
-ap.add_argument("--fallback-secure", action=argparse.BooleanOptionalAction, default=True, help="RunPod: when the community cloud has none of the GPUs, take them on the secure cloud (about 2.5x the price)")
-ap.add_argument("--slow-frac", type=float, default=.4, help="RunPod: replace a pod that trains slower than this part of the samples/s a healthy one reaches with its GPU and this recipe (earlier runs of the same encoder, decoder, image size and batch in outputs/runpod, else the measured table for the narrow decoder); no check when neither is known. 0 = no check; --min-sps N sets the floor itself")
-ap.add_argument("--min-vcpu", type=int, default=16, help="RunPod: vCPUs per GPU wanted; the targets are computed on the CPU in the loader workers. 12 and 8 are tried when nothing has that many"); ap.add_argument("--budget", type=float, default=10, help="RunPod: dollars the pod may cost; the job is stopped before that (pod price x time, setup included)")
-ap.add_argument("--runpod-image", default="runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu22.04"); ap.add_argument("--pod-disk-gb", type=int, default=60)
-ap.add_argument("--runpod", action="store_true", help=argparse.SUPPRESS)  # RunPod is the default now; kept so old command lines are not passed on to the worker, which would stop on it after the pod is already billing
+ap.add_argument("--out-repo", help="HF repo for the results (created private); results land in runs/<run>/")
 ap.add_argument("--resume-from", help="RunPod: an earlier run (trn-..., a folder in outputs/runpod) to continue from its last finished epoch: its out/resume.pt is copied to the pod. --epochs is the total, not the epochs added")
 ap.add_argument("--dry-run", action="store_true", help="print the plan, run nothing")
 ap.add_argument("--reap", action="store_true", help="list the leftover pods of runs (trn-*) and delete them")
-ap.add_argument("--watchdog", help=argparse.SUPPRESS); ap.add_argument("--parent", type=int, help=argparse.SUPPRESS); ap.add_argument("--deadline", type=float, help=argparse.SUPPRESS)
 
 def log(*a): print(f"[{datetime.now():%H:%M:%S}]", *a, flush=True)
 def die(msg) -> NoReturn: sys.exit(f"error: {msg}")
@@ -62,8 +54,8 @@ def die(msg) -> NoReturn: sys.exit(f"error: {msg}")
 # ---- huggingface (stdlib http, only talks to huggingface.co / datasets-server) ----
 def hf_token():
     if os.environ.get("HF_TOKEN"): return os.environ["HF_TOKEN"].strip()
-    for f in (Path(os.environ.get("HF_HOME", "~/.cache/huggingface")).expanduser() / "token",):
-        if f.exists(): return f.read_text().strip()
+    f = Path("~/.cache/huggingface/token").expanduser()
+    if f.exists(): return f.read_text().strip()
     die("no HF token: set HF_TOKEN or run `hf auth login` (needs read on the dataset + the gated DINOv3 licence + write on --out-repo)")
 
 def hf_get(url, token, method="GET"):
@@ -80,13 +72,12 @@ def preflight_hf(ds, token, cfg: Config):
     except urllib.error.HTTPError as e: die(f"HF token rejected ({e.code})")
     vit = ENCODERS[cfg.encoder][0]  # gated: the token's account must have accepted the licence
     log(f"HF: token of {who.get('name')} ({who.get('auth', {}).get('accessToken', {}).get('displayName', 'unnamed token')})")
-    hub = [s for s in [ds, *(cfg.context or "").split(",")] if s and not Path(s).is_dir()]  # a folder is only read by --local
+    hub = [s for s in [ds, *(cfg.context or "").split(",")] if s]
     for what, url in (*((f"dataset {s}", f"https://huggingface.co/api/datasets/{s}" + (f"/revision/{cfg.revision}" if s == ds and cfg.revision else "")) for s in hub), ("DINOv3 licence", f"https://huggingface.co/{vit}/resolve/main/config.json")):
         try: hf_get(url, token, "HEAD" if "resolve" in url else "GET")
         except urllib.error.HTTPError as e: die(f"no access to {what} ({e.code}): " + ("accept the licence at https://huggingface.co/" + vit if "licence" in what else "check the link / token"))
     ns = (A.out_repo or "/").split("/")[0]
     if A.out_repo and ns != who.get("name") and ns not in [o.get("name") for o in who.get("orgs", [])]: log(f"WARNING: {ns} isn't {who.get('name')} or one of its orgs as far as this token shows; the final push may fail (fine-grained tokens often hide orgs)")
-    if ds not in hub: return
     try:  # best effort: catch wrong column names before paying for a GPU
         _, b = hf_get(f"https://datasets-server.huggingface.co/splits?dataset={ds}", token); sp = json.loads(b)["splits"]
         name = sp[0]["config"]; have = {s["split"] for s in sp if s["config"] == name}
@@ -212,24 +203,6 @@ def pack_job() -> bytes:
         for f in sorted((HERE / "hot_worker").glob("*.py")): tar.add(f, arcname=f"hot_worker/{f.name}")
     return buf.getvalue()
 
-def run_local(run, wargs, tok):
-    """the same job as on a pod (a job/ directory with the worker and postprocess_vector.py, the arguments, run.log, out/), run here with uv instead of over ssh"""
-    job = OUTPUTS / "local" / run / "job"; job.mkdir(parents=True)
-    with tarfile.open(fileobj=io.BytesIO(pack_job())) as tar: tar.extractall(job, filter="data")
-    if "--device" not in EXTRA and sys.platform == "darwin": wargs = [*wargs, "--device", "mps"]
-    cmd = [*(["caffeinate", "-i"] if sys.platform == "darwin" else []), "uv", "run", "--python", "3.12", "train_worker.py", *wargs]  # caffeinate: no idle sleep while it trains
-    log(f"run {run} locally in {job}: {shlex.join(cmd)}")
-    if A.dry_run: return 0
-    p = subprocess.Popen(cmd, cwd=job, env={**os.environ, "HF_TOKEN": tok, "HF_HUB_DISABLE_TELEMETRY": "1", "UV_NO_PROGRESS": "1"}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
-    try:
-        with open(job / "run.log", "w") as f:
-            for line in p.stdout or []: f.write(line); f.flush(); print(line, end="", flush=True)
-        code = p.wait()
-    except BaseException:
-        p.terminate(); p.wait(); raise
-    log(f"worker exited with {code}; results in {job / 'out'}")
-    sys.exit(code)
-
 def run_job(box, keydir, wargs, tok, t0, hours, outdir=None, alive=None):
     """ship the worker to ~/job on the machine, start it and stream its log; the worker's exit code. outdir: the results are copied there after every finished epoch; alive: tells if the machine still exists"""
     run_sh = ("#!/bin/bash\ncd ~/job\nset -a; . ./.env; set +a\nexport UV_NO_PROGRESS=1\n"
@@ -301,24 +274,24 @@ def expected_sps(gpu: str) -> float | None:
     return HEALTHY_SPS.get(gpu) if recipe(CFG) == HEALTHY_RECIPE else None
 
 def min_sps_args(gpu: str) -> list[str]:
-    if "--min-sps" in EXTRA or not A.slow_frac: return []
+    if "--min-sps" in EXTRA: return []
     sps = expected_sps(gpu)
     if sps is None: log(f"no healthy speed known for {gpu} with this recipe: no slow-pod check"); return []
-    log(f"slow-pod check: replaced below {A.slow_frac * sps:.0f} samples/s ({A.slow_frac:g} x {sps:.0f})"); return ["--min-sps", str(round(A.slow_frac * sps))]
+    log(f"slow-pod check: replaced below {SLOW_FRAC * sps:.0f} samples/s ({SLOW_FRAC:g} x {sps:.0f})"); return ["--min-sps", str(round(SLOW_FRAC * sps))]
 RESUME_FILES = ("resume.pt", "dinov3_decoder_best.pt", "metrics.json", "loss_history.json", "perf.jsonl")  # of out/, what a replacement pod needs to continue
 class PodLost(Exception): pass
 
-def hours_for(price): return min(A.max_hours, A.budget / price - .25) if price else A.max_hours
+def hours_for(price): return min(MAX_HOURS, BUDGET / price - .25) if price else MAX_HOURS
 
 def pod_alive(pid):  # False only when RunPod says the pod is gone; an API hiccup is not
     code, pod = rp("GET", f"/pods/{pid}")
     return not (code == 404 or (isinstance(pod, dict) and pod.get("desiredStatus") not in (None, "RUNNING")))
 
 def start_pod(body):
-    """a pod with an ssh port, in the community cloud if asked, else or then in the secure one; one that gets no port in 6 min is deleted and replaced (up to three times). sets A.price"""
-    for cloud in ([A.cloud, "SECURE", "SECURE"] if A.fallback_secure and A.cloud == "COMMUNITY" else [A.cloud] * 3):
+    """a pod with an ssh port, in the community cloud, else or then in the secure one; one that gets no port in 6 min is deleted and replaced (up to three times). sets A.price"""
+    for cloud in (CLOUD, "SECURE", "SECURE"):
         status = 0
-        for vcpu in [v for v in (A.min_vcpu, 12, 8) if v <= A.min_vcpu]:
+        for vcpu in (MIN_VCPU, 12, 8):
             status, pod = rp("POST", "/pods", {**body, "cloudType": cloud, "minVCPUPerGPU": vcpu}, timeout=300)
             if status in (200, 201) or "available" not in str(pod): break
             log(f"  no {cloud.lower()} instance of these GPUs with {vcpu} vCPU per GPU")
@@ -326,7 +299,7 @@ def start_pod(body):
             if "available" in str(pod): continue
             raise RuntimeError(f"RunPod refused the pod ({status}): {pod}")
         pid, A.price = pod["id"], float(pod.get("costPerHr") or A.price)
-        if hours_for(A.price) < .5: raise RuntimeError(f"${A.price}/h leaves under 30 min of the ${A.budget:.0f} budget")
+        if hours_for(A.price) < .5: raise RuntimeError(f"${A.price}/h leaves under 30 min of the ${BUDGET:.0f} budget")
         mark("pod_created", pod=pid, cloud=cloud, cost_per_hr=A.price, vcpu=pod.get("vcpuCount"), ram_gb=pod.get("memoryInGb"))
         log(f"pod {pid}: {cloud.lower()} ${A.price}/h, {pod.get('vcpuCount')} vCPU, {pod.get('memoryInGb')} GB RAM, limit now {hours_for(A.price):.1f} h")
         for _ in range(36):  # 6 min: the image is pulled first, and some hosts never finish
@@ -371,14 +344,14 @@ def run_runpod(run, wargs_for, tok, outdir):
     """the same job on a RunPod pod: created over the REST API with a per-run ssh key, always deleted at the end (try/finally, the watchdog, or --reap). a pod that trains too slowly or disappears is replaced and the job resumes"""
     price = None; A.price = 0  # until the pod reports its own price
     try:
-        gt = rp_gql('query { gpuTypes(input: {id: "%s"}) { memoryInGb lowestPrice(input: {gpuCount: 1, secureCloud: %s}) { uninterruptablePrice stockStatus } } }' % (A.gpu.split(",")[0], str(A.cloud == "SECURE").lower()))["gpuTypes"]
-        lp = (gt[0].get("lowestPrice") or {}) if gt else {}; price = lp.get("uninterruptablePrice"); log(f"RunPod: {A.gpu.split(',')[0]}, {A.cloud.lower()} cloud, from ${price}/h, stock {lp.get('stockStatus')}")
+        gt = rp_gql('query { gpuTypes(input: {id: "%s"}) { memoryInGb lowestPrice(input: {gpuCount: 1, secureCloud: %s}) { uninterruptablePrice stockStatus } } }' % (GPUS[0], str(CLOUD == "SECURE").lower()))["gpuTypes"]
+        lp = (gt[0].get("lowestPrice") or {}) if gt else {}; price = lp.get("uninterruptablePrice"); log(f"RunPod: {GPUS[0]}, {CLOUD.lower()} cloud, from ${price}/h, stock {lp.get('stockStatus')}")
     except Exception as e: log(f"RunPod: couldn't look up the price ({type(e).__name__})")
     if not A.dry_run:
         old = [p["name"] for p in rp_pods() if p["name"].startswith(PREFIX)]
         if old: log(f"WARNING: pods already running: {old}  (billing! `uv run train-hot --reap` deletes them)")
     hours = hours_for(price)
-    log(f"run {run}: pod {A.gpu} x1 (>= {A.min_vcpu} vCPU if available), limit {hours:.1f} h = at most ~${hours * (price or 0):.0f} of the ${A.budget:.0f} budget")
+    log(f"run {run}: pod {GPUS[0]} x1 (>= {MIN_VCPU} vCPU if available), limit {hours:.1f} h = at most ~${hours * (price or 0):.0f} of the ${BUDGET:.0f} budget")
     log(f"worker: train_worker.py {shlex.join(wargs_for(hours))}")
     outdir.mkdir(parents=True, exist_ok=True)
     keydir = tempfile.mkdtemp(prefix="trn-key-"); atexit.register(shutil.rmtree, keydir, True)
@@ -387,11 +360,11 @@ def run_runpod(run, wargs_for, tok, outdir):
     for s in (signal.SIGTERM, signal.SIGHUP): signal.signal(s, on_signal)
     try:
         if not A.dry_run:
-            subprocess.Popen([sys.executable, __file__, "--watchdog", run, "--parent", str(os.getpid()), "--deadline", str(time.time() + hours * 3600 + 1800)],
+            subprocess.Popen([sys.executable, __file__, "--watchdog", run, str(os.getpid()), str(time.time() + hours * 3600 + 1800)],
                                   start_new_session=True, stdin=subprocess.DEVNULL, stdout=open(outdir / "watchdog.log", "w"), stderr=subprocess.STDOUT)
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{keydir}/key", "-C", run], check=True)
-        body = {"name": run, "imageName": A.runpod_image, "computeType": "GPU", "cloudType": A.cloud, "gpuTypeIds": A.gpu.split(","), "gpuTypePriority": "custom", "gpuCount": 1, "containerDiskInGb": A.pod_disk_gb, "volumeInGb": 0,
-                "minVCPUPerGPU": A.min_vcpu, "minRAMPerGPU": 16, "ports": ["22/tcp"], "supportPublicIp": True, "allowedCudaVersions": ["12.8", "12.9", "13.0"], "env": {"PUBLIC_KEY": (Path(keydir) / "key.pub").read_text().strip()}}
+        body = {"name": run, "imageName": IMAGE, "computeType": "GPU", "cloudType": CLOUD, "gpuTypeIds": list(GPUS), "gpuTypePriority": "custom", "gpuCount": 1, "containerDiskInGb": POD_DISK_GB, "volumeInGb": 0,
+                "minVCPUPerGPU": MIN_VCPU, "minRAMPerGPU": 16, "ports": ["22/tcp"], "supportPublicIp": True, "allowedCudaVersions": ["12.8", "12.9", "13.0"], "env": {"PUBLIC_KEY": (Path(keydir) / "key.pub").read_text().strip()}}
         if A.dry_run: log("dry run: POST /pods " + json.dumps({**body, "env": {"PUBLIC_KEY": "<per-run key>"}})); code = 0; return
         t0 = time.time(); log("creating the pod (billing starts when it runs)"); mark("create_pod")
         for _ in range(MAX_PODS):
@@ -415,7 +388,7 @@ def run_runpod(run, wargs_for, tok, outdir):
                 if box.fetch(outdir): break
         if not A.dry_run:
             log("tearing down"); ok = rp_teardown(run); mark("torn_down", ok=ok)
-            (outdir / "timeline.json").write_text(json.dumps({"run": run, "gpu_requested": A.gpu, "cloud": A.cloud, "price_per_hr": A.price, "events": EVENTS}, indent=1))
+            (outdir / "timeline.json").write_text(json.dumps({"run": run, "gpu_requested": ",".join(GPUS), "cloud": CLOUD, "price_per_hr": A.price, "events": EVENTS}, indent=1))
             (outdir / "state").write_text("clean" if ok else "FAILED")
             if not ok: log(f"!!! COULD NOT CONFIRM DELETION of {run}. Billing continues until it is gone. Run: uv run train-hot --reap  (or open the RunPod console) !!!"); code = code or 2
             else: log(f"pod {run} deleted")
@@ -426,19 +399,18 @@ def run_runpod(run, wargs_for, tok, outdir):
 
 def main() -> None:
     global A, EXTRA, CFG
+    if sys.argv[1:2] == ["--watchdog"]: return watchdog(sys.argv[2], int(sys.argv[3]), float(sys.argv[4]))  # the detached process started by run_runpod: run, parent pid, deadline
     A, EXTRA = ap.parse_known_args()
-    if A.watchdog: return watchdog(A.watchdog, A.parent, A.deadline)
     if A.reap: return reap()
     if not A.dataset: ap.error("dataset is required")
-    ds = str(Path(A.dataset).resolve()) if Path(A.dataset).is_dir() else dataset_id(A.dataset)  # a folder: --local only, the job runs in its own directory
+    ds = dataset_id(A.dataset)
     run = f"{PREFIX}{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)[:3]}"
     tok = "<token>" if A.dry_run else hf_token()
     # worker arguments: what we know + whatever the user passed that we don't parse (epochs, lr, ...)
     def wargs_for(hours: float) -> list[str]: return [ds, "--work", "work", "--out", "out", "--run-id", run, *(["--out-repo", A.out_repo] if A.out_repo else []), "--project-weights", "project_weights.json", "--max-minutes", str(int(hours * 60 - 25)), *EXTRA]
-    cfg = parse_args(wargs_for(A.max_hours)); CFG = dataclasses.asdict(cfg)  # the worker's own parser: a flag it does not know stops the launcher here, not on the pod after billing has started
+    cfg = parse_args(wargs_for(MAX_HOURS)); CFG = dataclasses.asdict(cfg)  # the worker's own parser: a flag it does not know stops the launcher here, not on the pod after billing has started
     if not A.dry_run: preflight_hf(ds, tok, cfg)
-    if A.local: run_local(run, wargs_for(A.max_hours), tok)
-    else: run_runpod(run, wargs_for, tok, out_root() / run)
+    run_runpod(run, wargs_for, tok, out_root() / run)
 
 if __name__ == "__main__":
     main()

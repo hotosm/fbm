@@ -11,7 +11,7 @@
 # torch = [{ index = "pytorch-cu128", marker = "sys_platform == 'linux'" }]  # the default wheel is built for CUDA 13, which needs driver 580+; the rented machines have 570 (CUDA 12.8)
 # torchvision = [{ index = "pytorch-cu128", marker = "sys_platform == 'linux'" }]
 # ///
-# runs ON the GPU pod, or here with --local; train.py ships this file with hot_worker/ and postprocess_vector.py next to it and starts it.
+# runs ON the GPU pod; train.py ships this file with hot_worker/ and postprocess_vector.py next to it and starts it.
 # the code is in hot_worker/; this file only holds the dependencies that `uv run` installs for it
 from hot_worker.cli import main
 
