@@ -9,8 +9,8 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "format": "prettier --write .",
-    "test": "vitest run",
-    "test:net": "NET_TESTS=1 vitest run"
+    "test": "vitest run --exclude '**/*.net.test.ts'",
+    "test:net": "vitest run"
   },
   "devEngines": {
     "packageManager": {

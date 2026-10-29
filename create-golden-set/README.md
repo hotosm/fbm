@@ -17,8 +17,7 @@ see the main README.
 | A dataset version with the accepted tiles as validation | `outputs/v<version>/` |
 | The first, all-projects set (archived) | `outputs/golden_set/` |
 
-`src/golden/hub.py` describes the hub repo's layout. The editor reads and commits to `LundAISociety/hot-golden-set`;
-set `VITE_GOLDEN_REPO=<owner>/<name>` to point it at another repo (e.g. a throwaway copy for testing).
+`src/golden/hub.py` describes the hub repo's layout. The editor reads and commits to `LundAISociety/hot-golden-set`, set as `REPO` in `src/state/hub.ts` and in `src/golden/hub.py`.
 
 ## Workflow
 

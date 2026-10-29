@@ -7,7 +7,7 @@ import { type Batch, type Decision, type Meta, type RepoState, type TilePayload 
 
 import { type Auth } from "./auth";
 
-export const REPO = (import.meta.env.VITE_GOLDEN_REPO as string | undefined) ?? "LundAISociety/hot-golden-set";
+export const REPO = "LundAISociety/hot-golden-set";
 const HUB = "https://huggingface.co";
 const TRIES = 5; // a commit made on a stale head fails: read again and retry this often
 

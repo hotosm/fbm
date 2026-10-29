@@ -63,11 +63,11 @@ def cmd_sample(args: argparse.Namespace) -> None:
 
 
 def cmd_bake(args: argparse.Namespace) -> None:
-    hub.bake(args.out, args.repo, args.tiles, args.n, args.stage or args.out / "hub", upload=not args.no_upload)
+    hub.bake(args.out, hub.REPO, args.tiles, args.n, args.stage or args.out / "hub", upload=not args.no_upload)
 
 
 def cmd_pull(args: argparse.Namespace) -> None:
-    print(f"wrote {hub.pull(args.out, args.repo)} new reviews to {args.out / 'labels'}")
+    print(f"wrote {hub.pull(args.out, hub.REPO)} new reviews to {args.out / 'labels'}")
 
 
 def cmd_export(args: argparse.Namespace) -> None:
@@ -93,7 +93,6 @@ def main() -> None:
     p.set_defaults(func=cmd_sample)
 
     p = sub.add_parser("bake", help="put the first tiles of the queue on the hub for the editor")
-    p.add_argument("--repo", default=hub.REPO, help="the dataset repo the editor reads and commits to")
     p.add_argument("--tiles", type=int, default=400, help="how many tiles of the queue to bake")
     p.add_argument("--n", type=int, default=200, help="tiles to accept into the set")
     p.add_argument("--stage", type=Path, help="folder the tiles are baked to before the upload (default <out>/hub)")
@@ -101,7 +100,6 @@ def main() -> None:
     p.set_defaults(func=cmd_bake)
 
     p = sub.add_parser("pull", help="write the reviews committed to the hub to labels/")
-    p.add_argument("--repo", default=hub.REPO)
     p.set_defaults(func=cmd_pull)
 
     p = sub.add_parser("export", help="write the dataset version with the golden set as validation")
