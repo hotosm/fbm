@@ -5,6 +5,7 @@ from functools import cache
 
 import numpy as np
 import rasterio
+from numpy.typing import NDArray
 from rasterio.features import rasterize
 from shapely.geometry.base import BaseGeometry
 
@@ -17,7 +18,7 @@ def dataset(source: str | None = None) -> Dataset:
     return open_dataset(source)
 
 
-def rasterise(geoms: Iterable[BaseGeometry], shape: tuple[int, int], transform: "rasterio.Affine") -> np.ndarray:
+def rasterise(geoms: Iterable[BaseGeometry | None], shape: tuple[int, int], transform: "rasterio.Affine") -> NDArray[np.bool_]:
     """The geometries (in the CRS of `transform`) burnt into a grid of `shape`, True inside one."""
     geoms = [g for g in geoms if g is not None and not g.is_empty]
     if not geoms:

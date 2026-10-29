@@ -15,6 +15,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 
 import numpy as np
+from numpy.typing import NDArray
 
 from .preprocess import TileXY, seen_pixels
 
@@ -32,7 +33,7 @@ class Window:
     angle: float = 0.0  # radians, turning the window clockwise on the map (y is down)
     mirror: bool = False  # the image is the mirror image of the map, left to right, before it is turned
 
-    def to_map(self, size: int) -> tuple[np.ndarray, np.ndarray]:
+    def to_map(self, size: int) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         """(A, t) with map = A @ (u, v) + t for the point (u, v) of the size x size image, pixel centres at (i + .5, j + .5)."""
         cos, sin = math.cos(self.angle), math.sin(self.angle)
         rotation = np.array([[cos, -sin], [sin, cos]])

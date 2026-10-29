@@ -4,7 +4,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from huggingface_hub import HfApi, hf_hub_download
+from huggingface_hub import HfApi
+from huggingface_hub import hf_hub_download as _hf_hub_download  # pyright: ignore[reportUnknownVariableType]  # its `user_agent: dict` is a bare dict
 
 
 @dataclass(frozen=True)
@@ -13,6 +14,11 @@ class Weights:
     repo: str  # a hub repo, or "unpublished" for a file on disk
     revision: str  # the commit the file was read at, or "local"
     subfolder: str = ""
+
+
+def hf_hub_download(repo_id: str, filename: str, revision: str | None = None) -> str:
+    """`huggingface_hub.hf_hub_download` with typed parameters."""
+    return _hf_hub_download(repo_id, filename, revision=revision)
 
 
 def fetch(spec: str) -> Weights:

@@ -14,11 +14,13 @@ Existing model_*.onnx in the folder are kept, not overwritten: export into an em
 import argparse
 import sys
 from pathlib import Path
+from typing import Any, Protocol, Self
 
 import numpy as np
 import torch
 import torch.nn.functional as F
-from torch import nn
+from numpy.typing import NDArray
+from torch import Tensor, nn
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "src" / "training")]
@@ -29,26 +31,55 @@ from predictions.models._common import fetch
 MODELS = "LundAISociety/dinov3-building-segmenter-by-dataset"
 
 
-def eager32(module, query, key, value, attention_mask, scaling=None, dropout=0.0, **kwargs):
+class ViTConfig(Protocol):
+    _attn_implementation: str  # transformers' private switch for the attention function
+
+
+class ViT(net.Backbone, Protocol):
+    """The transformers model as far as the training's own `Backbone` protocol describes it, and the config this script switches."""
+
+    config: ViTConfig
+
+
+def load_backbone(name: str, **kwargs: str) -> ViT:
+    """The frozen DINOv3 in fp32, from the hub."""
+    from transformers import AutoModel
+
+    return AutoModel.from_pretrained(name, dtype=torch.float32, **kwargs)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # returns Unknown | Any
+
+
+def run_onnx(path: Path, image: NDArray[np.uint8]) -> NDArray[np.uint8]:
+    """The `maps` output of an exported graph on the CPU."""
+    import onnxruntime as ort
+
+    session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    return session.run(None, {"image": image})[0]  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType, reportReturnType]  # the stub's outputs are a union with sparse tensors, lists, dicts
+
+
+def eager32(module: nn.Module, query: Tensor, key: Tensor, value: Tensor, attention_mask: Tensor | None, scaling: float | None = None,
+            dropout: float = 0.0, **kwargs: object) -> tuple[Tensor, Tensor]:
     """DINOv3's eager attention with the scores in fp32: in fp16, q.k of layer 0 overflows (q reaches ~2000)."""
-    scaling = query.size(-1) ** -0.5 if scaling is None else scaling
-    w = torch.matmul(query.float() * scaling, key.float().transpose(2, 3))
+    scale: float = query.size(-1) ** -0.5 if scaling is None else scaling
+    w = torch.matmul(query.float() * scale, key.float().transpose(2, 3))
     if attention_mask is not None:
         w = w + attention_mask
     w = nn.functional.softmax(w, dim=-1).to(value.dtype)
     return torch.matmul(w, value).transpose(1, 2).contiguous(), w
 
 
-class Layers(tuple):
+class Layers(tuple[Tensor, ...]):
     """The tapped layers as they are, for Decoder.forward, which only unbinds them: stacked, they make a 5-d Concat whose WebGPU shader
     Firefox (naga, Metal) fails to compile."""
 
-    def unbind(self, dim):
+    def unbind(self, dim: int) -> Self:
         return self
 
 
 class Full(nn.Module):
-    def __init__(self, vit, decoder, cfg: dict | None = None):
+    mean: Tensor
+    std: Tensor
+
+    def __init__(self, vit: ViT, decoder: net.Decoder, cfg: dict[str, Any] | None = None):  # cfg: json, as Decoder.from_state takes it
         """`cfg`: the run's config.json (img_size, vit_size, taps, token_pool, encoder); {} = the published 512 px, taps 2,5,8,11 model."""
         super().__init__()
         cfg = cfg or {}
@@ -61,7 +92,7 @@ class Full(nn.Module):
         self.register_buffer("mean", torch.tensor(net.MEAN).view(1, 3, 1, 1))
         self.register_buffer("std", torch.tensor(net.STD).view(1, 3, 1, 1))
 
-    def forward(self, image):
+    def forward(self, image: Tensor) -> Tensor:
         x = image.permute(0, 3, 1, 2).to(self.mean.dtype) / 255
         n = self.out
         xn = (F.interpolate(x, size=(n, n), mode="bilinear", align_corners=False) - self.mean) / self.std
@@ -87,17 +118,15 @@ def main() -> None:
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
 
-    from transformers import AutoModel
-
     import json
 
-    from huggingface_hub import hf_hub_download
+    from huggingface_hub import hf_hub_download  # pyright: ignore[reportUnknownVariableType]  # the stub's tqdm_class parameter is partly unknown
 
     assert bool(args.folder) != bool(args.weights), "give a model repo folder or --weights"
     config = args.weights.with_name("config.json") if args.weights else Path(hf_hub_download(MODELS, f"{args.folder}/config.json"))
     cfg = json.loads(config.read_text())
     encoder = cfg.get("encoder", "vits16")
-    vit = AutoModel.from_pretrained(net.ENCODERS[encoder][0], dtype=torch.float32, **({} if encoder.startswith("convnext") else {"attn_implementation": "eager"}))
+    vit = load_backbone(net.ENCODERS[encoder][0], **({} if encoder.startswith("convnext") else {"attn_implementation": "eager"}))
     taps = tuple(int(t) for t in cfg["taps"].split(",")) if cfg.get("taps") else net.ENCODERS[encoder][1]
     if not encoder.startswith("convnext"):
         vit.model.layer = vit.model.layer[: max(taps) + 1]  # truncated ViT: the later blocks are not in the graph
@@ -109,18 +138,18 @@ def main() -> None:
     dummy = torch.randint(0, 255, (1, 256, 256, 3), dtype=torch.uint8)
     fp32 = args.out / "model_fp32.onnx"
     if not fp32.exists():
-        torch.onnx.export(model, (dummy,), str(fp32), input_names=["image"], output_names=["maps"], opset_version=17, dynamo=False,
+        torch.onnx.export(model, (dummy,), str(fp32), input_names=["image"], output_names=["maps"], opset_version=17, dynamo=False,  # pyright: ignore[reportUnknownMemberType]  # export has a partly unknown signature
                           dynamic_axes={"image": {1: "h", 2: "w"}})
     fp16 = args.out / "model_fp16.onnx"
     if not fp16.exists():  # traced in half precision (attention scores in fp32): the uint8 input and output stay as they are
         from transformers import AttentionInterface
 
-        AttentionInterface.register("eager32", eager32)
-        vit.config._attn_implementation = "eager32"
-        torch.onnx.export(Full(vit, decoder, cfg).half().eval(), (dummy,), str(fp16), input_names=["image"], output_names=["maps"], opset_version=17,
+        AttentionInterface.register("eager32", eager32)  # pyright: ignore[reportUnknownMemberType]  # register takes an untyped callable
+        vit.config._attn_implementation = "eager32"  # pyright: ignore[reportPrivateUsage]  # the switch that picks the attention function
+        torch.onnx.export(Full(vit, decoder, cfg).half().eval(), (dummy,), str(fp16), input_names=["image"], output_names=["maps"], opset_version=17,  # pyright: ignore[reportUnknownMemberType]  # as above
                           dynamo=False, dynamic_axes={"image": {1: "h", 2: "w"}})
 
-    from onnxruntime.quantization import QuantType, quantize_dynamic
+    from onnxruntime.quantization import QuantType, quantize_dynamic  # pyright: ignore[reportUnknownVariableType]  # quantize_dynamic is partly unknown
 
     if not (args.out / "model_int8.onnx").exists():
         quantize_dynamic(str(fp32), str(args.out / "model_int8.onnx"), weight_type=QuantType.QInt8, op_types_to_quantize=["MatMul", "Gemm"])
@@ -128,14 +157,11 @@ def main() -> None:
         quantize_dynamic(str(fp32), str(args.out / "model_int8conv.onnx"), weight_type=QuantType.QUInt8, op_types_to_quantize=["MatMul", "Gemm", "Conv"])
 
     model.float()
-    vit.config._attn_implementation = "eager"
+    vit.config._attn_implementation = "eager"  # pyright: ignore[reportPrivateUsage]  # back to the plain attention
     with torch.no_grad():
-        ref = model(dummy).numpy()
-    import onnxruntime as ort
-
+        ref: NDArray[np.uint8] = model(dummy).numpy()  # Module.__call__ is untyped
     for f in sorted(args.out.glob("model_*.onnx")):
-        s = ort.InferenceSession(str(f), providers=["CPUExecutionProvider"])
-        got = s.run(None, {"image": dummy.numpy()})[0]
+        got = run_onnx(f, dummy.numpy())
         d = np.abs(got.astype(int) - ref.astype(int))
         print(f"{f.name}: {f.stat().st_size / 1e6:.1f} MB, max |diff| {d.max()}, mean {d.mean():.3f} (of 255) vs PyTorch fp32")
 

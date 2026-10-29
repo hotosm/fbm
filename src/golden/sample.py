@@ -33,11 +33,15 @@ from collections import defaultdict
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import TypedDict
 
 import numpy as np
 import pyarrow.parquet as pq
 import shapely
-from huggingface_hub import hf_hub_download
+from huggingface_hub import (
+    hf_hub_download,  # pyright: ignore[reportUnknownVariableType]  # its overloads mention an untyped tqdm
+)
+from numpy.typing import NDArray
 
 from pipeline.base import Key
 from pipeline.layout import Dataset
@@ -50,6 +54,38 @@ PROJECT_POWER = 1.0
 STRATUM_POWER = 0.5
 M_PER_DEG_LAT = 110_540
 M_PER_DEG_LON = 111_320  # at the equator
+
+
+class QueueItem(TypedDict):
+    """A line of queue.jsonl: the rank, key and stratum of a tile, then its TileFeatures."""
+
+    rank: int
+    key: str
+    stratum: str
+    project_id: int
+    tile_x: int
+    tile_y: int
+    split: str
+    buildings: int
+    coverage: float
+    area_m2: float | None
+    gap_m: float | None
+    rectangularity: float | None
+
+
+class QueueMeta(TypedDict):
+    """queue.json: how the queue was made."""
+
+    dataset: str
+    predictions: str
+    seed: int
+    project_power: float
+    stratum_power: float
+    drone_only: bool
+    drone_projects: dict[str, float]
+    thresholds: dict[str, float]
+    tiles: int
+    made_at: str
 
 
 @dataclass(frozen=True)
@@ -69,22 +105,23 @@ class TileFeatures:
         return self.project_id, self.tile_x, self.tile_y
 
 
-def _to_metres(geoms: np.ndarray, tiles: np.ndarray) -> np.ndarray:
+def _to_metres(geoms: NDArray[np.object_], tiles: NDArray[np.int32]) -> NDArray[np.object_]:
     """Polygons in lon/lat to metres from the north-west corner of their tile (`tiles[i]` = (x, y) of geoms[i]), so
     areas and distances of every tile are in one unit."""
     west = np.array([lon(x) for x, _ in tiles])
     north = np.array([lat(y) for _, y in tiles])
     scale = M_PER_DEG_LON * np.cos(np.radians(north))
-    counts = shapely.get_num_coordinates(geoms)
+    counts = shapely.get_num_coordinates(geoms)  # pyright: ignore[reportUnknownMemberType]  # shapely's stub leaves **kwargs untyped
     owner = np.repeat(np.arange(len(geoms)), counts)
 
-    def transform(c: np.ndarray) -> np.ndarray:
+    def transform(c: NDArray[np.float64]) -> NDArray[np.float64]:
         return np.column_stack([(c[:, 0] - west[owner]) * scale[owner], (c[:, 1] - north[owner]) * M_PER_DEG_LAT])
 
-    return shapely.transform(geoms, transform)
+    metres: NDArray[np.object_] = shapely.transform(geoms, transform)
+    return metres
 
 
-def _median(values: np.ndarray) -> float | None:
+def _median(values: NDArray[np.float64]) -> float | None:
     return float(np.median(values)) if len(values) else None
 
 
@@ -99,23 +136,23 @@ def tile_features(ds: Dataset, prediction_set: str = PREDICTION_SET, revision: s
     clipped = instances.values.field("is_clipped").to_numpy(zero_copy_only=False)
     tiles = np.column_stack([np.repeat(table[c].to_numpy(), np.diff(offsets)) for c in ("tile_x", "tile_y")])
     metric = _to_metres(geoms, tiles)
-    area = shapely.area(metric)
+    area = shapely.area(metric)  # pyright: ignore[reportUnknownMemberType]  # shapely's stub leaves **kwargs untyped
     with np.errstate(all="ignore"):  # a degenerate sliver has no rectangle; it gets a rectangularity of 0
-        rect = area / np.maximum(shapely.area(shapely.minimum_rotated_rectangle(metric)), 1e-9)
+        rect = area / np.maximum(shapely.area(shapely.minimum_rotated_rectangle(metric)), 1e-9)  # pyright: ignore[reportUnknownMemberType]  # shapely's stub leaves **kwargs untyped
 
     keys = ds.keys.to_pydict()
     split_of = np.empty(len(ds), dtype=object)
-    for f, start in zip(ds.files, ds._starts, strict=False):
+    for f, start in zip(ds.files, ds.starts, strict=False):
         split_of[start : start + f["rows"]] = f["split"]
-    out = []
+    out: list[TileFeatures] = []
     for i, key in enumerate(zip(keys["project_id"], keys["tile_x"], keys["tile_y"], strict=True)):
         if split_of[i] not in SPLITS:
             continue
         if key not in row_of:
             raise KeyError(f"prediction set {prediction_set!r} has no tile {key}")
-        a, b = offsets[row_of[key]], offsets[row_of[key] + 1]
+        a, b = int(offsets[row_of[key]]), int(offsets[row_of[key] + 1])
         whole = ~clipped[a:b]  # the border cuts pieces off buildings, so sizes and shapes come from the whole ones when there are any
-        pick = slice(a, b) if not whole.any() else np.arange(a, b)[whole]
+        pick: slice | NDArray[np.intp] = slice(a, b) if not whole.any() else np.arange(a, b)[whole]
         tile_area = (M_PER_DEG_LON * math.cos(math.radians(lat(key[2]))) * (lon(key[1] + 1) - lon(key[1]))) * (
             M_PER_DEG_LAT * (lat(key[2]) - lat(key[2] + 1))
         )
@@ -129,7 +166,7 @@ def tile_features(ds: Dataset, prediction_set: str = PREDICTION_SET, revision: s
                 *key,
                 split=str(split_of[i]),
                 buildings=int(b - a),
-                coverage=float(min(shapely.area(shapely.union_all(metric[a:b])) / tile_area, 1.0)) if b > a else 0.0,
+                coverage=float(min(shapely.area(shapely.union_all(metric[a:b])) / tile_area, 1.0)) if b > a else 0.0,  # pyright: ignore[reportUnknownMemberType]  # shapely's stub leaves **kwargs untyped
                 area_m2=_median(area[pick]),
                 gap_m=gap,
                 rectangularity=_median(rect[pick]),
@@ -215,7 +252,7 @@ def queue(
     return order, strata, th
 
 
-def write_queue(out: Path, tiles: list[TileFeatures], order: list[Key], strata: dict[Key, str], meta: dict) -> None:
+def write_queue(out: Path, tiles: list[TileFeatures], order: list[Key], strata: dict[Key, str], meta: QueueMeta) -> None:
     """`queue.jsonl` (one tile per line, in queue order, with its stratum and features) and `queue.json` (how it was made)."""
     out.mkdir(parents=True, exist_ok=True)
     by_key = {t.key: t for t in tiles}
@@ -225,6 +262,6 @@ def write_queue(out: Path, tiles: list[TileFeatures], order: list[Key], strata: 
     (out / "queue.json").write_text(json.dumps(meta, indent=1) + "\n")
 
 
-def read_queue(out: Path) -> tuple[list[dict], dict]:
+def read_queue(out: Path) -> tuple[list[QueueItem], QueueMeta]:
     lines = (out / "queue.jsonl").read_text().splitlines()
     return [json.loads(line) for line in lines], json.loads((out / "queue.json").read_text())

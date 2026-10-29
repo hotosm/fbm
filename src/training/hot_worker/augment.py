@@ -5,6 +5,7 @@ targets are made in the same frame as the image. The sampling of the colour ops 
 """
 
 import random
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import torch
@@ -81,7 +82,7 @@ class Augment:
         """`cubes` are looks besides the built-in ones, such as those of `colour.load_cubes`."""
         self.device = device
         # (op, the factor that leaves the image as it is), in the order brightness, contrast, saturation, hue
-        ops = [(brightness, 1.0), (contrast, 1.0), (saturation, 1.0), (hue, 0.0)]
+        ops: list[tuple[Callable[[Tensor, Tensor], Tensor], float]] = [(brightness, 1.0), (contrast, 1.0), (saturation, 1.0), (hue, 0.0)]
         self._ops = [(torch.compile(op) if compiled else op, identity) for op, identity in ops]
         looks = {**{name: lut_of(look) for name, look in LOOKS.items()}, **(cubes or {})}
         self.look_names = list(looks)
@@ -92,7 +93,7 @@ class Augment:
         A width of 0 leaves that op out."""
         batch = len(x)
         applied = torch.rand(batch, device=self.device) < p
-        for i in torch.randperm(len(self._ops)).tolist():
+        for i in [int(k) for k in torch.randperm(len(self._ops))]:
             width = widths[i]
             if not width:
                 continue

@@ -18,6 +18,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import shapely
+from numpy.typing import NDArray
 from shapely.geometry import box
 from shapely.geometry.base import BaseGeometry
 
@@ -46,13 +47,14 @@ class Missing:
 
     predictions: PredictionSet
 
-    def __call__(self, image: np.ndarray, buildings: list[Building], meta: TileMeta) -> StepResult:
+    def __call__(self, image: NDArray[np.uint8], buildings: list[Building], meta: TileMeta) -> StepResult:
         if meta.key not in self.predictions:
             return StepResult(buildings=buildings, confidence=1.0, info={"covered": False})
         predicted, scores = self.predictions.scored(meta.key)
         labels = shapely.union_all([_to_pixels(b.geometry, meta) for b in buildings]) if buildings else shapely.Polygon()
         m2_per_px = abs(meta.transform.a * meta.transform.e) * 111_320 * np.cos(np.radians((meta.south + meta.north) / 2)) * 110_540
-        missing, total, missed = [], 0.0, 0.0
+        missing: list[BaseGeometry] = []
+        total, missed = 0.0, 0.0
         for geometry, score in zip(predicted, scores, strict=True):
             px = _to_pixels(geometry, meta)
             area = px.area

@@ -13,10 +13,10 @@ from pathlib import Path
 
 from huggingface_hub import HfApi
 
-import predictions.models  # noqa: F401  registers the models
+import predictions.models  # noqa: F401  # pyright: ignore[reportUnusedImport]  registers the models
 from pipeline.layout import Dataset, open_dataset
 from predictions import regular
-from predictions.manifest import add_metrics, add_prediction
+from predictions.manifest import DatasetEntry, add_metrics, add_prediction
 from predictions.model import REGISTRY
 from predictions.run import run, worker_pool
 from predictions.score import Labels, describe, label_dataset, label_source, score_set
@@ -52,7 +52,7 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _dataset_entry(dataset: Dataset, source: str) -> tuple[str, dict]:
+def _dataset_entry(dataset: Dataset, source: str) -> tuple[str, DatasetEntry]:
     """The key and the manifest entry of a hub dataset version (a manifest can only name those)."""
     if dataset.repo is None:
         raise SystemExit(f"{source} is a local folder, which a manifest cannot name: run on hub:<repo>@<revision>, or copy the files by hand")

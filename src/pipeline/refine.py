@@ -36,15 +36,15 @@ import math
 import multiprocessing
 import os
 from collections import deque
-from collections.abc import Callable, Iterable
-from concurrent.futures import ProcessPoolExecutor
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import Future, ProcessPoolExecutor
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any
 
 import cv2
 import numpy as np
 import shapely
+from numpy.typing import NDArray
 from shapely.geometry.base import BaseGeometry
 
 from pipeline.base import Key
@@ -74,6 +74,8 @@ CHUNK = 256  # tasks per chunk a worker takes
 PX_DEG = 360 / 2**Z / 256  # degrees of longitude per pixel of a z19 tile
 
 Shift = tuple[float, float]  # east, north in metres
+TileTask = tuple[Key, Sequence[BaseGeometry], list[Shift], Shift]  # tile, its buildings, the shifts to try, the smoothed shift
+BuildingTask = tuple[BaseGeometry, Key, list[BaseGeometry], Sequence[Shift], Shift | None]  # outline, home, other labels, starts, back
 
 
 def metres_per_degree(lat: float) -> tuple[float, float]:
@@ -104,22 +106,23 @@ class Ensemble:
         """For each model, its predicted buildings on tile `key` and the 8 around it, of the same project, and an index
         of them. A building the tile borders cut into pieces is joined again."""
         project, x, y = key
-        out = []
+        out: list[tuple[list[BaseGeometry], shapely.STRtree]] = []
         for s in self.sets:
-            whole, cut = [], []
+            whole: list[BaseGeometry] = []
+            cut: list[BaseGeometry] = []
             for dx in (-1, 0, 1):
                 for dy in (-1, 0, 1):
                     if (project, x + dx, y + dy) in s:
                         geoms, clipped = s.pieces((project, x + dx, y + dy))
                         for g, c in zip(geoms, clipped, strict=True):
                             (cut if c else whole).append(g)
-            joined = shapely.get_parts(shapely.union_all(cut)) if cut else []
+            joined: list[BaseGeometry] = list(shapely.get_parts(shapely.union_all(cut))) if cut else []
             found = whole + [g for g in joined if g.geom_type == "Polygon"]
             shapely.prepare(found)  # for the point tests of _burn
             out.append((found, shapely.STRtree(found)))
         return tuple(out)
 
-    def tile_scorer(self, geoms: list[BaseGeometry], key: Key) -> Callable[[Shift], float]:
+    def tile_scorer(self, geoms: Sequence[BaseGeometry], key: Key) -> Callable[[Shift], float]:
         """A function of a shift: the mean over the models of the IoU of `geoms` (the whole buildings whose home is tile
         `key`, with their parts on the tiles around it) moved by it, with the models' predicted buildings on the 3 x 3
         tiles around `key`. Scored over the tile and as far around it as the buildings reach, plus REACH_M, so a
@@ -178,7 +181,7 @@ class Ensemble:
                 best = BuildingMove(shift, float(np.mean(base)), float(mean[a, b]))
         return best
 
-    def _surfaces(self, g: BaseGeometry, home: Key, others: list[BaseGeometry]) -> list[np.ndarray] | None:
+    def _surfaces(self, g: BaseGeometry, home: Key, others: list[BaseGeometry]) -> list[NDArray[np.float64]] | None:
         """For each model, the local IoU of `g` for every whole-pixel shift within RADIUS_M, as a (2k + 1) x (2k + 1)
         array, rows north to south, nan outside the disc of the radius; None when `g` covers no pixel."""
         me, mn = metres_per_degree(g.centroid.y)
@@ -200,9 +203,10 @@ class Ensemble:
         window = shapely.box(west, south, east, north)
         yy, xx = np.mgrid[-k : k + 1, -k : k + 1]
         outside = (xx**2 + yy**2) * px_m**2 > RADIUS_M**2
-        out = []
+        out: list[NDArray[np.float64]] = []
         for predicted, tree in self.near(home):
-            pm = (_burn([predicted[j] for j in tree.query(window)], grid, shape) & free).astype(np.float32)
+            inside: list[BaseGeometry] = [predicted[j] for j in tree.query(window)]
+            pm = (_burn(inside, grid, shape) & free).astype(np.float32)
             overlap = _correlate(label, pm)
             near = _correlate(band, pm)
             surf = overlap / np.maximum(label.sum() + near - overlap, 1)
@@ -211,13 +215,13 @@ class Ensemble:
         return out
 
 
-def _correlate(padded: np.ndarray, pm: np.ndarray) -> np.ndarray:
+def _correlate(padded: NDArray[np.bool_], pm: NDArray[np.float32]) -> NDArray[np.float32]:
     """For every shift (dy, dx) in -k..k, at [dy + k, dx + k]: the overlap of `pm` (h x w) with `padded` (h + 2k, w + 2k)
     moved dx right and dy down, as in align_shift's surface."""
     return np.rint(cv2.matchTemplate(padded.astype(np.float32), pm, cv2.TM_CCORR))[::-1, ::-1]
 
 
-def _burn(geoms: list[BaseGeometry], grid: tuple[float, float, float, float], shape: tuple[int, int]) -> np.ndarray:
+def _burn(geoms: Sequence[BaseGeometry], grid: tuple[float, float, float, float], shape: tuple[int, int]) -> NDArray[np.bool_]:
     """The geometries on a grid with its north-west corner at (west, north) and pixels of (dx, dy) degrees, True for
     the pixels whose centre lies inside one, as rasterio burns them. Tested point by point instead of with rasterio:
     these grids are small and many, and rasterio's overhead per call would be most of the time."""
@@ -236,10 +240,10 @@ def _burn(geoms: list[BaseGeometry], grid: tuple[float, float, float, float], sh
     return out
 
 
-def own_shifts(ensemble: Ensemble, smoothed: dict[Key, Shift], measured: dict[Key, tuple[Shift, float]], labels: dict[Key, list[BaseGeometry]]) -> dict[Key, Shift]:
+def own_shifts(ensemble: Ensemble, smoothed: Mapping[Key, Shift], measured: Mapping[Key, tuple[Shift, float]], labels: Mapping[Key, Sequence[BaseGeometry]]) -> dict[Key, Shift]:
     """The tiles whose shift is one measured on it or on a neighbour instead of the smoothed one (step 1 of the module
     docstring). `labels` are the whole buildings by home tile (the tile holding most of each), which move with its shift."""
-    tasks = []
+    tasks: list[tuple[Key, TileTask]] = []
     for key, geoms in labels.items():
         if not geoms:
             continue
@@ -251,7 +255,7 @@ def own_shifts(ensemble: Ensemble, smoothed: dict[Key, Shift], measured: dict[Ke
     return {key: shift for key, shift in zip([k for k, _ in tasks], _map(ensemble, _tile_shift, tasks), strict=True) if shift is not None}
 
 
-def _tile_shift(ensemble: Ensemble, task: tuple[Key, list[BaseGeometry], list[Shift], Shift]) -> Shift | None:
+def _tile_shift(ensemble: Ensemble, task: TileTask) -> Shift | None:
     key, geoms, candidates, smooth = task
     score = ensemble.tile_scorer(geoms, key)
     best = max(candidates, key=score)
@@ -260,9 +264,9 @@ def _tile_shift(ensemble: Ensemble, task: tuple[Key, list[BaseGeometry], list[Sh
 
 def building_moves(
     ensemble: Ensemble,
-    buildings: dict[tuple[int, int], tuple[Key, BaseGeometry]],
-    starts: dict[tuple[int, int], list[Shift]],
-    back: dict[tuple[int, int], Shift] | None = None,
+    buildings: Mapping[tuple[int, int], tuple[Key, BaseGeometry]],
+    starts: Mapping[tuple[int, int], Sequence[Shift]],
+    back: Mapping[tuple[int, int], Shift] | None = None,
 ) -> dict[tuple[int, int], BuildingMove]:
     """The buildings that move on from where their tile's shift put them (steps 2 and 3 of the module docstring), by
     (project, osm_id). `buildings` gives each building's home tile and its outline after the tile's shift, `starts` the
@@ -271,7 +275,7 @@ def building_moves(
     back = back or {}
     ids = list(buildings)
     tree = shapely.STRtree([buildings[i][1] for i in ids])
-    tasks = []
+    tasks: list[tuple[Key, BuildingTask]] = []
     for i, (project, osm_id) in enumerate(ids):
         home, g = buildings[(project, osm_id)]
         if g.is_empty:
@@ -297,7 +301,7 @@ def building_moves(
     return made
 
 
-def _building_move(ensemble: Ensemble, task: tuple) -> BuildingMove | None:
+def _building_move(ensemble: Ensemble, task: BuildingTask) -> BuildingMove | None:
     g, home, others, starts, back = task
     shapely.prepare(others)  # for the point tests of _burn
     return ensemble.building_move(g, home, others, starts, back)
@@ -313,22 +317,22 @@ def _single_threaded() -> None:
     cv2.setNumThreads(0)
 
 
-def _run_chunk(fn: Callable, chunk: list) -> list:
+def _run_chunk[T, R](fn: Callable[[Ensemble, T], R], chunk: list[T]) -> list[R]:
     assert _shared is not None
     return [fn(_shared, task) for task in chunk]
 
 
-def _map(ensemble: Ensemble, fn: Callable, tasks: list[tuple[Key, Any]]) -> list:
+def _map[T, R](ensemble: Ensemble, fn: Callable[[Ensemble, T], R], tasks: list[tuple[Key, T]]) -> list[R]:
     """`fn(ensemble, task)` for each (tile key, task), in order, on WORKERS processes. The tasks go out in chunks of
     nearby tiles, so a worker's cache of the predictions around a tile serves the chunk."""
     global _shared
     order = sorted(range(len(tasks)), key=lambda i: (tasks[i][0][0], tasks[i][0][1] // 8, tasks[i][0][2] // 8, tasks[i][0]))
     chunks = [[tasks[i][1] for i in order[c : c + CHUNK]] for c in range(0, len(order), CHUNK)]
     if WORKERS <= 1 or len(chunks) <= 1:
-        results = [[fn(ensemble, t) for t in c] for c in chunks]
+        results: list[list[R]] = [[fn(ensemble, t) for t in c] for c in chunks]
     else:
         for s in ensemble.sets:
-            s._tiles  # noqa: B018 (loaded before the fork, to be shared)
+            s.tiles  # noqa: B018 (loaded before the fork, to be shared)
         _shared = ensemble
         # the parent's objects (every label of the run) are shared with the forked workers until written; freezing
         # keeps the garbage collector from walking them in each worker, which would copy all of them into each
@@ -336,7 +340,8 @@ def _map(ensemble: Ensemble, fn: Callable, tasks: list[tuple[Key, Any]]) -> list
         try:
             with ProcessPoolExecutor(WORKERS, mp_context=multiprocessing.get_context("fork"), initializer=_single_threaded) as pool:
                 # a few chunks in flight per worker: submitting all at once would hold every pickled chunk in memory
-                results, pending = [], deque()
+                results = []
+                pending: deque[Future[list[R]]] = deque()
                 for chunk in chunks:
                     pending.append(pool.submit(_run_chunk, fn, chunk))
                     if len(pending) >= 2 * WORKERS:
@@ -345,7 +350,5 @@ def _map(ensemble: Ensemble, fn: Callable, tasks: list[tuple[Key, Any]]) -> list
         finally:
             _shared = None
             gc.unfreeze()
-    out: list = [None] * len(tasks)
-    for i, r in zip(order, (r for chunk in results for r in chunk), strict=True):
-        out[i] = r
-    return out
+    ordered = sorted(zip(order, (r for chunk in results for r in chunk), strict=True), key=lambda ir: ir[0])
+    return [r for _, r in ordered]

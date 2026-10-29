@@ -19,17 +19,25 @@ Lengths are px of a 512-px tile (about 0.15 m at z19) and scaled to the model's 
 """
 
 import math
-from dataclasses import asdict, dataclass
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass, replace
+from typing import Literal
 
 import cv2
 import numpy as np
 import shapely
+from numpy.typing import NDArray
 from rasterio.features import shapes
 from scipy import ndimage as ndi
 from shapely.geometry import MultiPolygon, Polygon, shape
 from shapely.geometry.base import BaseGeometry
 
 REFERENCE_GRID = 512
+
+Floats = NDArray[np.float64]
+Wall = tuple[Literal["H"], float] | tuple[Literal["V"], float]  # ("H", y) or ("V", x): a snapped wall
+Free = tuple[Literal["F"], Floats, Floats]  # ("F", start, end): an edge left as it was
+Line = Wall | Free
 
 
 @dataclass(frozen=True)
@@ -50,7 +58,7 @@ class Settings:
 
     def scaled(self, grid: int) -> "Settings":
         f = grid / REFERENCE_GRID
-        return Settings(**{**asdict(self), **{k: getattr(self, k) * f for k in ("sigma", "tolerance", "chamfer", "max_move")}, "min_area": self.min_area * f * f})
+        return replace(self, sigma=self.sigma * f, tolerance=self.tolerance * f, chamfer=self.chamfer * f, max_move=self.max_move * f, min_area=self.min_area * f * f)
 
     def describe(self) -> dict[str, float]:
         return asdict(self)
@@ -59,7 +67,7 @@ class Settings:
 DEFAULT = Settings()
 
 
-def outlines(labels: np.ndarray, settings: Settings = DEFAULT) -> dict[int, BaseGeometry]:
+def outlines(labels: NDArray[np.generic], settings: Settings = DEFAULT) -> dict[int, BaseGeometry]:
     """Instance id -> its regular outline in pixel coordinates (x right, y down, like rasterio's). Instances that vanish are left out."""
     s = settings.scaled(labels.shape[0])
     cover = _cover(labels.astype(np.int32), s)
@@ -75,7 +83,7 @@ def outlines(labels: np.ndarray, settings: Settings = DEFAULT) -> dict[int, Base
     return {k: g for k, g in zip(order, _resolve([allg[k] for k in order], s.min_area)) if g is not None}
 
 
-def _cover(labels: np.ndarray, s: Settings) -> dict[int, BaseGeometry]:
+def _cover(labels: NDArray[np.int32], s: Settings) -> dict[int, BaseGeometry]:
     """Blurred, upsampled indicators, argmax against a 0.5 background, traced: an exact sub-pixel coverage."""
     if labels.max() == 0:
         return {}
@@ -92,23 +100,24 @@ def _cover(labels: np.ndarray, s: Settings) -> dict[int, BaseGeometry]:
         m = (labels[r0:r1, c0:c1] == k).astype(np.float32)
         soft = ndi.gaussian_filter(m, s.sigma) if s.sigma > 0 else m
         hh, ww = m.shape
-        ys = (np.arange(hh * up) + 0.5) / up - 0.5  # pixel-centre aligned bilinear upsampling
-        xs = (np.arange(ww * up) + 0.5) / up - 0.5
+        ys = (np.arange(hh * up, dtype=np.float64) + 0.5) / up - 0.5  # pixel-centre aligned bilinear upsampling
+        xs = (np.arange(ww * up, dtype=np.float64) + 0.5) / up - 0.5
         v = ndi.map_coordinates(soft, np.meshgrid(ys, xs, indexing="ij"), order=1, mode="nearest")
         b = best[r0 * up : r1 * up, c0 * up : c1 * up]
         a = arg[r0 * up : r1 * up, c0 * up : c1 * up]
         win = v > b
         b[win] = v[win]
         a[win] = k
-    found: dict[int, list] = {}
+    found: dict[int, list[BaseGeometry]] = {}
     for geometry, value in shapes(arg, mask=arg > 0):
         found.setdefault(int(value), []).append(shapely.affinity.scale(shape(geometry), 1 / up, 1 / up, origin=(0, 0)))
     return {k: shapely.union_all([p for p in ps if p.area >= 2 / up]) for k, ps in found.items()}
 
 
-def _resolve(geoms: list, min_area: float) -> list:
+def _resolve(geoms: Sequence[BaseGeometry], min_area: float) -> list[BaseGeometry | None]:
     """Each geometry minus the ones placed before it, as its polygon parts >= min_area (None when nothing is left)."""
-    placed, out = [], []
+    placed: list[BaseGeometry] = []
+    out: list[BaseGeometry | None] = []
     for g in geoms:
         g = shapely.make_valid(g)
         for h in placed:
@@ -124,7 +133,7 @@ def _resolve(geoms: list, min_area: float) -> list:
     return out
 
 
-def _coverage_simplify(geoms: list, tolerance: float) -> list:
+def _coverage_simplify(geoms: list[BaseGeometry], tolerance: float) -> list[BaseGeometry]:
     if not geoms or tolerance <= 0:
         return geoms
     try:
@@ -133,12 +142,12 @@ def _coverage_simplify(geoms: list, tolerance: float) -> list:
         return [shapely.coverage_simplify(np.array([g], dtype=object), tolerance)[0] for g in geoms]
 
 
-def _min_rect(g) -> BaseGeometry:
+def _min_rect(g: BaseGeometry) -> BaseGeometry:
     with np.errstate(divide="ignore", invalid="ignore"):  # GEOS's oriented envelope trips numpy's float flags on every call; the rectangle is right
         return shapely.minimum_rotated_rectangle(g)
 
 
-def _is_round(g, s: Settings) -> bool:
+def _is_round(g: BaseGeometry, s: Settings) -> bool:
     if g.geom_type != "Polygon" or g.area < s.min_area:
         return False
     q = shapely.simplify(g, 0.3 * s.up / 4)  # the 1/up px staircase of the cover outline inflates the perimeter
@@ -146,8 +155,10 @@ def _is_round(g, s: Settings) -> bool:
     return circularity >= s.round_circ and g.area / max(_min_rect(g).area, 1e-9) <= s.round_rect
 
 
-def _ellipse(g, s: Settings) -> Polygon | None:
+def _ellipse(g: BaseGeometry, s: Settings) -> Polygon | None:
     """The ellipse fit as a round_n-gon, if it fits the outline (IoU >= round_fit)."""
+    if not isinstance(g, Polygon):
+        return None
     pts = np.asarray(g.exterior.coords, np.float32)
     if len(pts) >= 6:
         (cx, cy), (w, h), angle = cv2.fitEllipse(pts)
@@ -186,7 +197,7 @@ def _snap(p: Polygon, s: Settings) -> BaseGeometry:
     return q
 
 
-def _snap_ring(c: np.ndarray, axis: float, s: Settings, jog: float = 1.5) -> np.ndarray | None:
+def _snap_ring(c: Floats, axis: float, s: Settings, jog: float = 1.5) -> Floats | None:
     """An open ring (n, 2) with its near-axis edges made axis-parallel (H, V), the rest left free (F); None if it can't be done."""
     ca, sa = math.cos(-axis), math.sin(-axis)
     rot = np.array([[ca, -sa], [sa, ca]])
@@ -202,7 +213,8 @@ def _snap_ring(c: np.ndarray, axis: float, s: Settings, jog: float = 1.5) -> np.
     if not starts:
         return None
     order = [(starts[0] + j) % n for j in range(n)]
-    groups, cur = [], [order[0]]
+    groups: list[list[int]] = []
+    cur = [order[0]]
     for j in order[1:]:
         if kind[j] == kind[cur[-1]] and kind[j] != 2:
             cur.append(j)
@@ -210,7 +222,7 @@ def _snap_ring(c: np.ndarray, axis: float, s: Settings, jog: float = 1.5) -> np.
             groups.append(cur)
             cur = [j]
     groups.append(cur)
-    lines = []
+    lines: list[Line] = []
     for g in groups:
         a, b = p[g], p[[(j + 1) % n for j in g]]
         w = length[g] + 1e-9
@@ -226,7 +238,7 @@ def _snap_ring(c: np.ndarray, axis: float, s: Settings, jog: float = 1.5) -> np.
     m = len(lines)
     if m < 3:
         return None
-    pts = []
+    pts: list[Floats] = []
     for j in range(m):
         l1, l2 = lines[j - 1], lines[j]
         q = _intersect(l1, l2)
@@ -242,10 +254,12 @@ def _snap_ring(c: np.ndarray, axis: float, s: Settings, jog: float = 1.5) -> np.
     return np.array(pts) @ rot
 
 
-def _drop_chamfers(lines: list, origin: list, chamfer: float, jog: float) -> tuple[list, list]:
+def _drop_chamfers(lines: list[Line], origin: list[Floats], chamfer: float, jog: float) -> tuple[list[Line], list[Floats]]:
     """Drop short runs of free edges between an H and a V line (the corner becomes square), and short runs between two parallel lines less than `jog` apart (merged)."""
 
-    def free_length(line) -> float:
+    def free_length(line: Line) -> float:
+        if line[0] != "F":
+            return 0.0
         return float(np.hypot(*(line[2] - line[1])))
 
     changed = True
@@ -255,7 +269,8 @@ def _drop_chamfers(lines: list, origin: list, chamfer: float, jog: float) -> tup
         for j in range(m):
             if lines[j][0] == "F" or lines[(j + 1) % m][0] != "F":
                 continue
-            run, k = [], (j + 1) % m
+            run: list[int] = []
+            k = (j + 1) % m
             while lines[k][0] == "F" and len(run) < m:
                 run.append(k)
                 k = (k + 1) % m
@@ -264,10 +279,14 @@ def _drop_chamfers(lines: list, origin: list, chamfer: float, jog: float) -> tup
             if sum(free_length(lines[r]) for r in run) >= chamfer:
                 continue
             a, b = lines[j], lines[k]
+            if a[0] == "F" or b[0] == "F":  # the runs between them are free edges, they are not
+                continue
+            replace: Wall | None
             if a[0] != b[0]:
                 drop, replace = set(run), None
             elif abs(a[1] - b[1]) < jog:
-                drop, replace = set(run) | {k}, (a[0], (a[1] + b[1]) / 2)
+                drop = set(run) | {k}
+                replace = ("H", (a[1] + b[1]) / 2) if a[0] == "H" else ("V", (a[1] + b[1]) / 2)
             else:
                 continue
             if len(lines) - len(drop) < 4:
@@ -281,8 +300,8 @@ def _drop_chamfers(lines: list, origin: list, chamfer: float, jog: float) -> tup
     return lines, origin
 
 
-def _intersect(l1, l2) -> np.ndarray | None:
-    def point_direction(line):
+def _intersect(l1: Line, l2: Line) -> Floats | None:
+    def point_direction(line: Line) -> tuple[Floats, Floats]:
         if line[0] == "H":
             return np.array([0.0, line[1]]), np.array([1.0, 0.0])
         if line[0] == "V":

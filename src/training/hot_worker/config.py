@@ -9,10 +9,10 @@ A flag whose value may be none takes `none` (`--context none`); a yes/no flag ha
 # ruff: noqa: RUF009  (`option` is a dataclass field with a help text, not a default that is shared)
 import argparse
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import MISSING, dataclass, field, fields
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, get_args
+from typing import TYPE_CHECKING, TypedDict, get_args, get_type_hints
 
 if TYPE_CHECKING:
     import torch
@@ -21,7 +21,7 @@ PATCH = 16  # px of one token of the ViT
 VIT = "facebook/dinov3-vits16-pretrain-lvd1689m"  # gated: the HF token must have accepted the licence
 TAPS = (2, 5, 8, 11)  # the blocks of the ViT whose output goes to the decoder
 DIM = 384  # channels of the ViT
-ENCODERS = {  # --encoder: the backbone on the hub, the blocks (ConvNeXt: stages) that are tapped by default, and the channels of each tap
+ENCODERS: dict[str, tuple[str, tuple[int, ...], int | tuple[int, ...]]] = {  # --encoder: the backbone on the hub, the blocks (ConvNeXt: stages) that are tapped by default, and the channels of each tap
     "vits16": (VIT, TAPS, DIM),
     "vitl16": ("facebook/dinov3-vitl16-pretrain-lvd1689m", (5, 11, 17, 23), 1024),
     "vits16plus": ("facebook/dinov3-vits16plus-pretrain-lvd1689m", TAPS, DIM),  # 29M, gated SiLU MLP
@@ -31,7 +31,7 @@ ENCODERS = {  # --encoder: the backbone on the hub, the blocks (ConvNeXt: stages
 }
 
 
-def option(default: Any, help: str) -> Any:
+def option[T](default: T, help: str) -> T:
     """A field with a default, and the help of its flag."""
     return field(default=default, metadata={"help": help})
 
@@ -153,12 +153,46 @@ class Config:
         """Tokens per side of the ViT's output (ConvNeXt: of its stride-16 stage)."""
         return self.vit_px // PATCH
 
-    def decoder_kwargs(self) -> dict[str, Any]:
+    def decoder_kwargs(self) -> "DecoderKw":
         """The Decoder's architecture, as written to config.json (the prediction code reads it back from there)."""
-        return decoder_kwargs(vars(self))
+        return decoder_kwargs(
+            {
+                "decoder_trunk": self.decoder_trunk,
+                "decoder_fusion": self.decoder_fusion,
+                "decoder_conv": self.decoder_conv,
+                "decoder_norm": self.decoder_norm,
+                "decoder_act": self.decoder_act,
+                "decoder_convs": self.decoder_convs,
+                "decoder_out": self.decoder_out,
+            }
+        )
 
 
-def decoder_kwargs(cfg: dict[str, Any]) -> dict[str, Any]:
+class DecoderConfig(TypedDict, total=False):
+    """The keys of a run's config.json that set the Decoder's architecture (an older run has fewer of them)."""
+
+    decoder_trunk: int
+    decoder_fusion: str
+    decoder_conv: str
+    decoder_norm: str
+    decoder_act: str
+    decoder_convs: int
+    decoder_out: str
+
+
+class DecoderKw(TypedDict):
+    """The knobs of `Decoder` that a run's config.json sets."""
+
+    trunk: int
+    fusion: str
+    conv: str
+    norm: str
+    act: str
+    convs: int
+    out_scale: str
+
+
+def decoder_kwargs(cfg: DecoderConfig) -> DecoderKw:
     """The Decoder's knobs from a config.json; a key a published (older) config does not have takes the default of before."""
     return {
         "trunk": cfg.get("decoder_trunk", 2),
@@ -171,24 +205,28 @@ def decoder_kwargs(cfg: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _or_none(kind: Any) -> Any:
+def _or_none(kind: Callable[[str], object]) -> Callable[[str], object]:
     """`kind`, or None for the value `none`."""
     return lambda value: None if value.lower() == "none" else kind(value)
 
 
 def parse_args(argv: Sequence[str] | None = None) -> Config:
     parser = argparse.ArgumentParser(description="Train the building segmenter's decoder; started by train.py.")
+    hints = get_type_hints(Config)  # the annotations as types (`f.type` is a string where the annotations are lazy)
     for f in fields(Config):
         text = f.metadata["help"].replace("%", "%%")  # argparse reads a % in a help text as a format
         if f.default is MISSING:  # the dataset, which is not a flag
             parser.add_argument(f.name, help=text)
             continue
         flag = "--" + f.name.replace("_", "-")
-        if f.type is bool:
+        hint = hints[f.name]
+        if hint is bool:
             parser.add_argument(flag, dest=f.name, action=argparse.BooleanOptionalAction, default=f.default, help=text)
         else:
-            kind = next(t for t in (*get_args(f.type), f.type) if t is not type(None))  # `Path | None` is read as a Path
-            if type(None) in get_args(f.type):
+            kind: Callable[[str], object] = next(t for t in (*get_args(hint), hint) if t is not type(None))  # `Path | None` is read as a Path
+            if kind not in (str, int, float, Path):
+                raise TypeError(f"Config.{f.name}: --{f.name.replace('_', '-')} has the type {hint}, which argparse cannot read from a string")
+            if type(None) in get_args(hint):
                 kind = _or_none(kind)
             parser.add_argument(flag, dest=f.name, type=kind, default=f.default, help=text)
     return Config(**vars(parser.parse_args(argv)))

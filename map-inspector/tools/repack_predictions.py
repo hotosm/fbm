@@ -1,5 +1,3 @@
-# pyright: reportAttributeAccessIssue=false, reportArgumentType=false
-# (the pyarrow stubs lack compute functions and list dictionaries)
 # rewrites a packed-channels parquet so a browser can read single tiles from it with range requests
 # usage: uv run --with pyarrow python tools/repack_predictions.py <in.parquet> <out.parquet>
 # the viewer fetches one tile's cell per channel, which is cheap only if the file has (1) rows sorted so a project's tiles sit together,

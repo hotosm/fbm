@@ -14,6 +14,7 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, ClassVar, NamedTuple, Self
 
 import numpy as np
+from numpy.typing import NDArray
 
 from predictions import regular
 from predictions.format import CHANNELS, SIZE
@@ -22,14 +23,17 @@ if TYPE_CHECKING:
     from predictions.geo import Vectorised
 
 
+type Work = NDArray[np.uint8 | np.float16 | np.float32]  # `Prediction.work`: whatever the model needs (`tta` keeps its dtype)
+
+
 class Prediction(NamedTuple):
-    channels: dict[str, np.ndarray]  # name -> (B, SIZE, SIZE) float32 in [0, 1]: the maps as stored, one per name in `PredictionModel.channels`
-    work: np.ndarray  # (B, ...) what `instances` gets per tile: whatever it needs, as small as it can be (it is pickled to the worker processes)
+    channels: dict[str, NDArray[np.float32]]  # name -> (B, SIZE, SIZE) float32 in [0, 1]: the maps as stored, one per name in `PredictionModel.channels`
+    work: Work  # (B, ...) what `instances` gets per tile: whatever it needs, as small as it can be (it is pickled to the worker processes)
 
 
 class Instances(NamedTuple):
-    labels: np.ndarray  # (grid, grid) int32, 0 = background, 1..n the buildings
-    score: np.ndarray  # (grid, grid) float32: the polygon's score is the mean of this inside it
+    labels: NDArray[np.int32]  # (grid, grid) int32, 0 = background, 1..n the buildings
+    score: NDArray[np.float32]  # (grid, grid) float32: the polygon's score is the mean of this inside it
 
 
 class PredictionModel(ABC):
@@ -55,14 +59,14 @@ class PredictionModel(ABC):
         """Import what the model needs and load its weights. Called once, in the main process, after the worker processes exist, so import torch and friends here, not at module level."""
 
     @abstractmethod
-    def predict(self, tiles: np.ndarray) -> Prediction:
+    def predict(self, tiles: NDArray[np.uint8]) -> Prediction:
         """(B, SIZE, SIZE, 3) uint8 RGB tiles -> `Prediction`."""
 
     @abstractmethod
-    def instances(self, work: np.ndarray) -> Instances:
+    def instances(self, work: Work) -> Instances:
         """One tile of `Prediction.work` -> its instances. Runs in a worker process: numpy, scipy, skimage or opencv only, nothing that touches the GPU."""
 
-    def polygons(self, work: np.ndarray, x: int, y: int) -> "Vectorised":
+    def polygons(self, work: Work, x: int, y: int) -> "Vectorised":
         """One tile of `Prediction.work` -> its polygons in lon/lat. Runs in a worker process. `instances`, then `geo.vectorise` (Rust); a model whose instances Rust can
         find too does it all there."""
         from predictions.geo import vectorise
@@ -81,7 +85,7 @@ class PredictionModel(ABC):
 REGISTRY: dict[str, type[PredictionModel]] = {}
 
 
-def register(cls: type[PredictionModel]) -> type[PredictionModel]:
+def register[T: PredictionModel](cls: type[T]) -> type[T]:
     """Class decorator: make the model available under `cls.key`."""
     assert cls.key not in REGISTRY, f"model {cls.key} is registered twice"
     REGISTRY[cls.key] = cls

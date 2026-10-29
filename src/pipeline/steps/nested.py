@@ -14,6 +14,8 @@ Confidence is the fraction of the tile's labels that were kept (1.0 for a tile w
 
 import numpy as np
 import shapely
+from numpy.typing import NDArray
+from shapely.geometry.base import BaseGeometry
 
 from pipeline.base import Building, StepResult, TileMeta
 
@@ -27,22 +29,26 @@ def _m2_per_deg2(meta: TileMeta) -> float:
     return 111_320 * np.cos(np.radians(lat)) * 110_540
 
 
-def nested(image: np.ndarray, buildings: list[Building], meta: TileMeta) -> StepResult:
+def nested(image: NDArray[np.uint8], buildings: list[Building], meta: TileMeta) -> StepResult:
     """Pipeline step: remove small labels inside a larger label (see the module docstring)."""
-    info: dict = {"removed": []}
+    info: dict[str, object] = {"removed": []}
     if len(buildings) < 2:
         return StepResult(buildings=buildings, confidence=1.0, info=info)
-    geoms = [shapely.make_valid(b.geometry) for b in buildings]
+    geoms: list[BaseGeometry] = [shapely.make_valid(b.geometry) for b in buildings]
     areas = np.array([g.area for g in geoms])
     small = np.flatnonzero((areas > 0) & (areas * _m2_per_deg2(meta) < MAX_AREA_M2))
     if not len(small):
         return StepResult(buildings=buildings, confidence=1.0, info=info)
 
     tree = shapely.STRtree(geoms)
-    removed = set()
+    removed: set[int] = set()
     for i in small:
-        for j in tree.query(geoms[i], predicate="intersects"):
-            if j != i and areas[j] >= MIN_HOST_RATIO * areas[i] and geoms[i].intersection(geoms[j]).area >= MIN_INSIDE * areas[i]:
+        hits: list[int] = tree.query(geoms[i], predicate="intersects").tolist()
+        for j in hits:
+            if j == i or areas[j] < MIN_HOST_RATIO * areas[i]:
+                continue
+            inside: BaseGeometry = geoms[i].intersection(geoms[j])
+            if inside.area >= MIN_INSIDE * areas[i]:
                 removed.add(int(i))
                 break
 

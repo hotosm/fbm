@@ -3,10 +3,11 @@
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import replace
-from typing import Any
+from multiprocessing.pool import AsyncResult
 
 import numpy as np
 import torch
+from numpy.typing import NDArray
 from postprocess_vector import DEFAULT, TUNABLE
 from torch import Tensor
 
@@ -14,14 +15,15 @@ from .config import Config
 from .data import Tiles, make_loader, upsample
 from .hardware import memory_limit
 from .loss import Loss
-from .metrics import NAMES, PanopticPool, PixelMetrics, shared_array, summary
+from .metrics import NAMES, PanopticPool, PixelMetrics, TileCounts, shared_array, summary
 from .model import OUTPUTS, Networks, normalise
 from .runlog import RunLog
 
 type Batch = tuple[Tensor, Tensor]  # images (B, 256, 256, 3) uint8 and targets (B, 4, S, S) uint8
-type Metrics = dict[str, Any]  # what metrics.json holds: IoU and F1 per output, loss_parts, timing, panoptic
+type Metrics = dict[str, dict[str, float]]  # what metrics.json holds: IoU and F1 per output, loss_parts, timing, panoptic
 type Thresholds = dict[str, float]  # the watershed settings that the sweep moves
 type Score = dict[str, float]  # the panoptic quality: pq, sq, rq, tp, fp, fn, tiles
+type Trial = dict[str, float | Thresholds]  # a setting tried in a sweep (th) and its score
 
 SWEEP_ROUNDS = 2
 SWEEP_STEPS = (-0.2, -0.1, -0.05, 0.05, 0.1, 0.2)
@@ -37,7 +39,7 @@ def moved(value: float, step: float) -> float:
 
 def tune(
     score: Callable[[Thresholds], Score], start: Thresholds, log: RunLog, rounds: int = SWEEP_ROUNDS
-) -> tuple[Thresholds, Score, list[dict[str, Any]]]:
+) -> tuple[Thresholds, Score, list[Trial]]:
     """Coordinate descent: move one setting at a time and keep the move if the panoptic quality gains more than MIN_GAIN.
     It stops after `rounds` rounds over the settings, or sooner when a round changes nothing.
 
@@ -46,7 +48,7 @@ def tune(
     current = dict(start)
     best = score(current)
     log(f"sweep: start PQ {best['pq']:.4f} at {current}")
-    trail: list[dict[str, Any]] = [{"th": dict(current), **best}]
+    trail: list[Trial] = [{"th": dict(current), **best}]
     for _ in range(rounds):
         changed = False
         for name in start:  # in the order of the start, which is the order of TUNABLE
@@ -72,7 +74,7 @@ class Validator:
         self.log = log
         self._cache: dict[int, list[Batch]] = {}  # by the id of the split
         self._cached_bytes = 0
-        self._maps: np.ndarray | None = None
+        self._maps: NDArray[np.float32] | None = None
 
     def batches(self, tiles: Tiles) -> Iterator[Batch]:
         """The batches of a split in order. A validation split is the same every epoch, so its decoded batches (about 1 MB
@@ -109,7 +111,7 @@ class Validator:
             self._maps = shared_array(np.float32, (pq_tiles, OUTPUTS, self.cfg.img_size, self.cfg.img_size))
         pixels = PixelMetrics()
         loss_sum, parts_sum, seen = 0.0, torch.zeros(3), 0
-        pending = []
+        pending: list[AsyncResult[list[TileCounts]]] = []
         # the panoptic quality of a batch runs on the CPUs while the GPU does the next batch
         with PanopticPool(self._maps, self.cfg.procs) as pool:
             for images, targets in self.batches(tiles):
@@ -130,13 +132,13 @@ class Validator:
             pq_wait = time.time() - waiting  # what is left of the panoptic quality after the last batch
         self.log(f"validation: {seen} tiles in {time.time() - started:.0f}s, of which {pq_wait:.0f}s waiting for the panoptic quality")
         metrics: Metrics = pixels.result()
-        metrics["loss_parts"] = dict(zip(NAMES, (parts_sum / seen).tolist(), strict=True))  # before the weights
+        metrics["loss_parts"] = dict(zip(NAMES, [float(part) for part in parts_sum / seen], strict=True))  # before the weights
         metrics["timing"] = {"val_s": round(time.time() - started, 1), "pq_s": round(pq_wait, 1)}
         metrics["panoptic"] = summary(counts, pq_tiles)
         return loss_sum / seen, metrics
 
     @torch.no_grad()
-    def sweep(self, tiles: Tiles) -> tuple[Thresholds, Score, list[dict[str, Any]]]:
+    def sweep(self, tiles: Tiles) -> tuple[Thresholds, Score, list[Trial]]:
         """Tune the watershed settings on the tiles validated on, to see how much panoptic quality the defaults cost.
 
         The maps of the model are kept as uint8. The winner is optimistic: it is picked on the tiles it is scored on.
@@ -163,7 +165,7 @@ class Validator:
             return tune(score, {name: getattr(DEFAULT, name) for name in TUNABLE}, self.log)
 
     @torch.no_grad()
-    def maps_of(self, tiles: Tiles) -> np.ndarray:
+    def maps_of(self, tiles: Tiles) -> NDArray[np.uint8]:
         """The model's maps of every tile as uint8 (tiles, 4, S, S) in shared memory. The batches are not kept: this is for a sample read once."""
         self.nets.decoder.eval()
         maps = shared_array(np.uint8, (len(tiles), OUTPUTS, self.cfg.img_size, self.cfg.img_size))

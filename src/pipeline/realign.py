@@ -25,8 +25,8 @@ import json
 import math
 import shutil
 from collections import defaultdict
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
-from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -35,15 +35,30 @@ from shapely import wkb
 from shapely.geometry.base import BaseGeometry
 
 from pipeline.base import Building, Key
-from pipeline.layout import BUILDING, KEY, SCHEMA, clip_to_tile, to_pieces, write_part
-from pipeline.refine import Ensemble, Shift, building_moves, own_shifts, translate
+from pipeline.layout import (
+    BUILDING,
+    KEY,
+    SCHEMA,
+    Piece,
+    clip_to_tile,
+    to_pieces,
+    write_part,
+)
+from pipeline.refine import (
+    BuildingMove,
+    Ensemble,
+    Shift,
+    building_moves,
+    own_shifts,
+    translate,
+)
 from pipeline.tile import tile_bounds, tile_x, tile_y
 
 OWN_WEIGHT = 2.0  # a tile's own measurement against each neighbour's
 MIN_EVIDENCE = 0.25  # the weight (sum of iou_after) the neighbourhood needs before its shift is believed
 
 
-def weighted_median(values: list[float], weights: list[float]) -> float:
+def weighted_median(values: Sequence[float], weights: Sequence[float]) -> float:
     """The smallest value with at least half of the total weight at or below it."""
     order = sorted(range(len(values)), key=values.__getitem__)
     half = sum(weights) / 2
@@ -60,14 +75,14 @@ def measured_shifts(results_csv: Path) -> dict[Key, tuple[Shift, float]]:
     out: dict[Key, tuple[Shift, float]] = {}
     with results_csv.open(newline="") as f:
         for row in csv.DictReader(f):
-            info = json.loads(row["align_shift_info"]) if row.get("align_shift_info") else {}
+            info: dict[str, float] = json.loads(row["align_shift_info"]) if row.get("align_shift_info") else {}
             if info.get("iou_before") is None:
                 continue
             out[(int(row["project_id"]), int(row["tile_x"]), int(row["tile_y"]))] = ((info["east_m"], info["north_m"]), info["iou_after"])
     return out
 
 
-def smooth(measured: dict[Key, tuple[Shift, float]], keys: set[Key]) -> dict[Key, Shift]:
+def smooth(measured: Mapping[Key, tuple[Shift, float]], keys: Collection[Key]) -> dict[Key, Shift]:
     """The shift of every tile in `keys` that has one: the weighted median over its 3 x 3 neighbourhood."""
     out: dict[Key, Shift] = {}
     for project, x, y in keys:
@@ -93,20 +108,21 @@ def _degrees(shift: Shift, x: int, y: int) -> tuple[float, float]:
     return shift[0] / (111_320 * math.cos(math.radians((south + north) / 2))), shift[1] / 110_540
 
 
-def _piece_area(piece: dict[str, Any]) -> float:
-    return float(shapely.area(wkb.loads(piece["geometry"])))
+def _piece_area(piece: Piece) -> float:
+    geometry: BaseGeometry = wkb.loads(piece["geometry"])
+    return geometry.area
 
 
 def realign(stage: Path, out: Path, results_csv: Path, ensemble: Ensemble | None = None) -> dict[str, int]:
     """Write the tile files of `stage/tiles` to `out/tiles` with the labels moved as described above; returns counts."""
     files = sorted((stage / "tiles").glob("*.parquet"))
-    tiles: dict[Key, list[dict[str, Any]]] = {}
+    tiles: dict[Key, list[Piece]] = {}
     for path in files:
         for row in pq.read_table(path, columns=[*KEY, "labels"]).to_pylist():
             tiles[(row["project_id"], row["tile_x"], row["tile_y"])] = row["labels"]
     measured = measured_shifts(results_csv) if results_csv.exists() else {}
     shifts = smooth(measured, set(tiles))
-    pieces: dict[tuple[int, int], list[tuple[Key, dict[str, Any]]]] = defaultdict(list)  # (project, osm_id) -> its pieces
+    pieces: dict[tuple[int, int], list[tuple[Key, Piece]]] = defaultdict(list)  # (project, osm_id) -> its pieces
     for key, labels in tiles.items():
         for piece in labels:
             pieces[(key[0], piece["osm_id"])].append((key, piece))
@@ -124,11 +140,11 @@ def realign(stage: Path, out: Path, results_csv: Path, ensemble: Ensemble | None
         for home, geometry in whole.values():
             by_home[home].append(geometry)
         own = own_shifts(ensemble, shifts, measured, by_home)
-        for key, shift in own.items():
-            if shift == (0.0, 0.0):
+        for key, own_shift in own.items():
+            if own_shift == (0.0, 0.0):
                 shifts.pop(key, None)
             else:
-                shifts[key] = shift
+                shifts[key] = own_shift
 
     # every building where its tile's shift puts it: home tile, outline, and whether that moved it
     placed: dict[tuple[int, int], tuple[Key, BaseGeometry, bool]] = {}
@@ -136,10 +152,11 @@ def realign(stage: Path, out: Path, results_csv: Path, ensemble: Ensemble | None
         if (shift := shifts.get(home)) is not None:
             geometry = shapely.affinity.translate(geometry, *_degrees(shift, home[1], home[2]))
         placed[building] = (home, geometry, shift is not None)
-    refined: dict[tuple[int, int], Any] = {}
+    refined: dict[tuple[int, int], BuildingMove] = {}
     if ensemble is not None:
         # each building may also start where the smoothed shift or no shift would put it, as offsets from where it is
-        starts, back = {}, {}
+        starts: dict[tuple[int, int], list[Shift]] = {}
+        back: dict[tuple[int, int], Shift] = {}
         for building, (home, _, _) in placed.items():
             now, before = shifts.get(home, (0.0, 0.0)), smoothed.get(home, (0.0, 0.0))
             starts[building] = [(a[0] - now[0], a[1] - now[1]) for a in {before, (0.0, 0.0)} - {now}]
@@ -148,7 +165,7 @@ def realign(stage: Path, out: Path, results_csv: Path, ensemble: Ensemble | None
         refined = building_moves(ensemble, {b: (home, g) for b, (home, g, _) in placed.items()}, starts, back)
 
     removed: set[tuple[Key, int]] = set()
-    added: dict[Key, list[dict[str, Any]]] = defaultdict(list)
+    added: dict[Key, list[Piece]] = defaultdict(list)
     moved = crossed = 0
     for (project, osm_id), parts in pieces.items():
         home, geometry, shifted = placed[(project, osm_id)]
@@ -175,11 +192,11 @@ def realign(stage: Path, out: Path, results_csv: Path, ensemble: Ensemble | None
         if not changed.intersection(keys):
             shutil.copy2(path, out / "tiles" / path.name)
             continue
-        labels = [
+        rewritten_labels = [
             [p for p in tiles[k] if (k, p["osm_id"]) not in removed] + sorted(added.get(k, []), key=lambda p: p["osm_id"])
             for k in keys
         ]
-        table = table.set_column(table.schema.get_field_index("labels"), "labels", pa.array(labels, type=pa.list_(BUILDING)))
+        table = table.set_column(table.schema.get_field_index("labels"), "labels", pa.array(rewritten_labels, type=pa.list_(BUILDING)))
         write_part(table.replace_schema_metadata(SCHEMA.metadata), out / "tiles" / path.name)
         rewritten += 1
 

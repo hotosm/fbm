@@ -9,7 +9,7 @@ import json
 import multiprocessing as mp
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib.metadata import version
@@ -19,6 +19,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import pyarrow as pa
+from numpy.typing import NDArray
 
 from pipeline.tile import Z
 from predictions import tta
@@ -31,7 +32,7 @@ from predictions.format import (
     to_levels,
 )
 from predictions.geo import Vectorised
-from predictions.model import PredictionModel
+from predictions.model import PredictionModel, Work
 from predictions.tiles import TileStream
 
 _worker_model: PredictionModel | None = None
@@ -43,7 +44,7 @@ def _init_worker(model: PredictionModel) -> None:
 
 
 @contextmanager
-def worker_pool(model: PredictionModel, processes: int = 8) -> Iterator[Pool]:
+def worker_pool(model: PredictionModel, processes: int = 8) -> Generator[Pool]:
     """The processes that make polygons for `model`. Make it first thing, before anything that starts threads (reading parquet does) and before the model is loaded, so the
     workers stay plain numpy processes: forking a process that has threads can deadlock, and OpenCV's thread pool does not survive a fork at all."""
     cv2.setNumThreads(1)
@@ -51,7 +52,7 @@ def worker_pool(model: PredictionModel, processes: int = 8) -> Iterator[Pool]:
         yield pool
 
 
-def _polygons(task: tuple[np.ndarray, int, int]) -> Vectorised:
+def _polygons(task: tuple[Work, int, int]) -> Vectorised:
     work, x, y = task
     assert _worker_model is not None
     return _worker_model.polygons(work, x, y)
@@ -89,12 +90,12 @@ def run(model: PredictionModel, stream: TileStream, out: Path, prediction_id: st
     totals = [0, 0, 0, 0.0]  # polygons, tiles with polygons, foreground px, polygon area px
     model.load(device)
     channel_tables: list[pa.Table] = []
-    pending: list[tuple[np.ndarray, AsyncResult]] = []
+    pending: list[tuple[NDArray[np.intp], AsyncResult[list[Vectorised]]]] = []
     current: int | None = None
 
     def flush(start: int) -> None:
         parts.write("channels", start, pa.concat_tables(channel_tables))
-        tables = []
+        tables: list[pa.Table] = []
         for rows, result in pending:
             found = result.get()
             tables.append(polygon_table(stream.keys(rows), stream.tile_xy(rows), [v.instances for v in found]))
@@ -130,4 +131,4 @@ def run(model: PredictionModel, stream: TileStream, out: Path, prediction_id: st
     common |= {"tta": json.dumps(tta.TRANSFORMS[model.tta])} if model.tta > 1 else {}  # (quarter turns, mirrored) of the copies averaged
     parts.merge("channels", starts, folder / "channels.parquet", {"size": SIZE, "levels": LEVELS, "channels": ",".join(model.channels), **common})
     parts.merge("polygons", starts, folder / "polygons.parquet", {"crs": "EPSG:4326", "zoom": Z, "grid_px": model.grid, "simplify_px": model.simplify_px, "postprocess": provenance["postprocess"], "score": provenance["score"], **shape, **common})
-    return Report(len(stream), totals[0], totals[1], totals[2], totals[3], time.time() - t0, folder / "channels.parquet", folder / "polygons.parquet")
+    return Report(len(stream), int(totals[0]), int(totals[1]), int(totals[2]), totals[3], time.time() - t0, folder / "channels.parquet", folder / "polygons.parquet")

@@ -12,20 +12,25 @@ import csv
 import io
 import json
 import os
+from collections.abc import Sequence
 from pathlib import Path
+from typing import TypedDict
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import shapely
 from PIL import Image
+from shapely.geometry.base import BaseGeometry
 
 from pipeline.base import Step, TileMeta
 from pipeline.layout import (
     BUILDING,
     KEY,
     SCHEMA,
+    Piece,
     Tile,
+    TileRow,
     clip_to_tile,
     from_pieces,
     to_pieces,
@@ -35,27 +40,39 @@ from pipeline.layout import (
 IGNORE_SCHEMA = pa.schema([("project_id", pa.int32()), ("tile_x", pa.int32()), ("tile_y", pa.int32()), ("ignore", pa.list_(pa.binary()))])
 
 
-def _tile(row: dict, split: str) -> Tile:
+class IgnoreRow(TypedDict):
+    project_id: int
+    tile_x: int
+    tile_y: int
+    ignore: list[bytes]  # WKB
+
+
+def _tile(row: TileRow, split: str) -> Tile:
     with Image.open(io.BytesIO(row["image"]["bytes"])) as im:
         image = np.asarray(im.convert("RGB"))
     meta = TileMeta(row["project_id"], row["tile_x"], row["tile_y"], image.shape[1], image.shape[0])
     return Tile(image, from_pieces(row["labels"]), meta, split, row["image"]["bytes"])
 
 
-def run_final(out_dir: Path, steps: list[Step]) -> int:
+def run_final(out_dir: Path, steps: Sequence[Step]) -> int:
     """Run `steps` over every tile in `out_dir/tiles`, rewriting the files whose labels changed. Returns how many tiles
     changed."""
     if not steps:
         return 0
     names = [step.__module__.rsplit(".", 1)[-1] for step in steps]
-    rows_out = [["project_id", "tile_x", "tile_y", *(f"{n}_confidence" for n in names), *(f"{n}_info" for n in names)]]
-    changed, ignored = 0, []
+    rows_out: list[list[str | int | float]] = [["project_id", "tile_x", "tile_y", *(f"{n}_confidence" for n in names), *(f"{n}_info" for n in names)]]
+    changed = 0
+    ignored: list[IgnoreRow] = []
     for path in sorted((out_dir / "tiles").glob("*.parquet")):
         table = pq.read_table(path)
-        labels, file_changed = [], False
+        labels: list[list[Piece]] = []
+        file_changed = False
         for row in table.select([*KEY, "image", "labels"]).to_pylist():
             tile = _tile(row, path.stem.split("-")[0])
-            buildings, confidences, infos, ignore = tile.buildings, [], [], []
+            buildings = tile.buildings
+            confidences: list[float] = []
+            infos: list[str] = []
+            ignore: list[BaseGeometry] = []
             for step in steps:
                 result = step(tile.image, buildings, tile.meta)
                 buildings = result.buildings
@@ -63,7 +80,10 @@ def run_final(out_dir: Path, steps: list[Step]) -> int:
                 infos.append(json.dumps(result.info))
                 ignore += [g for g in (clip_to_tile(a, tile.meta.tile_x, tile.meta.tile_y) for a in result.ignore) if g is not None]
             if ignore:
-                ignored.append({**dict(zip(KEY, tile.meta.key, strict=True)), "ignore": [shapely.to_wkb(g) for g in ignore]})
+                project_id, tile_x, tile_y = tile.meta.key
+                ignored.append(
+                    {"project_id": project_id, "tile_x": tile_x, "tile_y": tile_y, "ignore": [shapely.to_wkb(g) for g in ignore]}
+                )
             pieces = to_pieces(buildings, tile.meta.tile_x, tile.meta.tile_y) if buildings is not tile.buildings else row["labels"]
             if pieces != row["labels"]:
                 file_changed = True

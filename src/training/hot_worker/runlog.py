@@ -3,7 +3,6 @@
 import json
 import time
 from pathlib import Path
-from typing import Any
 
 
 class RunLog:
@@ -18,7 +17,7 @@ class RunLog:
     def __call__(self, *message: object) -> None:
         print(f"[{self.elapsed():7.0f}s]", *message, flush=True)
 
-    def perf(self, **fields: Any) -> None:
+    def perf(self, **fields: object) -> None:
         """Append one measurement to out/perf.jsonl: a window of training steps, an epoch, or the sweep."""
         with open(self.perf_file, "a") as f:
             f.write(json.dumps({"t": round(self.elapsed(), 1), **fields}) + "\n")

@@ -51,12 +51,12 @@ TUNABLE = ("footprint_interior", "footprint_border", "flow_steps", "flow_min_px"
 def instance_map(interior: np.ndarray, boundary: np.ndarray, vectors: np.ndarray, settings: Settings = Settings()) -> np.ndarray:
     """Instance ids (1..N, 0 = background) of the buildings in a tile's probability maps, [H, W] int32. `vectors` is [2, H, W].
     In `hotpost` where it can be (hotpost importable, square 8-bit maps), else `python_instance_map`."""
-    if hotpost is not None and (maps := _as_uint8(interior, boundary, vectors)) is not None:
+    if hotpost is not None and (maps := as_uint8(interior, boundary, vectors)) is not None:
         return hotpost.instance_map(maps, asdict(settings))
     return python_instance_map(interior, boundary, vectors, settings)
 
 
-def _as_uint8(interior: np.ndarray, boundary: np.ndarray, vectors: np.ndarray) -> np.ndarray | None:
+def as_uint8(interior: np.ndarray, boundary: np.ndarray, vectors: np.ndarray) -> np.ndarray | None:
     """The maps as uint8 [4, H, W] if that loses nothing (each value is exactly some v / 255 in float32) and they are square, else None."""
     if interior.shape[0] != interior.shape[1]:
         return None

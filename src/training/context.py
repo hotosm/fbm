@@ -26,10 +26,10 @@ import time
 import urllib.error
 import urllib.request
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import TypedDict
 
 import cv2
 import numpy as np
@@ -48,6 +48,7 @@ TILE = 256  # px of a titiler tile
 ATTEMPTS = 5  # of one request; the waits between them are 1, 2, 4 and 8 s
 RETRY = {408, 425, 429}  # the HTTP codes besides 5xx that mean "try again": a timeout, too early, too many requests
 JPEG_QUALITY = 90
+
 IMAGE = pa.struct([("bytes", pa.binary()), ("path", pa.string())])
 SCHEMA = pa.schema([("project_id", pa.int32()), ("tile_x", pa.int32()), ("tile_y", pa.int32()), ("image", IMAGE)])
 
@@ -99,34 +100,62 @@ def sharp_image(cog: str, x: int, y: int, fetch: Fetch, zoom: int = ZOOM) -> byt
 
 def write_project(path: Path, project_id: int, tiles: Sequence[tuple[int, int]], cog: str, fetch: Fetch, workers: int) -> int:
     """The sharp images of `tiles` of a project in a parquet file, written whole or not at all; the tiles that have one."""
+    def one(tile: tuple[int, int]) -> bytes | None:
+        return sharp_image(cog, tile[0], tile[1], fetch)
+
     with ThreadPoolExecutor(workers) as pool:
-        images = list(pool.map(lambda tile: sharp_image(cog, tile[0], tile[1], fetch), tiles))
+        images = list(pool.map(one, tiles))
     have = [(tile, image) for tile, image in zip(tiles, images, strict=True) if image is not None]
-    table = pa.table(
-        {
-            "project_id": pa.array([project_id] * len(have), pa.int32()),
-            "tile_x": pa.array([x for (x, _), _ in have], pa.int32()),
-            "tile_y": pa.array([y for (_, y), _ in have], pa.int32()),
-            "image": pa.array([{"bytes": image, "path": None} for _, image in have], IMAGE),
-        },
-        schema=SCHEMA,
-    )
+    columns: dict[str, list[object]] = {  # converted to the types of SCHEMA by pyarrow
+        "project_id": [project_id] * len(have),
+        "tile_x": [x for (x, _), _ in have],
+        "tile_y": [y for (_, y), _ in have],
+        "image": [{"bytes": image, "path": None} for _, image in have],
+    }
+    table = pa.table(columns, schema=SCHEMA)
     temporary = path.with_name(path.name + ".tmp")
     pq.write_table(table, temporary, row_group_size=256)
     os.replace(temporary, path)
     return len(have)
 
 
-def cog_of(project: dict[str, Any]) -> str | None:
+class ProjectImagery(TypedDict):
+    name: str
+    imagery_url: str
+    metres_per_px: float
+    zoom: int
+    tiles: int
+
+
+class Manifest(TypedDict):
+    zoom: int
+    splits: list[str]
+    projects: dict[str, ProjectImagery]
+    failed: dict[str, str]
+
+
+def text(project: Mapping[str, object], key: str) -> str:
+    """A string field of a project of the dataset's manifest."""
+    value = project[key]
+    if not isinstance(value, str):
+        raise TypeError(f"the project's {key} is {value!r}, not a string")
+    return value
+
+
+def cog_of(project: Mapping[str, object]) -> str | None:
     """The COG of a project's imagery, from its OpenAerialMap URL."""
-    match = OAM.match(project["imagery_url"])
+    match = OAM.match(text(project, "imagery_url"))
     return None if match is None else COG.format(match.group(1))
 
 
-def zoom_of(project_id: int, project: dict[str, Any], cog: str, zoom: int) -> tuple[int, float]:
+def zoom_of(project_id: int, project: Mapping[str, object], cog: str, zoom: int) -> tuple[int, float]:
     """The zoom to fetch for a project (at most `zoom`; 19 when its imagery is no sharper than the tiles) and its metres per pixel."""
     native = native_resolution(cog)
-    west, south, east, north = project["bbox"]
+    match project["bbox"]:
+        case [int() | float() as west, int() | float() as south, int() | float() as east, int() | float() as north]:
+            pass
+        case bbox:
+            raise TypeError(f"the project's bbox is {bbox!r}, not four numbers")
     at_19 = metres_per_px(TileMeta(project_id, tile_x((west + east) / 2), tile_y((south + north) / 2), TILE, TILE))[0]
     return min(drone_zoom(native, at_19), zoom), native
 
@@ -134,19 +163,19 @@ def zoom_of(project_id: int, project: dict[str, Any], cog: str, zoom: int) -> tu
 def tiles_by_project(ds: Dataset, splits: Sequence[str]) -> dict[int, list[tuple[int, int]]]:
     """The (tile_x, tile_y) of the tiles of `splits`, by project."""
     rows = np.concatenate([ds.split_rows(split) for split in splits])
-    keys = ds.keys.take(pa.array(np.sort(rows))).to_pydict()
+    keys = ds.keys.take(np.sort(rows).tolist()).to_pydict()
     tiles: dict[int, list[tuple[int, int]]] = defaultdict(list)
     for project, x, y in zip(keys["project_id"], keys["tile_x"], keys["tile_y"], strict=True):
-        tiles[project].append((x, y))
+        tiles[int(project)].append((int(x), int(y)))
     return dict(tiles)
 
 
-def read_manifest(out: Path, zoom: int, splits: Sequence[str]) -> dict[str, Any]:
+def read_manifest(out: Path, zoom: int, splits: Sequence[str]) -> Manifest:
     """The manifest of an earlier run in `out`, which this run adds to, or a new one."""
     path = out / "manifest.json"
     if not path.exists():
         return {"zoom": zoom, "splits": list(splits), "projects": {}, "failed": {}}
-    manifest = json.loads(path.read_text())
+    manifest: Manifest = json.loads(path.read_text())
     if manifest["zoom"] != zoom or manifest["splits"] != list(splits):
         raise ValueError(f"{out} was made for zoom {manifest['zoom']} and the splits {manifest['splits']}; use another folder")
     return manifest
@@ -154,7 +183,7 @@ def read_manifest(out: Path, zoom: int, splits: Sequence[str]) -> dict[str, Any]
 
 def build(
     ds: Dataset, out: Path, splits: Sequence[str], zoom: int, workers: int, only: Sequence[int] | None, fetch: Fetch = fetch_url
-) -> dict[str, Any]:
+) -> Manifest:
     """Write the sharp images of the tiles of `ds` in `splits` to `out`, and return the manifest.
 
     A project that fails (titiler cannot be asked about it, or keeps refusing) is noted in the manifest and the next one is
@@ -168,7 +197,7 @@ def build(
             continue
         info = ds.projects[project_id]
         cog = cog_of(info)
-        label = f"[{number}/{len(by_project)}] {project_id} {info['name'][:44]}"
+        label = f"[{number}/{len(by_project)}] {project_id} {text(info, 'name')[:44]}"
         if cog is None:
             log.info("%s: no OpenAerialMap imagery, skipped", label)
             continue
@@ -189,8 +218,8 @@ def build(
             continue
         manifest["failed"].pop(str(project_id), None)
         manifest["projects"][str(project_id)] = {
-            "name": info["name"],
-            "imagery_url": info["imagery_url"],
+            "name": text(info, "name"),
+            "imagery_url": text(info, "imagery_url"),
             "metres_per_px": native,
             "zoom": project_zoom,
             "tiles": kept,
@@ -201,7 +230,7 @@ def build(
     return manifest
 
 
-def write_card(out: Path, manifest: dict[str, Any]) -> None:
+def write_card(out: Path, manifest: Manifest) -> None:
     """README.md: what the folder is, for the day it is uploaded to the hub."""
     projects = manifest["projects"]
     lines = [

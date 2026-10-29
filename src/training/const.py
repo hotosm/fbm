@@ -10,7 +10,7 @@ GPUS = (  # RunPod GPU type ids, tried in this order
     "NVIDIA A40",
     "NVIDIA L40S",
 )
-CLOUD = "COMMUNITY"  # about 2.5x cheaper than SECURE, which is taken when the community cloud has none of the GPUs. a pod that is slow or disappears is replaced and the job resumes from its last finished epoch
+CLOUD: str = "COMMUNITY"  # about 2.5x cheaper than SECURE, which is taken when the community cloud has none of the GPUs. a pod that is slow or disappears is replaced and the job resumes from its last finished epoch
 MIN_VCPU = 16  # vCPUs per GPU wanted: the targets are computed on the CPU in the loader workers. 12 and 8 are tried when nothing has that many
 SLOW_FRAC = 0.4  # a pod that trains slower than this part of the samples/s a healthy one reaches with its GPU and recipe is replaced; no check when that speed is unknown
 IMAGE = "runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu22.04"

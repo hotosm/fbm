@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 import numpy as np
+from numpy.typing import NDArray
 
 from vector_search.constants import GRID
 
@@ -17,7 +18,7 @@ class Group:
     mean: float  # of all its patches
 
 
-def group(rows: np.ndarray, scores: np.ndarray, limit_cells: int = 24) -> list[Group]:
+def group(rows: NDArray[np.int64], scores: NDArray[np.float32], limit_cells: int = 24) -> list[Group]:
     """`rows` are global patch rows (tile * GRID^2 + patch row * GRID + patch column) with their scores. Patches of the same tile whose
     cells touch (also diagonally) form a group. Groups come best score first."""
     per = GRID * GRID
@@ -31,7 +32,8 @@ def group(rows: np.ndarray, scores: np.ndarray, limit_cells: int = 24) -> list[G
     for start in sorted(by_cell, key=lambda c: -by_cell[c]):
         if start in seen:
             continue
-        stack, members = [start], []
+        stack: list[tuple[int, int, int]] = [start]
+        members: list[tuple[int, int, int]] = []
         seen.add(start)
         while stack:
             t, r, c = stack.pop()

@@ -8,27 +8,28 @@ machine and a model that was trained earlier go through the same code.
 
 from collections.abc import Sequence
 from dataclasses import replace
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 import numpy as np
+from numpy.typing import NDArray
 from postprocess_vector import DEFAULT, TUNABLE
 
 from .metrics import PanopticPool, summary
 from .preprocess import Label, TileXY
 from .runlog import RunLog
-from .validate import Score, Thresholds, tune
+from .validate import Score, Thresholds, Trial, tune
 
 TUNE_TILES = 3000  # tiles of the sample the settings are tuned on, and of the one they are checked on
 ROUNDS = 6  # rounds over the settings; they may end far from the defaults (a ViT-S model: footprint_interior 0.83, from 0.28)
 
 
 class Sample(NamedTuple):
-    maps: np.ndarray  # (tiles, 4, S, S) uint8, in shared memory
+    maps: NDArray[np.uint8]  # (tiles, 4, S, S), in shared memory
     labels: list[tuple[Sequence[Label], TileXY]]  # of each tile, and its coordinates
-    weights: np.ndarray  # (tiles,) float, the weight of the tile's project
+    weights: NDArray[np.float64]  # (tiles,) the weight of the tile's project
 
 
-def draw_samples(tiles: int, count: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
+def draw_samples(tiles: int, count: int, seed: int) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
     """Positions, ascending, of two samples of `count` tiles out of `tiles` that share none (fewer when the split is small)."""
     order = np.random.default_rng(seed).permutation(tiles)
     count = min(count, tiles // 2)
@@ -39,7 +40,7 @@ def defaults() -> Thresholds:
     return {name: getattr(DEFAULT, name) for name in TUNABLE}
 
 
-def tune_weighted(sample: Sample, procs: int, log: RunLog) -> tuple[Thresholds, Score, list[dict[str, Any]]]:
+def tune_weighted(sample: Sample, procs: int, log: RunLog) -> tuple[Thresholds, Score, list[Trial]]:
     """The settings with the best weighted panoptic quality on the sample, their score, and every setting tried with its score."""
     with PanopticPool(sample.maps, procs) as pool:
 

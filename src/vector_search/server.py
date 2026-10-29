@@ -13,15 +13,41 @@ import asyncio
 import os
 import time
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypedDict
 
 import numpy as np
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from numpy.typing import NDArray
 from pydantic import BaseModel, Field
 
 from vector_search.group import Group, group
 from vector_search.index import PatchId, PatchIndex
+
+
+class GroupResult(TypedDict):
+    project: int
+    x: int
+    y: int
+    cells: list[list[int]]  # (patch row, patch column), best first
+    cell_scores: list[float]
+    best: list[int]
+    score: float
+    logit: float
+    mean_logit: float
+    osm_id: int  # of the building under the best patch, 0 for none
+    label_cover: float
+
+
+class Took(TypedDict):
+    fit: int  # ms
+    score: int
+    total: int
+
+
+class SearchResponse(TypedDict):
+    groups: list[GroupResult]
+    took_ms: Took
 
 
 class PatchModel(BaseModel):
@@ -50,14 +76,14 @@ def create_app(index: PatchIndex, cors: list[str]) -> FastAPI:
     app = FastAPI(title="HOT vector search")
     app.add_middleware(CORSMiddleware, allow_origins=cors, allow_methods=["*"], allow_headers=["*"], max_age=600)
 
-    def rows_of(items: list[PatchModel]) -> np.ndarray:
+    def rows_of(items: list[PatchModel]) -> NDArray[np.int64]:
         try:
             return np.array([index.row(PatchId(p.project, p.x, p.y, p.row, p.col)) for p in items], np.int64)
         except KeyError as e:
             raise HTTPException(404, str(e)) from e
 
     @app.get("/api/meta")
-    def meta() -> dict:
+    def meta() -> dict[str, object]:
         return {
             **index.meta,
             "labels": index.labeled is not None,
@@ -66,14 +92,14 @@ def create_app(index: PatchIndex, cors: list[str]) -> FastAPI:
         }
 
     @app.post("/api/search")
-    async def search(req: SearchRequest) -> dict:
+    async def search(req: SearchRequest) -> SearchResponse:
         if not req.positives:
             raise HTTPException(400, "mark at least one positive patch")
         pos, neg = rows_of(req.positives), rows_of(req.negatives)
         if req.labels != "all" and index.labeled is None:
             raise HTTPException(400, "this index has no label raster (python -m vector_search.labels)")
 
-        def work() -> dict:
+        def work() -> SearchResponse:
             t0 = time.perf_counter()
             w, b = index.fit(pos, neg)
             t1 = time.perf_counter()
@@ -84,7 +110,7 @@ def create_app(index: PatchIndex, cors: list[str]) -> FastAPI:
             groups = group(rows, logits)
             if req.hide_neighbours:
                 groups = [g for g in groups if not near_marked(g, marked)]
-            out = []
+            out: list[GroupResult] = []
             for g in groups[: req.k]:
                 t = index.tiles[g.tile]
                 osm_id, cover = index.building_at(g.tile * 1024 + g.best[0] * 32 + g.best[1])
@@ -103,7 +129,7 @@ def create_app(index: PatchIndex, cors: list[str]) -> FastAPI:
                         "label_cover": cover,
                     }
                 )
-            took = {"fit": round((t1 - t0) * 1000), "score": round((t2 - t1) * 1000), "total": round((time.perf_counter() - t0) * 1000)}
+            took: Took = {"fit": round((t1 - t0) * 1000), "score": round((t2 - t1) * 1000), "total": round((time.perf_counter() - t0) * 1000)}
             return {"groups": out, "took_ms": took}
 
         return await asyncio.get_running_loop().run_in_executor(index.worker, work)

@@ -5,7 +5,7 @@ import resource
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Protocol
 
 import torch
 
@@ -50,8 +50,17 @@ def host_stats(device: torch.device) -> dict[str, float]:
     return stats
 
 
-def system_info(cfg: Config, device: torch.device) -> dict[str, Any]:
-    info: dict[str, Any] = {
+class _DeviceProperties(Protocol):
+    name: str
+    total_memory: int
+
+
+def _properties() -> _DeviceProperties:
+    return torch.cuda.get_device_properties(0)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # torch's stub returns Unknown
+
+
+def system_info(cfg: Config, device: torch.device) -> dict[str, str | float | None]:
+    info: dict[str, str | float | None] = {
         "torch": torch.__version__,
         "device": str(device),
         "cpu_count": os.cpu_count(),
@@ -66,7 +75,7 @@ def system_info(cfg: Config, device: torch.device) -> dict[str, Any]:
     except (ValueError, OSError, AttributeError):
         pass
     if device.type == "cuda":
-        props = torch.cuda.get_device_properties(0)
+        props = _properties()
         info.update(
             gpu=props.name,
             gpu_mem_gb=round(props.total_memory / 2**30, 1),

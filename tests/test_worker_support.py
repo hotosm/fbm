@@ -1,4 +1,6 @@
 import json
+from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 import torch
@@ -9,41 +11,48 @@ from hot_worker.runlog import RunLog
 from torch import nn
 
 
-def test_the_defaults_of_the_command_line_are_those_of_the_config():
+def test_the_defaults_of_the_command_line_are_those_of_the_config() -> None:
     cfg = parse_args(["some/dataset"])
     assert cfg == Config(dataset="some/dataset", procs=cfg.procs)
     assert cfg.grid == 32 and cfg.torch_device.type in ("cpu", "cuda")
 
 
-def test_the_defaults_are_the_recipe_of_the_best_model():
+def test_the_defaults_are_the_recipe_of_the_best_model() -> None:
     cfg = parse_args(["d"])
     assert (cfg.schedule, cfg.lr, cfg.ignore, cfg.train_split) == ("cosine", 1e-3, True, "train+validation+test")
     assert cfg.context == "LundAISociety/hot-building-segmentation-highres"
 
 
-def test_none_and_no_turn_the_defaults_off():
+def test_none_and_no_turn_the_defaults_off() -> None:
     cfg = parse_args(["d", "--context", "none", "--revision", "None", "--no-ignore"])
     assert (cfg.context, cfg.revision, cfg.ignore) == (None, None, False)
 
 
-def test_the_command_line_sets_the_config():
+def test_the_command_line_sets_the_config() -> None:
     cfg = parse_args(["d", "--epochs", "3", "--img-size", "256", "--resume", "--out", "somewhere", "--lambda-border", "1.5"])
     assert (cfg.epochs, cfg.img_size, cfg.resume, cfg.lambda_border) == (3, 256, True, 1.5)
     assert str(cfg.out) == "somewhere" and cfg.grid == 16
 
 
-@pytest.mark.parametrize("change", [{"schedule": "linear"}, {"warmup_steps": -1}, {"min_lr": 1e-2}])
-def test_a_schedule_that_makes_no_sense_is_refused(change):
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda: Config(dataset="d", schedule="linear"),
+        lambda: Config(dataset="d", warmup_steps=-1),
+        lambda: Config(dataset="d", min_lr=1e-2),
+    ],
+)
+def test_a_schedule_that_makes_no_sense_is_refused(change: Callable[[], Config]) -> None:
     with pytest.raises(ValueError, match="schedule"):
-        Config(dataset="d", **change)
+        change()
 
 
-def test_an_image_size_that_is_not_a_multiple_of_the_patch_size_is_refused():
+def test_an_image_size_that_is_not_a_multiple_of_the_patch_size_is_refused() -> None:
     with pytest.raises(ValueError, match="divisible"):
         Config(dataset="d", img_size=100)
 
 
-def test_the_log_writes_one_json_line_per_measurement(tmp_path):
+def test_the_log_writes_one_json_line_per_measurement(tmp_path: Path) -> None:
     log = RunLog(tmp_path)
     log.perf(kind="train", step=50)
     log.perf(kind="epoch", epoch=1)
@@ -51,18 +60,18 @@ def test_the_log_writes_one_json_line_per_measurement(tmp_path):
     assert [line["kind"] for line in lines] == ["train", "epoch"] and all("t" in line for line in lines)
 
 
-def test_the_machine_stats_are_empty_or_numbers_on_a_cpu():
+def test_the_machine_stats_are_empty_or_numbers_on_a_cpu() -> None:
     cpu = torch.device("cpu")
     assert gpu_stats(cpu) == {}
     assert {"load1", "main_rss_mb"} <= host_stats(cpu).keys()
     assert memory_limit() > 1 << 20
 
 
-def test_a_saved_epoch_can_be_resumed(tmp_path):
+def test_a_saved_epoch_can_be_resumed(tmp_path: Path) -> None:
     model = nn.Linear(3, 2)
     optimizer = torch.optim.Adam(model.parameters())
     model(torch.ones(1, 3)).sum().backward()
-    optimizer.step()
+    optimizer.step()  # pyright: ignore[reportUnknownMemberType]  # torch types Optimizer.step's closure as Unknown
     history = History(train_loss=[3.0], val_loss=[2.5], val_pq=[0.1], samples_per_s=[10.0])
     save_epoch(tmp_path, 1, model, optimizer, history, best={"epoch": 1, "val_loss": 2.5}, step=1734)
     assert {p.name for p in tmp_path.iterdir()} == {
@@ -75,7 +84,7 @@ def test_a_saved_epoch_can_be_resumed(tmp_path):
     assert all(torch.equal(a, b) for a, b in zip(model.parameters(), fresh.parameters(), strict=True))
 
 
-def test_an_epoch_that_is_not_the_best_leaves_the_best_files_alone(tmp_path):
+def test_an_epoch_that_is_not_the_best_leaves_the_best_files_alone(tmp_path: Path) -> None:
     model = nn.Linear(3, 2)
     optimizer = torch.optim.Adam(model.parameters())
     save_epoch(tmp_path, 2, model, optimizer, History(), best=None, step=0)
@@ -83,19 +92,19 @@ def test_an_epoch_that_is_not_the_best_leaves_the_best_files_alone(tmp_path):
     assert (tmp_path / "epoch2.pt").exists() and (tmp_path / "resume.pt").exists()
 
 
-def test_a_loss_history_from_before_the_schedule_is_read(tmp_path):
+def test_a_loss_history_from_before_the_schedule_is_read(tmp_path: Path) -> None:
     (tmp_path / "loss_history.json").write_text(json.dumps({"train_loss": [1.0], "val_loss": [2.0], "val_pq": [0.5], "samples_per_s": [9.0]}))
     assert History.read(tmp_path / "loss_history.json").lr == []
 
 
 @pytest.mark.parametrize("flag", ["--profile", "--no-image-skips", "--val-frac", "--pq-thresh"])
-def test_a_flag_that_was_removed_is_refused(flag, capsys):
+def test_a_flag_that_was_removed_is_refused(flag: str, capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
         parse_args(["d", flag])
     assert "unrecognized arguments" in capsys.readouterr().err
 
 
-def test_the_config_can_be_read_without_torch():
+def test_the_config_can_be_read_without_torch() -> None:
     import subprocess
     import sys
 
@@ -103,7 +112,7 @@ def test_the_config_can_be_read_without_torch():
     assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0
 
 
-def test_every_flag_has_a_help_and_the_help_can_be_printed(capsys):
+def test_every_flag_has_a_help_and_the_help_can_be_printed(capsys: pytest.CaptureFixture[str]) -> None:
     from dataclasses import fields
 
     assert all("help" in f.metadata for f in fields(Config))

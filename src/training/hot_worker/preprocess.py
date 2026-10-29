@@ -23,11 +23,12 @@ ignore areas.
 import math
 from collections.abc import Collection, Hashable, Iterable, Mapping, Sequence
 from itertools import chain
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, NotRequired, TypedDict
 
 import cv2
 import numpy as np
 import shapely
+from numpy.typing import NDArray
 from shapely.geometry.base import BaseGeometry
 
 if TYPE_CHECKING:
@@ -36,7 +37,15 @@ if TYPE_CHECKING:
 Z = 19  # z19 slippy-map tiles, as in pipeline.tile
 EPS_PX = 1e-3  # a ring segment within this of a cut segment is the cut, not an outline
 
-type Label = Mapping[str, Any]  # a row of the `labels` column: `geometry` is WKB in lon/lat
+
+
+class Label(TypedDict):
+    """A row of the `labels` column."""
+
+    geometry: bytes  # WKB in lon/lat
+    osm_id: NotRequired[int | None]
+
+
 type TileXY = tuple[int, int]
 type Transform = tuple[float, float, float, float, float, float]  # (a, b, c, d, ox, oy): pixel = [[a, b], [c, d]] @ (map - (ox, oy))
 
@@ -44,14 +53,14 @@ type Transform = tuple[float, float, float, float, float, float]  # (a, b, c, d,
 class Rings(NamedTuple):
     """Buildings as closed exterior rings in pixels: ring i is coords[offsets[i]:offsets[i + 1]]."""
 
-    coords: np.ndarray  # (N, 2) float64
-    offsets: np.ndarray  # (R + 1,) int64
+    coords: NDArray[np.float64]  # (N, 2)
+    offsets: NDArray[np.int64]  # (R + 1,)
 
 
 # --- the images
 
 
-def decode_image(data: bytes, size: int) -> np.ndarray:
+def decode_image(data: bytes, size: int) -> NDArray[np.uint8]:
     """A JPEG or PNG -> (size, size, 3) uint8 RGB."""
     decoded = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if decoded is None:
@@ -59,7 +68,7 @@ def decode_image(data: bytes, size: int) -> np.ndarray:
     image = cv2.cvtColor(decoded, cv2.COLOR_BGR2RGB)
     if image.shape[:2] != (size, size):
         image = cv2.resize(image, (size, size), interpolation=cv2.INTER_LINEAR)
-    return image
+    return image  # pyright: ignore[reportReturnType]  # cv2 types its images as MatLike, whatever the dtype
 
 
 def _tile_grid(window: "Window") -> tuple[list[TileXY], tuple[int, int], tuple[int, int]]:
@@ -69,7 +78,7 @@ def _tile_grid(window: "Window") -> tuple[list[TileXY], tuple[int, int], tuple[i
     return needed, (x0, y0), (max(x for x, _ in needed) - x0 + 1, max(y for _, y in needed) - y0 + 1)
 
 
-def _to_canvas(window: "Window", size: int, origin: tuple[int, int], per_tile: int) -> np.ndarray:
+def _to_canvas(window: "Window", size: int, origin: tuple[int, int], per_tile: int) -> NDArray[np.float64]:
     """The 2 x 3 matrix for cv2.warpAffine(..., WARP_INVERSE_MAP) that takes output pixel (i, j) to the canvas whose pixel
     (0, 0) is the corner of tile `origin` and which has `per_tile` pixels per tile. OpenCV puts pixel centres at integers."""
     linear, offset = window.to_map(size)
@@ -77,7 +86,7 @@ def _to_canvas(window: "Window", size: int, origin: tuple[int, int], per_tile: i
     return np.concatenate([per_tile * linear, shift[:, None]], 1)
 
 
-def render_image(window: "Window", images: Mapping[TileXY, np.ndarray], size: int, per_tile: int) -> np.ndarray:
+def render_image(window: "Window", images: Mapping[TileXY, NDArray[np.uint8]], size: int, per_tile: int) -> NDArray[np.uint8]:
     """What the window sees: (size, size, 3) uint8, black where there is no tile.
 
     `images` has the tiles that exist, each (per_tile, per_tile, 3). The tiles are put side by side on a canvas, and the
@@ -89,7 +98,7 @@ def render_image(window: "Window", images: Mapping[TileXY, np.ndarray], size: in
         if (x, y) in needed:
             canvas[(y - y0) * per_tile : (y - y0 + 1) * per_tile, (x - x0) * per_tile : (x - x0 + 1) * per_tile] = image
     matrix = _to_canvas(window, size, (x0, y0), per_tile)
-    return cv2.warpAffine(canvas, matrix, (size, size), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderValue=(0, 0, 0))
+    return cv2.warpAffine(canvas, matrix, (size, size), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderValue=(0, 0, 0))  # pyright: ignore[reportReturnType]  # cv2 types its images as MatLike, whatever the dtype
 
 
 # --- lon/lat, the map and the pixels of a window
@@ -103,7 +112,7 @@ def tile_lat(y: float) -> float:
     return math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * y / 2**Z))))
 
 
-def lonlat_to_map(coords: np.ndarray) -> np.ndarray:
+def lonlat_to_map(coords: NDArray[np.float64]) -> NDArray[np.float64]:
     """(N, 2) lon/lat in degrees -> (N, 2) map coordinates in tile units at zoom Z (web mercator)."""
     lon, lat = coords[:, 0], np.radians(coords[:, 1])
     return np.stack([(lon + 180) / 360 * 2**Z, (1 - np.arcsinh(np.tan(lat)) / np.pi) / 2 * 2**Z], 1)
@@ -116,7 +125,7 @@ def window_transform(window: "Window", size: int) -> Transform:
     return float(a), float(b), float(c), float(d), float(offset[0]), float(offset[1])
 
 
-def map_to_pixels(points: np.ndarray, transform: Transform) -> np.ndarray:
+def map_to_pixels(points: NDArray[np.float64], transform: Transform) -> NDArray[np.float64]:
     """(N, 2) map coordinates -> pixels. Not `(points - offset) @ inverse.T`: a matrix product can round two equal rows
     differently, depending on where they are in the array, and then the first and the last point of a ring are no longer the same."""
     a, b, c, d, ox, oy = transform
@@ -124,12 +133,12 @@ def map_to_pixels(points: np.ndarray, transform: Transform) -> np.ndarray:
     return np.stack([a * x + b * y, c * x + d * y], 1)
 
 
-def to_pixels(coords: np.ndarray, window: "Window", size: int) -> np.ndarray:
+def to_pixels(coords: NDArray[np.float64], window: "Window", size: int) -> NDArray[np.float64]:
     """(N, 2) lon/lat -> (N, 2) pixels of the window's image."""
     return map_to_pixels(lonlat_to_map(coords), window_transform(window, size))
 
 
-def geometry_to_pixels(geometry: Any, window: "Window", size: int) -> Any:
+def geometry_to_pixels[G: (BaseGeometry, NDArray[np.object_])](geometry: G, window: "Window", size: int) -> G:
     """A geometry in lon/lat, or an array of them (moved in one go), in the pixels of the window's image."""
     return shapely.transform(geometry, lambda coords: to_pixels(coords, window, size))
 
@@ -137,7 +146,7 @@ def geometry_to_pixels(geometry: Any, window: "Window", size: int) -> Any:
 # --- what a window sees
 
 
-def seen_pixels(window: "Window", present: Collection[TileXY], size: int) -> np.ndarray:
+def seen_pixels(window: "Window", present: Collection[TileXY], size: int) -> NDArray[np.bool_]:
     """(size, size) bool: the pixels of the window's image that fall on one of the `present` tiles."""
     needed, (x0, y0), (columns, rows) = _tile_grid(window)
     grid = np.zeros((rows, columns), np.uint8)
@@ -148,15 +157,15 @@ def seen_pixels(window: "Window", present: Collection[TileXY], size: int) -> np.
     return cv2.warpAffine(grid, matrix, (size, size), flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP, borderValue=0).astype(bool)
 
 
-def image_edge(size: int) -> np.ndarray:
+def image_edge(size: int) -> NDArray[np.float64]:
     """(4, 4) the sides of the image as segments [x0, y0, x1, y1]."""
     return np.array([[0, 0, size, 0], [size, 0, size, size], [size, size, 0, size], [0, size, 0, 0]], np.float64)
 
 
-def cut_segments(window: "Window", present: Collection[TileXY], size: int) -> np.ndarray:
+def cut_segments(window: "Window", present: Collection[TileXY], size: int) -> NDArray[np.float64]:
     """(M, 4) segments in pixels where the labels end: the sides of the image, and the edge of what the window sees, which
     is the sides between a tile that it sees and one that it does not."""
-    sides = []
+    sides: list[tuple[int, int, int, int]] = []
     for x, y in window.tiles():
         if (x, y) in present:
             for (nx, ny), side in (
@@ -173,7 +182,7 @@ def cut_segments(window: "Window", present: Collection[TileXY], size: int) -> np
     return np.concatenate([image_edge(size), ends])
 
 
-def paint(polygons: Iterable[BaseGeometry], size: int) -> np.ndarray:
+def paint(polygons: Iterable[BaseGeometry], size: int) -> NDArray[np.bool_]:
     """(size, size) bool: the pixels inside one of `polygons` (in pixels of the image, centres at i + .5), with their holes
     filled; cv2 counts the pixels on the outline too, so an area comes out up to a pixel larger, which is the safe side."""
     out = np.zeros((size, size), np.uint8)
@@ -188,7 +197,7 @@ def paint(polygons: Iterable[BaseGeometry], size: int) -> np.ndarray:
     return out.astype(bool)
 
 
-def valid_mask(window: "Window", present: Collection[TileXY], size: int, ignore: Sequence[bytes] = (), ignore_weight: float = 1.0) -> np.ndarray:
+def valid_mask(window: "Window", present: Collection[TileXY], size: int, ignore: Sequence[bytes] = (), ignore_weight: float = 1.0) -> NDArray[np.float32]:
     """(size, size) float32, each pixel's share of the loss: 1 where the window sees one of the `present` tiles, 0 elsewhere, and
     `ignore_weight` of that in the `ignore` areas (WKB polygons in lon/lat)."""
     valid = seen_pixels(window, present, size).astype(np.float32)
@@ -210,7 +219,7 @@ def label_geometries(labels: Sequence[Label] | None, tile: TileXY) -> list[tuple
     labels = labels or []
     geometries = shapely.from_wkb([label["geometry"] for label in labels])
     return [
-        (label["osm_id"] if (label.get("osm_id") or 0) > 0 else (tile, i), geometry)
+        (osm_id if (osm_id := label.get("osm_id") or 0) > 0 else (tile, i), geometry)
         for i, (label, geometry) in enumerate(zip(labels, geometries, strict=True))
     ]
 
@@ -224,7 +233,7 @@ def join_pieces(pieces: Iterable[tuple[Hashable, BaseGeometry]]) -> list[BaseGeo
     return [parts[0] if len(parts) == 1 else shapely.union_all(parts) for parts in by_identity.values()]
 
 
-def filled_polygons(geometries: Sequence[shapely.Geometry] | np.ndarray) -> np.ndarray:
+def filled_polygons(geometries: Sequence[shapely.Geometry] | NDArray[np.object_]) -> NDArray[np.object_]:
     """The polygons of the geometries without their holes, in order: a building is its outer ring. An invalid geometry is
     mended with buffer(0) first; the parts that are no polygon, or have no area, are left out."""
     geometries = np.array(geometries, dtype=object)
@@ -234,13 +243,14 @@ def filled_polygons(geometries: Sequence[shapely.Geometry] | np.ndarray) -> np.n
     if invalid.any():
         geometries[invalid] = shapely.buffer(geometries[invalid], 0)
     parts = shapely.get_parts(geometries)
-    parts = parts[(shapely.get_type_id(parts) == shapely.GeometryType.POLYGON) & ~shapely.is_empty(parts) & (shapely.area(parts) > 0)]
-    return np.asarray(shapely.polygons(shapely.get_exterior_ring(parts)), dtype=object)
+    kinds, areas = shapely.get_type_id(parts), shapely.area(parts)  # pyright: ignore[reportUnknownMemberType]  # shapely's overloads take untyped **kwargs
+    parts = parts[(kinds == shapely.GeometryType.POLYGON) & ~shapely.is_empty(parts) & (areas > 0)]
+    return np.asarray(shapely.polygons(shapely.get_exterior_ring(parts)), dtype=object)  # pyright: ignore[reportUnknownMemberType]  # same
 
 
-def rings_of(polygons: Sequence[shapely.Polygon] | np.ndarray) -> Rings:
+def rings_of(polygons: Sequence[shapely.Polygon] | NDArray[np.object_]) -> Rings:
     """The exterior rings of `polygons` as flat arrays."""
-    exteriors = shapely.get_exterior_ring(np.array(polygons, dtype=object))
+    exteriors = shapely.get_exterior_ring(np.array(polygons, dtype=object))  # pyright: ignore[reportUnknownMemberType]  # same
     coords, index = shapely.get_coordinates(exteriors, return_index=True)
     offsets = np.zeros(len(exteriors) + 1, np.int64)
     offsets[1:] = np.cumsum(np.bincount(index, minlength=len(exteriors)))
@@ -268,7 +278,7 @@ def window_rings(buildings: Sequence[BaseGeometry], window: "Window", size: int,
         corners = np.array([[-reach, -reach], [size + reach, -reach], [-reach, size + reach], [size + reach, size + reach]])
         (x_lo, y_lo), (x_hi, y_hi) = (corners @ linear.T + offset).min(0), (corners @ linear.T + offset).max(0)
         lon_lo, lon_hi, lat_lo, lat_hi = tile_lon(x_lo), tile_lon(x_hi), tile_lat(y_hi), tile_lat(y_lo)  # y grows to the south
-        bounds = shapely.bounds(geometries)
+        bounds = shapely.bounds(geometries)  # pyright: ignore[reportUnknownMemberType]  # same
         near = (bounds[:, 0] <= lon_hi) & (bounds[:, 2] >= lon_lo) & (bounds[:, 1] <= lat_hi) & (bounds[:, 3] >= lat_lo)
         geometries = geometry_to_pixels(geometries[near], window, size)
     return rings_of(filled_polygons(geometries))
@@ -279,19 +289,19 @@ def window_rings(buildings: Sequence[BaseGeometry], window: "Window", size: int,
 
 def window_targets(
     window: "Window", labels: Mapping[TileXY, Sequence[Label] | None], size: int, border_radius: float, interior_margin: float
-) -> np.ndarray:
+) -> NDArray[np.uint8]:
     """The target maps of a window, (4, size, size) uint8, from the labels of the tiles it sees (by tile)."""
     buildings = join_pieces(chain.from_iterable(label_geometries(tile_labels, tile) for tile, tile_labels in labels.items()))
     rings = window_rings(buildings, window, size, math.ceil(border_radius) + 3)  # 2 px more than the reach of the border, to be sure
     return rasterise(rings, cut_segments(window, labels.keys(), size), size, border_radius, interior_margin)
 
 
-def tile_targets(labels: Sequence[Label] | None, tile_xy: TileXY, size: int, border_radius: float, interior_margin: float) -> np.ndarray:
+def tile_targets(labels: Sequence[Label] | None, tile_xy: TileXY, size: int, border_radius: float, interior_margin: float) -> NDArray[np.uint8]:
     """The target maps of a tile as it is stored: (4, size, size) uint8, interior, border and the two vector maps, as 0..255."""
     return rasterise(rings_of(pixel_polygons(labels, tile_xy, size)), image_edge(size), size, border_radius, interior_margin)
 
 
-def rasterise(rings: Rings, cut: np.ndarray, size: int, border_radius: float, interior_margin: float) -> np.ndarray:
+def rasterise(rings: Rings, cut: NDArray[np.float64], size: int, border_radius: float, interior_margin: float) -> NDArray[np.uint8]:
     """The target maps of buildings given as rings in pixels: (4, size, size) uint8, interior, border and the two vector maps.
     `cut` (M, 4) are the segments where an outline does not count, because the labels were cut there and the building goes on."""
     cut = np.asarray(cut, np.float64).reshape(-1, 4)
@@ -307,7 +317,7 @@ def rasterise(rings: Rings, cut: np.ndarray, size: int, border_radius: float, in
         if window is None:
             continue
         rows, cols = window
-        xs, ys = np.meshgrid(np.arange(cols.start, cols.stop) + 0.5, np.arange(rows.start, rows.stop) + 0.5)
+        xs, ys = np.meshgrid(np.arange(int(cols.start), int(cols.stop)) + 0.5, np.arange(int(rows.start), int(rows.stop)) + 0.5)
         building = shapely.Polygon(ring)
         shapely.prepare(building)
         outline = building.exterior if strip is None else building.exterior.difference(strip)
@@ -323,7 +333,7 @@ def rasterise(rings: Rings, cut: np.ndarray, size: int, border_radius: float, in
     return np.rint(maps * 255).astype(np.uint8)
 
 
-def _window(ring: np.ndarray, margin: int, size: int) -> tuple[slice, slice] | None:
+def _window(ring: NDArray[np.float64], margin: int, size: int) -> tuple[slice, slice] | None:
     """Rows and columns around a building that its outline can change; None if they are outside the image."""
     (x_lo, y_lo), (x_hi, y_hi) = ring.min(0), ring.max(0)
     cols = slice(max(int(x_lo) - margin, 0), min(int(x_hi) + margin + 1, size))
@@ -333,14 +343,14 @@ def _window(ring: np.ndarray, margin: int, size: int) -> tuple[slice, slice] | N
     return rows, cols
 
 
-def _segments(lines: BaseGeometry) -> np.ndarray:
+def _segments(lines: BaseGeometry) -> NDArray[np.float64]:
     """(K, 4) the segments [x0, y0, x1, y1] of a (multi)line string."""
     coords, index = shapely.get_coordinates(shapely.get_parts(lines), return_index=True)
     same = index[:-1] == index[1:]
     return np.concatenate([coords[:-1][same], coords[1:][same]], 1)
 
 
-def _distance(x: np.ndarray, y: np.ndarray, segments: np.ndarray) -> np.ndarray:
+def _distance(x: NDArray[np.floating], y: NDArray[np.floating], segments: NDArray[np.float64]) -> NDArray[np.float64]:
     """The distance of each point to the nearest of `segments` (inf without any), with GEOS's point-to-segment formula, as
     shapely.distance computes it, but without making a point for every pixel."""
     best = np.full(len(x), np.inf)
@@ -361,13 +371,13 @@ def _distance(x: np.ndarray, y: np.ndarray, segments: np.ndarray) -> np.ndarray:
 
 
 def _point_to_centre(
-    depth: np.ndarray,
-    vector: np.ndarray,
+    depth: NDArray[np.float32],
+    vector: NDArray[np.float32],
     window: tuple[slice, slice],
-    xs: np.ndarray,
-    ys: np.ndarray,
-    inside: np.ndarray,
-    distance: np.ndarray,
+    xs: NDArray[np.floating],
+    ys: NDArray[np.floating],
+    inside: NDArray[np.bool_],
+    distance: NDArray[np.float64],
 ) -> None:
     """Write the vector towards this building's centre into `vector`, where the pixel is deeper in it than in any building before."""
     shape = xs.shape

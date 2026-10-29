@@ -9,9 +9,9 @@ config.json, system.json, perf.jsonl  the settings, the machine, and measurement
 
 import json
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
 import torch
 from torch import nn
@@ -22,24 +22,24 @@ from .runlog import RunLog
 
 @dataclass
 class History:
-    train_loss: list[float] = field(default_factory=list)
-    val_loss: list[float] = field(default_factory=list)
-    val_pq: list[float] = field(default_factory=list)
-    samples_per_s: list[float] = field(default_factory=list)
-    lr: list[float] = field(default_factory=list)  # at the end of each epoch
+    train_loss: list[float] = field(default_factory=list[float])
+    val_loss: list[float] = field(default_factory=list[float])
+    val_pq: list[float] = field(default_factory=list[float])
+    samples_per_s: list[float] = field(default_factory=list[float])
+    lr: list[float] = field(default_factory=list[float])  # at the end of each epoch
 
     @classmethod
     def read(cls, path: Path) -> "History":
         return cls(**json.loads(path.read_text()))
 
 
-def write_json(path: Path, data: Any) -> None:
+def write_json(path: Path, data: object) -> None:
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(json.dumps(data, indent=1, default=str))
     os.replace(temporary, path)  # a run that is killed while writing leaves the old file, not half of a new one
 
 
-def save(obj: Any, path: Path) -> None:
+def save(obj: object, path: Path) -> None:
     """torch.save, whole or not at all."""
     temporary = path.with_name(path.name + ".tmp")
     torch.save(obj, temporary)
@@ -52,7 +52,7 @@ def save_epoch(
     decoder: nn.Module,
     optimizer: torch.optim.Optimizer,
     history: History,
-    best: dict[str, Any] | None,
+    best: Mapping[str, object] | None,
     step: int,
 ) -> None:
     """Write the files of a finished epoch. `best` is the metrics.json of the epoch if it has the lowest validation loss so far;

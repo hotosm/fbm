@@ -11,6 +11,7 @@ Arrays are indexed [..., row, column], with x to the right and y down.
 """
 
 import numpy as np
+from numpy.typing import NDArray
 
 from predictions.model import Prediction, PredictionModel
 
@@ -23,7 +24,7 @@ TRANSFORMS: dict[int, tuple[tuple[int, bool], ...]] = {
 }
 
 
-def _turn(a: np.ndarray, k: int, vector: tuple[int, int] | None = None) -> np.ndarray:
+def _turn[T: (np.uint8, np.float32)](a: NDArray[T], k: int, vector: tuple[int, int] | None = None) -> NDArray[T]:
     """`a` (..., H, W) turned by k quarter turns counter-clockwise as np.rot90 does; with `vector`, the x and y maps (along
     axis 1, as decoded vectors) are turned with it: a quarter turn takes (x, y) to (y, -x)."""
     a = np.rot90(a, k, axes=(-2, -1))
@@ -34,7 +35,7 @@ def _turn(a: np.ndarray, k: int, vector: tuple[int, int] | None = None) -> np.nd
     return a
 
 
-def _mirror(a: np.ndarray, vector: tuple[int, int] | None = None) -> np.ndarray:
+def _mirror[T: (np.uint8, np.float32)](a: NDArray[T], vector: tuple[int, int] | None = None) -> NDArray[T]:
     """`a` (..., H, W) mirrored left to right; with `vector`, the x map (along axis 1) is negated."""
     a = np.flip(a, -1)
     if vector is not None:
@@ -43,28 +44,28 @@ def _mirror(a: np.ndarray, vector: tuple[int, int] | None = None) -> np.ndarray:
     return a
 
 
-def forward(tiles: np.ndarray, k: int, mirrored: bool) -> np.ndarray:
+def forward(tiles: NDArray[np.uint8], k: int, mirrored: bool) -> NDArray[np.uint8]:
     """The copy of (B, H, W, 3) tiles: mirrored, then turned."""
     t = np.moveaxis(tiles, -1, 1)  # the image axes last, as for the maps
     t = _turn(_mirror(t) if mirrored else t, k)
     return np.ascontiguousarray(np.moveaxis(t, 1, -1))
 
 
-def back(maps: np.ndarray, k: int, mirrored: bool, vector: tuple[int, int] | None = None) -> np.ndarray:
+def back[T: (np.uint8, np.float32)](maps: NDArray[T], k: int, mirrored: bool, vector: tuple[int, int] | None = None) -> NDArray[T]:
     """(B, ..., H, W) maps of a copy, turned back to the tiles: turned by -k, then mirrored."""
     maps = _turn(maps, -k, vector)
     return _mirror(maps, vector) if mirrored else maps
 
 
-def predict(model: PredictionModel, tiles: np.ndarray, n: int) -> Prediction:
+def predict(model: PredictionModel, tiles: NDArray[np.uint8], n: int) -> Prediction:
     """`model.predict` of (B, SIZE, SIZE, 3) tiles, averaged over the N copies of `TRANSFORMS`."""
     if n not in TRANSFORMS:
         raise ValueError(f"tta must be one of {sorted(TRANSFORMS)}, not {n}")
     if n == 1:
         return model.predict(tiles)
-    channels: dict[str, np.ndarray] = {}
-    work: np.ndarray | None = None
-    dtype = None
+    channels: dict[str, NDArray[np.float32]] = {}
+    work: NDArray[np.floating] | None = None
+    dtype: np.dtype[np.uint8 | np.float16 | np.float32] | None = None
     for k, mirrored in TRANSFORMS[n]:
         p = model.predict(forward(tiles, k, mirrored))
         for name, c in p.channels.items():
@@ -81,4 +82,4 @@ def predict(model: PredictionModel, tiles: np.ndarray, n: int) -> Prediction:
     if model.vector_work is not None:
         work[:, list(model.vector_work)] = (work[:, list(model.vector_work)] + 1) / 2
     stored = np.clip(np.rint(work * 255), 0, 255) if dtype == np.uint8 else work
-    return Prediction({name: np.ascontiguousarray(c / n) for name, c in channels.items()}, np.ascontiguousarray(stored.astype(dtype)))
+    return Prediction({name: np.ascontiguousarray(c / n, np.float32) for name, c in channels.items()}, np.ascontiguousarray(stored.astype(dtype)))

@@ -71,7 +71,8 @@ def lut_of(look: Look) -> Tensor:
 
 def read_cube(path: Path) -> Tensor:
     """A `.cube` file (the 3D LUT format of Adobe and Resolve) as a cube (3, LUT_SIZE, LUT_SIZE, LUT_SIZE) of colours in [0, 1]."""
-    size, rows = 0, []
+    size = 0
+    rows: list[list[float]] = []
     for line in path.read_text().splitlines():
         line = line.split("#", 1)[0].strip()
         if line.startswith("LUT_3D_SIZE"):
@@ -107,6 +108,23 @@ def fill_black(x: Tensor, black: Tensor) -> Tensor:
     return torch.where(black, mean, x)
 
 
+# torch.fft is untyped: these give its functions their signatures
+def _fft2(x: Tensor) -> Tensor:
+    return torch.fft.fft2(x)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # torch.fft is untyped
+
+
+def _ifft2(x: Tensor) -> Tensor:
+    return torch.fft.ifft2(x)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # torch.fft is untyped
+
+
+def _fftshift(x: Tensor) -> Tensor:
+    return torch.fft.fftshift(x, dim=(-2, -1))  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # torch.fft is untyped
+
+
+def _ifftshift(x: Tensor) -> Tensor:
+    return torch.fft.ifftshift(x, dim=(-2, -1))  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # torch.fft is untyped
+
+
 def fourier_style(x: Tensor, reference: Tensor, beta: float, amount: Tensor) -> Tensor:
     """The colour and light of `reference` in `x`, both (B, 3, H, W) in [0, 1].
 
@@ -115,9 +133,9 @@ def fourier_style(x: Tensor, reference: Tensor, beta: float, amount: Tensor) -> 
     more than MAX_RATIO times larger or smaller than it was, so a reference that is very different (much brighter, another
     colour altogether) still changes the image only by a moderate amount.
     """
-    spectrum, other = torch.fft.fft2(x), torch.fft.fft2(reference)
-    amplitude, phase = torch.fft.fftshift(spectrum.abs(), dim=(-2, -1)), spectrum.angle()
-    wanted = torch.fft.fftshift(other.abs(), dim=(-2, -1))
+    spectrum, other = _fft2(x), _fft2(reference)
+    amplitude, phase = _fftshift(spectrum.abs()), spectrum.angle()
+    wanted = _fftshift(other.abs())
     height, width = x.shape[-2:]
     reach = max(1, math.floor(beta * min(height, width)))
     rows, cols = slice(height // 2 - reach, height // 2 + reach + 1), slice(width // 2 - reach, width // 2 + reach + 1)
@@ -125,4 +143,4 @@ def fourier_style(x: Tensor, reference: Tensor, beta: float, amount: Tensor) -> 
     own = amplitude[..., rows, cols]
     wanted = own * (wanted[..., rows, cols] / own.clamp(min=1e-6)).clamp(1 / MAX_RATIO, MAX_RATIO)
     amplitude[..., rows, cols] = (1 - amount) * own + amount * wanted
-    return torch.fft.ifft2(torch.fft.ifftshift(amplitude, dim=(-2, -1)) * torch.exp(1j * phase)).real.clamp(0, 1)
+    return _ifft2(_ifftshift(amplitude) * torch.exp(1j * phase)).real.clamp(0, 1)

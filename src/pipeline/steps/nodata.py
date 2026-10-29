@@ -15,6 +15,7 @@ is not padding; tiles are never dropped. `info` has `padding` (that share of pad
 import cv2
 import numpy as np
 import shapely
+from numpy.typing import NDArray
 from rasterio.features import shapes
 from shapely.geometry import shape
 
@@ -28,7 +29,7 @@ MIN_PX_WHITE = 3000  # about 5% of a tile: white roofs at the edge of a tile are
 MIN_KEEP_M2 = 1.0
 
 
-def _on_border(core: np.ndarray, grown: np.ndarray, min_px: int) -> np.ndarray:
+def _on_border(core: NDArray[np.bool_], grown: NDArray[np.bool_], min_px: int) -> NDArray[np.bool_]:
     """The pixels of `grown` that are connected to a region of `core` of at least `min_px` pixels that touches the border."""
     _, regions, stats, _ = cv2.connectedComponentsWithStats(core.astype(np.uint8), connectivity=4)
     on_border = np.unique(np.concatenate([regions[0], regions[-1], regions[:, 0], regions[:, -1]]))
@@ -39,7 +40,7 @@ def _on_border(core: np.ndarray, grown: np.ndarray, min_px: int) -> np.ndarray:
     return np.isin(rim, np.unique(rim[np.isin(regions, seeds)]))
 
 
-def padding(image: np.ndarray) -> np.ndarray:
+def padding(image: NDArray[np.uint8]) -> NDArray[np.bool_]:
     """True on the black or white no-data padding of an HxWx3 tile (see the module docstring)."""
     brightest, darkest = image[..., :3].max(axis=2), image[..., :3].min(axis=2)
     black = _on_border(brightest <= BLACK, brightest <= RIM, MIN_PX)
@@ -47,16 +48,18 @@ def padding(image: np.ndarray) -> np.ndarray:
     return black | white
 
 
-def nodata(image: np.ndarray, buildings: list[Building], meta: TileMeta) -> StepResult:
+def nodata(image: NDArray[np.uint8], buildings: list[Building], meta: TileMeta) -> StepResult:
     """Pipeline step: cut the labels out of the tile's no-data padding (see the module docstring)."""
     pad = padding(image)
     share = float(pad.mean())
-    info: dict = {"padding": share, "cut": [], "removed": []}
+    cut: list[int] = []
+    removed: list[int] = []
+    info = {"padding": share, "cut": cut, "removed": removed}
     if not pad.any() or not buildings:
         return StepResult(buildings=buildings, confidence=1.0 - share, info=info)
     area = shapely.union_all([shape(g) for g, _ in shapes(pad.astype(np.uint8), mask=pad, transform=meta.transform)])
     m2 = 111_320 * np.cos(np.radians((meta.south + meta.north) / 2)) * 110_540  # square metres per square degree
-    kept = []
+    kept: list[Building] = []
     for b in buildings:
         if not b.geometry.intersects(area):
             kept.append(b)
@@ -68,8 +71,8 @@ def nodata(image: np.ndarray, buildings: list[Building], meta: TileMeta) -> Step
             else rest
         )
         if rest.is_empty or rest.area * m2 < MIN_KEEP_M2:
-            info["removed"].append(b.osm_id)
+            removed.append(b.osm_id)
         else:
-            info["cut"].append(b.osm_id)
+            cut.append(b.osm_id)
             kept.append(Building(b.osm_id, rest))
     return StepResult(buildings=kept, confidence=1.0 - share, info=info)

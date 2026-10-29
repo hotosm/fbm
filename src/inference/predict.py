@@ -23,8 +23,12 @@ import onnxruntime as ort
 import rasterio
 import shapely
 import shapely.affinity
+import shapely.wkb
+from shapely.geometry.base import BaseGeometry
+from numpy.typing import NDArray
 from PIL import Image
 from rasterio.crs import CRS
+from rasterio.errors import NotGeoreferencedWarning
 from rasterio.warp import transform as warp_points
 from rasterio.warp import transform_geom
 
@@ -37,10 +41,10 @@ CHIP = SIZE
 Z19_M = 2 * math.pi * 6378137 / (CHIP * 2**Z)  # metres per pixel of a zoom 19 tile at the equator; times cos(latitude) elsewhere
 
 
-def read(path: Path) -> tuple[np.ndarray, rasterio.Affine | None, CRS | None]:
+def read(path: Path) -> tuple[NDArray[np.uint8], rasterio.Affine | None, CRS | None]:
     """RGB uint8 [H, W, 3], and the affine and CRS if the file has them."""
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore", rasterio.errors.NotGeoreferencedWarning)
+        warnings.simplefilter("ignore", NotGeoreferencedWarning)
         src = rasterio.open(path)
     with src:
         if src.crs is None:
@@ -56,7 +60,7 @@ def ground_gsd(transform: rasterio.Affine, crs: CRS, w: int, h: int) -> tuple[fl
     return 6378137 * math.hypot(math.radians(lon1 - lon0) * math.cos(math.radians(lat0)), math.radians(lat1 - lat0)), lat0
 
 
-def predict_maps(session: ort.InferenceSession, rgb: np.ndarray, stride: int = 192) -> np.ndarray:
+def predict_maps(session: ort.InferenceSession, rgb: NDArray[np.uint8], stride: int = 192) -> NDArray[np.uint8]:
     """uint8 maps [4, 2H, 2W] (interior, perimeter, vector x, vector y; value / 255) of an RGB image of any size."""
     h, w, _ = rgb.shape
     ph, pw = max(h, CHIP), max(w, CHIP)
@@ -72,24 +76,24 @@ def predict_maps(session: ort.InferenceSession, rgb: np.ndarray, stride: int = 1
     acc, weight = np.zeros((4, 2 * ph, 2 * pw), np.float32), np.zeros((2 * ph, 2 * pw), np.float32)
     for r in starts(ph):
         for c in starts(pw):
-            maps = session.run(None, {"image": img[None, r : r + CHIP, c : c + CHIP]})[0][0]  # uint8 [4, 512, 512]
+            maps = session.run(None, {"image": img[None, r : r + CHIP, c : c + CHIP]})[0][0]  # uint8 [4, 512, 512]  # pyright: ignore[reportIndexIssue, reportUnknownMemberType, reportUnknownVariableType]  # onnxruntime types the output as possibly sparse
             acc[:, 2 * r : 2 * (r + CHIP), 2 * c : 2 * (c + CHIP)] += maps * kernel
             weight[2 * r : 2 * (r + CHIP), 2 * c : 2 * (c + CHIP)] += kernel
     return np.rint(acc / weight)[:, : 2 * h, : 2 * w].astype(np.uint8)
 
 
-def buildings(maps: np.ndarray) -> list[tuple[shapely.Geometry, float]]:
+def buildings(maps: NDArray[np.uint8]) -> list[tuple[BaseGeometry, float]]:
     """(regular outline in the maps' pixels, mean interior probability) of each building, found and outlined by `hotpost`."""
     _, h, w = maps.shape
     square = np.zeros((4, max(h, w), max(h, w)), np.uint8)  # hotpost takes square maps
     square[:, :h, :w] = maps
     labels = hotpost.instance_map(square, asdict(postprocess_vector.DEFAULT))
-    score = np.bincount(labels.ravel(), square[0].ravel() / 255) / np.maximum(np.bincount(labels.ravel()), 1)
+    score = np.bincount(labels.ravel(), square[0].ravel() / 255) / np.maximum(np.bincount(labels.ravel()), 1)  # pyright: ignore[reportUnknownVariableType]  # numpy's bincount stub with weights
     # the regular settings are px of a 512 px tile's maps, and hotpost scales them to the grid as if it were one tile: undone, since every
     # pixel of these maps is the size of a pixel of a tile's maps however large the image is
     f, regular = 512 / len(labels), hotpost.regular_defaults()
     regular |= {k: regular[k] * f for k in ("sigma", "tolerance", "chamfer", "max_move")} | {"min_area": regular["min_area"] * f * f}
-    return [(g, float(score[k])) for k, wkb in hotpost.outlines(labels, regular) if not (g := shapely.from_wkb(wkb)).is_empty]
+    return [(g, float(score[k])) for k, wkb in hotpost.outlines(labels, regular) if not (g := shapely.wkb.loads(wkb)).is_empty]  # pyright: ignore[reportUnknownArgumentType]  # score, see above
 
 
 def main() -> None:
@@ -104,7 +108,9 @@ def main() -> None:
 
     rgb, transform, crs = read(args.image)
     h, w, _ = rgb.shape
-    if transform is not None:
+    if transform is not None and crs is None:
+        raise SystemExit(f"{args.image}: has a transform but no CRS")
+    if transform is not None and crs is not None:
         gsd, lat = ground_gsd(transform, crs, w, h)
         target = Z19_M * math.cos(math.radians(lat))
     else:
@@ -124,10 +130,11 @@ def main() -> None:
     print(f"{len(found)} buildings, model {t_model:.1f} s, postprocessing {time.perf_counter() - t - t_model:.1f} s")
 
     # the maps' pixel corners -> the image's pixels, and on to lon/lat through its affine
-    a, features = transform, []
+    a = transform
+    features: list[dict[str, object]] = []
     for g, score in found:
         g = shapely.transform(g, lambda xy: xy / (2 * scale))
-        if a is not None:
+        if a is not None and crs is not None:  # both, see above
             g = shapely.affinity.affine_transform(g, [a.a, a.b, a.d, a.e, a.c, a.f])
             g = shapely.geometry.shape(transform_geom(crs, "EPSG:4326", shapely.geometry.mapping(g)))
         features.append({"type": "Feature", "properties": {"score": round(score, 3)}, "geometry": shapely.geometry.mapping(g)})

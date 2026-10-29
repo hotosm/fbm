@@ -1,17 +1,19 @@
 """The patch index on a small synthetic index: a planted direction must be found, and neighbouring hits merged."""
 
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
 
+from pipeline.layout import Piece
 from vector_search.constants import DIM, GRID
 from vector_search.group import group
 from vector_search.index import PER, PatchId, PatchIndex, key_of
 
 
 @pytest.fixture
-def index(tmp_path):
+def index(tmp_path: Path) -> PatchIndex:
     rng = np.random.default_rng(0)
     tiles = np.array([[10, 100 + i, 200] for i in range(40)], np.int32)
     v = rng.normal(size=(len(tiles), PER, DIM)).astype(np.float32)
@@ -29,18 +31,17 @@ def index(tmp_path):
     mm.flush()
     ix = PatchIndex(tmp_path, device="cpu")
     ix.build_coarse(sample=20000, dim=DIM)  # random data has no low-dimensional structure, so nothing may be dropped here
-    ix.planted = planted
     return ix
 
 
-def test_ids_round_trip(index):
+def test_ids_round_trip(index: PatchIndex) -> None:
     p = PatchId(10, 103, 200, 6, 8)
     assert index.patch(index.row(p)) == p
     with pytest.raises(KeyError):
         index.row(PatchId(10, 999, 200, 0, 0))
 
 
-def test_search_finds_the_planted_patches(index):
+def test_search_finds_the_planted_patches(index: PatchIndex) -> None:
     pos = np.array([index.row(PatchId(10, 103, 200, 5, 7)), index.row(PatchId(10, 109, 200, 20, 20))])
     w, b = index.fit(pos, np.array([], np.int64))
     rows, logits = index.top(w, b, k=50, exclude=pos)
@@ -49,14 +50,14 @@ def test_search_finds_the_planted_patches(index):
     assert {(3, 5, 8), (3, 6, 7), (3, 6, 8)} <= found
 
 
-def test_negatives_push_a_patch_down(index):
+def test_negatives_push_a_patch_down(index: PatchIndex) -> None:
     pos = np.array([index.row(PatchId(10, 103, 200, 5, 7))])
     neg = np.array([index.row(PatchId(10, 109, 200, 20, 20))])
     w, b = index.fit(pos, neg)
     assert index.vecs(neg) @ w + b < index.vecs(pos) @ w + b
 
 
-def test_group_merges_touching_patches():
+def test_group_merges_touching_patches() -> None:
     rows = np.array(
         [3 * PER + 5 * GRID + 7, 3 * PER + 5 * GRID + 8, 3 * PER + 6 * GRID + 8, 3 * PER + 20 * GRID + 20, 9 * PER + 5 * GRID + 7]
     )
@@ -66,12 +67,12 @@ def test_group_merges_touching_patches():
     assert gs[1].logits == [3.0, 2.0, 1.0]  # best first, like the cells
 
 
-def test_key_order_matches_tuple_order():
+def test_key_order_matches_tuple_order() -> None:
     keys = [(1, 5, 9), (1, 6, 0), (2, 0, 0)]
     assert list(key_of(*np.array(keys).T)) == sorted(key_of(*np.array(keys).T))
 
 
-def test_api(index):
+def test_api(index: PatchIndex) -> None:
     from fastapi.testclient import TestClient
 
     from vector_search.server import create_app
@@ -102,7 +103,7 @@ def test_api(index):
     assert pre.headers["access-control-allow-origin"] == "https://hot-map.example.org"
 
 
-def test_a_group_next_to_a_marked_patch_is_hidden(index):
+def test_a_group_next_to_a_marked_patch_is_hidden(index: PatchIndex) -> None:
     from vector_search.server import near_marked
 
     gs = group(np.array([3 * PER + 5 * GRID + 7, 3 * PER + 5 * GRID + 8, 9 * PER + 20 * GRID + 20]), np.array([2.0, 1.0, 0.5]))
@@ -111,7 +112,7 @@ def test_a_group_next_to_a_marked_patch_is_hidden(index):
     assert not near_marked(gs[0], {(3, 12, 12)})
 
 
-def _label_piece(osm_id: int, x: int, y: int, px: tuple[float, float, float, float]) -> dict:
+def _label_piece(osm_id: int, x: int, y: int, px: tuple[float, float, float, float]) -> Piece:
     """A label as stored: WKB in lon/lat, from a rectangle (left, top, right, bottom) in the pixels of tile (x, y)."""
     import shapely
 
@@ -122,7 +123,7 @@ def _label_piece(osm_id: int, x: int, y: int, px: tuple[float, float, float, flo
     return {"osm_id": osm_id, "geometry": shapely.to_wkb(shapely.Polygon(ring)), "is_clipped": False}
 
 
-def test_labels_are_rasterised_per_patch():
+def test_labels_are_rasterised_per_patch() -> None:
     from vector_search.labels import draw, patch_labels
 
     # building 7 covers patches (2,3) and (2,4) fully (pixels 24..40 x 16..24) and half of (3,3); building 9 sits inside patch (10,10)
@@ -130,14 +131,16 @@ def test_labels_are_rasterised_per_patch():
     image, ids = draw(pieces, 5, 6)
     assert ids == [7, 9]
     osm, cover, any_cover = patch_labels(image, ids)
-    at = lambda r, c: r * GRID + c
+    def at(r: int, c: int) -> int:
+        return r * GRID + c
+
     assert osm[at(2, 3)] == 7 and cover[at(2, 3)] == 255 and cover[at(2, 4)] == 255
     assert osm[at(3, 3)] == 7 and 100 < cover[at(3, 3)] < 160  # half of it (4 of 8 rows)
     assert osm[at(10, 10)] == 9 and 50 < cover[at(10, 10)] < 110  # a 4 x 4 building in an 8 x 8 patch (edge pixels count)
     assert osm[at(0, 0)] == 0 and cover[at(0, 0)] == 0 and any_cover[at(0, 0)] == 0
 
 
-def test_a_patch_only_partly_under_a_label_is_neither_labelled_nor_unlabelled(index):
+def test_a_patch_only_partly_under_a_label_is_neither_labelled_nor_unlabelled(index: PatchIndex) -> None:
     cover = np.zeros(index.T * PER, np.uint8)
     cover[:4] = [0, 4, 100, 200]  # nothing, a pixel's worth, a third, most of it
     cover.tofile(index.dir / "label_any.u8")
@@ -145,11 +148,11 @@ def test_a_patch_only_partly_under_a_label_is_neither_labelled_nor_unlabelled(in
     cover.tofile(index.dir / "label_cover.u8")
     index.load_labels()
     assert index.labeled is not None and index.unlabeled is not None
-    assert index.labeled[:4].tolist() == [False, False, False, True]
-    assert index.unlabeled[:4].tolist() == [True, False, False, False]
+    assert index.labeled[:4].numpy().tolist() == [False, False, False, True]
+    assert index.unlabeled[:4].numpy().tolist() == [True, False, False, False]
 
 
-def test_search_among_labelled_patches_only(index):
+def test_search_among_labelled_patches_only(index: PatchIndex) -> None:
     from fastapi.testclient import TestClient
 
     from vector_search.server import create_app
@@ -177,13 +180,13 @@ def test_search_among_labelled_patches_only(index):
 
 
 @pytest.mark.parametrize("masked", [False, True])
-def test_the_cut_off_selection_on_the_cpu_equals_a_full_top_k(index, masked):
+def test_the_cut_off_selection_on_the_cpu_equals_a_full_top_k(index: PatchIndex, masked: bool) -> None:
     import torch
 
     g = torch.Generator().manual_seed(1)
     scores = torch.randn(2_000_000, generator=g)
     keep = torch.rand(2_000_000, generator=g) < 0.3 if masked else None
-    got = index._best_on_cpu(scores, keep, 500)
+    got = index.best_on_cpu(scores, keep, 500)
     assert got is not None
     full = scores if keep is None else scores.masked_fill(~keep, -1e4)
-    assert set(got.tolist()) == set(torch.topk(full, 500).indices.tolist())
+    assert set(got.numpy().tolist()) == set(torch.topk(full, 500).indices.numpy().tolist())

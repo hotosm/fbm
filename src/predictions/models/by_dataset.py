@@ -1,4 +1,3 @@
-# pyright: reportMissingImports=false, reportAttributeAccessIssue=false
 """The by-dataset models: a frozen DINOv3 ViT and a decoder trained on one dataset version (LundAISociety/dinov3-building-segmenter-by-dataset).
 
 The network is the training's own (`training.hot_worker.model`). The decoder predicts four maps: interior, perimeter, and the x and y of the vector from
@@ -9,22 +8,40 @@ import argparse
 import json
 from dataclasses import asdict
 from pathlib import Path
-from typing import ClassVar, Self
+from typing import ClassVar, NotRequired, Self, TypedDict
 
 import numpy as np
+from numpy.typing import NDArray
 
 from inference import postprocess_vector
 from predictions.format import SIZE
 from predictions.geo import Vectorised, vectorise_maps
-from predictions.model import Instances, Prediction, PredictionModel, register
-from predictions.models._common import Weights, fetch, git_commit
+from predictions.model import Instances, Prediction, PredictionModel, Work, register
+from predictions.models._common import Weights, fetch, git_commit, hf_hub_download
 
-def run_config(weights: Weights) -> dict:
+
+class RunConfig(TypedDict):
+    """The keys of a run's config.json that the prediction reads (an older run has fewer of them)."""
+
+    encoder: NotRequired[str]
+    taps: NotRequired[str]  # "2,5,8,11"
+    img_size: NotRequired[int]
+    vit_size: NotRequired[int | None]
+    token_pool: NotRequired[int]
+    decoder_trunk: NotRequired[int]
+    decoder_fusion: NotRequired[str]
+    decoder_conv: NotRequired[str]
+    decoder_norm: NotRequired[str]
+    decoder_act: NotRequired[str]
+    decoder_convs: NotRequired[int]
+    decoder_out: NotRequired[str]
+
+
+def run_config(weights: Weights) -> RunConfig:
     """The config.json the training run uploaded next to its dinov3_decoder.pt (train-hot writes it, cli.py), or {} when there is none."""
     if weights.repo == "unpublished":
         path = weights.path.with_name("config.json")
         return json.loads(path.read_text()) if path.exists() else {}
-    from huggingface_hub import hf_hub_download
     from huggingface_hub.errors import EntryNotFoundError
 
     try:
@@ -48,7 +65,7 @@ class ByDataset(PredictionModel):
     grid = 512  # the decoder's output size: the maps are reduced to SIZE for the file, the buildings are found on the full maps
     vector_work = (2, 3)  # `work` is the decoder's maps as they are
 
-    def __init__(self, weights: Weights, flow: postprocess_vector.Settings = postprocess_vector.DEFAULT, encoder: str | None = None):
+    def __init__(self, weights: Weights, flow: postprocess_vector.Settings = postprocess_vector.DEFAULT, encoder: str | None = None) -> None:
         self.weights, self.flow, self.encoder = weights, flow, encoder
 
     @classmethod
@@ -66,13 +83,14 @@ class ByDataset(PredictionModel):
         import torch
 
         from training.hot_worker import model as net
+        from training.hot_worker.config import ENCODERS
 
-        self._torch, self._net = torch, net
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"))
         cfg = run_config(self.weights)  # the training run's config.json next to the weights: the architecture; {} for the older models without one
         self.encoder = self.encoder or cfg.get("encoder", "vits16")
-        _, default_taps, self.dim = net.ENCODERS[self.encoder]
-        self.taps = tuple(int(t) for t in cfg["taps"].split(",")) if cfg.get("taps") else default_taps
+        _, default_taps, self.dim = ENCODERS[self.encoder]
+        taps = cfg.get("taps")
+        self.taps = tuple(int(t) for t in taps.split(",")) if taps else default_taps
         self.out_size = cfg.get("img_size", 512)  # the decoder's output
         self.vit_size = cfg.get("vit_size") or self.out_size  # what the backbone sees
         self.token_pool = cfg.get("token_pool", -1)
@@ -82,12 +100,15 @@ class ByDataset(PredictionModel):
         assert state["projections.0.weight"].shape[1] == first, f"the decoder takes {state['projections.0.weight'].shape[1]} channels, {self.encoder} has {first}: pass --encoder"
         self.decoder = net.Decoder.from_state(state, cfg).to(self.device).eval().fold_norms()  # widths from the weights, the rest from config.json
 
-    def predict(self, tiles: np.ndarray) -> Prediction:
-        torch, net = self._torch, self._net
+    def predict(self, tiles: NDArray[np.uint8]) -> Prediction:
+        import torch
+
+        from training.hot_worker import model as net
+
         F = torch.nn.functional
         size = self.out_size
         with torch.no_grad(), torch.autocast(self.device.type, torch.bfloat16):
-            x = torch.from_numpy(tiles).to(self.device).permute(0, 3, 1, 2).float() / 255
+            x = torch.from_numpy(tiles).to(self.device).permute(0, 3, 1, 2).float() / 255  # pyright: ignore[reportUnknownMemberType]  # torch leaves the ndarray unannotated
             xn = net.normalise(F.interpolate(x, size=(size, size), mode="bilinear", align_corners=False))
             # as in training (Networks.logits): the backbone sees the image at img_size resized to vit_size
             xs = xn if self.vit_size == size else F.interpolate(xn, size=(self.vit_size,) * 2, mode="bilinear", align_corners=False)
@@ -105,13 +126,13 @@ class ByDataset(PredictionModel):
         work = torch.round(p * 255).to(torch.uint8).cpu().numpy()  # 8 bits are enough for thresholds and keep what goes to the workers small
         return Prediction({c: stored[:, i] for i, c in enumerate(self.channels)}, work)
 
-    def instances(self, work: np.ndarray) -> Instances:
+    def instances(self, work: Work) -> Instances:
         """The Python reference of what `polygons` does in Rust."""
         p = work.astype(np.float32) / 255
         return Instances(postprocess_vector.instance_map(p[0], p[1], p[2:4], self.flow), p[0])
 
-    def polygons(self, work: np.ndarray, x: int, y: int) -> Vectorised:
-        return vectorise_maps(work, x, y, self.flow, self.simplify_px, self.regularise)  # instances and polygons in one go in Rust, from the uint8 maps
+    def polygons(self, work: Work, x: int, y: int) -> Vectorised:
+        return vectorise_maps(np.ascontiguousarray(work, np.uint8), x, y, self.flow, self.simplify_px, self.regularise)  # instances and polygons in one go in Rust, from the uint8 maps
 
     def provenance(self) -> dict[str, str]:
         w = self.weights

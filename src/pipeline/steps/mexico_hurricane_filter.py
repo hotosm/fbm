@@ -14,18 +14,20 @@ these projects stay.
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Self
+from typing import Self
 
 import numpy as np
+from numpy.typing import NDArray
 
 from pipeline.base import Building, StepResult, TileMeta
+from pipeline.layout import ProjectEntry
 
 COUNTRY = "Mexico"
 KEYWORD = "hurricane"
 LEFT_OUT = frozenset({22810, 16871})  # Mokwa Flooding 2025 Recovery, Nigeria (8 tiles) and Danisa village, Tana River, Kenya (51): not wanted
 
 
-def is_mexico_hurricane(project: Mapping[str, Any]) -> bool:
+def is_mexico_hurricane(project: ProjectEntry) -> bool:
     """Whether a project of the manifest (`name`, `country`, ...) is one of the Mexico hurricane projects."""
     return project["country"] == COUNTRY and KEYWORD in project["name"].lower()
 
@@ -37,10 +39,10 @@ class MexicoHurricaneFilter:
     project_ids: frozenset[int]
 
     @classmethod
-    def for_projects(cls, projects: Mapping[int, Mapping[str, Any]]) -> Self:
+    def for_projects(cls, projects: Mapping[int, ProjectEntry]) -> Self:
         """The step for the Mexico hurricane projects and the `LEFT_OUT` ones among `projects`, those of a dataset version."""
         return cls(frozenset(project_id for project_id, project in projects.items() if is_mexico_hurricane(project) or project_id in LEFT_OUT))
 
-    def __call__(self, image: np.ndarray, buildings: list[Building], meta: TileMeta) -> StepResult:
+    def __call__(self, image: NDArray[np.uint8], buildings: list[Building], meta: TileMeta) -> StepResult:
         drop = meta.project_id in self.project_ids
         return StepResult(buildings=buildings, confidence=0.0 if drop else 1.0, drop=drop)

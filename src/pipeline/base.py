@@ -1,11 +1,11 @@
 """Types shared by the pipeline runner and its steps."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any
 
 import numpy as np
 import rasterio
+from numpy.typing import NDArray
 from rasterio.transform import from_bounds
 from shapely.geometry.base import BaseGeometry
 
@@ -67,14 +67,14 @@ class StepResult:
     buildings: list[Building]
     confidence: float
     drop: bool = False
-    info: dict[str, Any] = field(default_factory=dict)  # extra per-tile values, written to results.csv as JSON
+    info: Mapping[str, object] = field(default_factory=dict[str, object])  # extra per-tile values, written to results.csv as JSON
     # areas (lon/lat) where the labels are likely incomplete, which training leaves out of the loss; only final steps give
     # them (`pipeline.final` writes them to ignore.parquet)
-    ignore: list[BaseGeometry] = field(default_factory=list)
+    ignore: list[BaseGeometry] = field(default_factory=list[BaseGeometry])
 
 
 # A step gets the RGB image (HWC uint8), the current labels and the tile metadata.
-Step = Callable[[np.ndarray, list[Building], TileMeta], StepResult]
+Step = Callable[[NDArray[np.uint8], list[Building], TileMeta], StepResult]
 
 
 type Key = tuple[int, int, int]  # project_id, tile_x, tile_y

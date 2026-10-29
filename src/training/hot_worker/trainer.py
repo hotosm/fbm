@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import torch
+from numpy.typing import NDArray
 from torch import Tensor
 from torch.utils.data import DataLoader
 
@@ -63,7 +64,7 @@ class LogWindow:
 def seed_everything(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
-    torch.manual_seed(seed)
+    torch.manual_seed(seed)  # pyright: ignore[reportUnknownMemberType]  # torch's stub leaves the Generator's type unknown
     torch.cuda.manual_seed_all(seed)
 
 
@@ -148,15 +149,15 @@ class Trainer:
             f" on {len(check_at)} others: {before['pq']:.4f} -> {after['pq']:.4f}"
         )
 
-    def _sample(self, positions: np.ndarray) -> Sample:
+    def _sample(self, positions: NDArray[np.intp]) -> Sample:
         """The maps, the labels and the project weights of the training tiles at `positions`, as the tiles are stored (not windowed)."""
         tiles = Tiles(self.train.ds, self.train.indices[positions], self.cfg)
-        weights = np.array([self.train.weights.get(self.train.keys[i][0], NEUTRAL)[0] for i in positions])
+        weights = np.array([self.train.weights.get(self.train.keys[int(i)][0], NEUTRAL)[0] for i in positions])
         return Sample(self.validator.maps_of(tiles), tiles.labels_of(0, len(tiles)), weights)
 
     def _resume(self) -> tuple[int, History, float]:
         first, self._opt_step, history = load_resume(self.cfg.out, self.nets.decoder, self.optimizer, self.device)
-        torch.manual_seed(self.cfg.seed + first)  # not the draws of an uninterrupted run, but fresh ones for the epochs still to run
+        torch.manual_seed(self.cfg.seed + first)  # pyright: ignore[reportUnknownMemberType]  # not the draws of an uninterrupted run, but fresh ones for the epochs still to run
         torch.cuda.manual_seed_all(self.cfg.seed + first)
         self._seed = self.cfg.seed + first
         self._loader = self._new_loader()
@@ -197,7 +198,7 @@ class Trainer:
                 if steps % self.cfg.grad_accum == 0:
                     for group in self.optimizer.param_groups:
                         group["lr"] = lr_at(self._opt_step, self._total_steps, self.cfg)
-                    self.optimizer.step()
+                    self.optimizer.step()  # pyright: ignore[reportUnknownMemberType]  # torch's Optimizer.step stub is partly unknown
                     self._opt_step += 1
                     self.optimizer.zero_grad(set_to_none=True)
                 if steps % STEPS_PER_WINDOW == 0:

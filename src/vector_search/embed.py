@@ -11,9 +11,11 @@ import io
 import json
 import time
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import pyarrow.parquet as pq
+from numpy.typing import NDArray
 from PIL import Image
 
 from pipeline.layout import DATASET_REPO, Dataset
@@ -33,7 +35,7 @@ def main() -> None:
     ds = Dataset(repo=DATASET_REPO, revision=a.revision)
     skip = SKIP | {int(p) for p in a.skip.split(",") if p}
     projects = sorted(p for p in ds.projects if p not in skip)
-    keys = ds.keys.to_pandas()[["project_id", "tile_x", "tile_y"]].to_numpy(np.int32)
+    keys = np.column_stack([ds.keys[c].to_numpy() for c in ("project_id", "tile_x", "tile_y")]).astype(np.int32)
     tiles = keys[np.isin(keys[:, 0], projects)]
     tiles = tiles[np.lexsort((tiles[:, 2], tiles[:, 1], tiles[:, 0]))]
     T = len(tiles)
@@ -56,7 +58,7 @@ def main() -> None:
             indent=1,
         )
     )
-    mode = "r+" if (a.out / "patches.f16").exists() else "w+"
+    mode: Literal["r+", "w+"] = "r+" if (a.out / "patches.f16").exists() else "w+"
     patches = np.memmap(a.out / "patches.f16", np.float16, mode, shape=(T, GRID * GRID, DIM))
     means = np.memmap(a.out / "means.f16", np.float16, mode, shape=(T, DIM))
     done_path = a.out / "done.npy"
@@ -67,7 +69,7 @@ def main() -> None:
     order = {tuple(k): i for i, k in enumerate(tiles.tolist())}
     enc = Encoder()
     started, count = time.time(), 0
-    pending: list[tuple[int, np.ndarray]] = []
+    pending: list[tuple[int, NDArray[np.uint8]]] = []
 
     def flush() -> None:
         nonlocal count

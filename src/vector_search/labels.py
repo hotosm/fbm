@@ -18,9 +18,10 @@ import cv2
 import numpy as np
 import pyarrow.parquet as pq
 import shapely
+from numpy.typing import NDArray
 from shapely import wkb
 
-from pipeline.layout import DATASET_REPO, Dataset
+from pipeline.layout import DATASET_REPO, Dataset, Piece
 from predictions.geo import pixels
 from vector_search.constants import GRID, PATCH_PX
 from vector_search.index import PER, key_of
@@ -29,7 +30,7 @@ SIZE = GRID * PATCH_PX
 SUB = 4  # fillPoly sub-pixel bits
 
 
-def draw(pieces: list[dict], x: int, y: int) -> tuple[np.ndarray, list[int]]:
+def draw(pieces: list[Piece], x: int, y: int) -> tuple[NDArray[np.uint16], list[int]]:
     """The labels of a tile as a (SIZE, SIZE) uint16 image of 1-based piece numbers, and the OSM id of each piece."""
     image = np.zeros((SIZE, SIZE), np.uint16)
     ids: list[int] = []
@@ -39,12 +40,12 @@ def draw(pieces: list[dict], x: int, y: int) -> tuple[np.ndarray, list[int]]:
             continue
         ids.append(int(piece["osm_id"]))
         for p in parts:
-            pts = np.round(pixels(np.asarray(p.exterior.coords), x, y, SIZE) * (1 << SUB)).astype(np.int32)
+            pts = np.round(pixels(np.asarray(p.exterior.coords, np.float64), x, y, SIZE) * (1 << SUB)).astype(np.int32)
             cv2.fillPoly(image, [pts], len(ids), shift=SUB)
     return image, ids
 
 
-def patch_labels(image: np.ndarray, ids: list[int]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def patch_labels(image: NDArray[np.uint16], ids: list[int]) -> tuple[NDArray[np.int64], NDArray[np.uint8], NDArray[np.uint8]]:
     """Per patch (GRID * GRID, row-major): the OSM id covering most of it, that cover (0..255) and the cover by any label (0..255)."""
     area = PATCH_PX * PATCH_PX
     blocks = image.reshape(GRID, PATCH_PX, GRID, PATCH_PX)
@@ -55,7 +56,10 @@ def patch_labels(image: np.ndarray, ids: list[int]) -> tuple[np.ndarray, np.ndar
         n = (blocks == k).sum(axis=(1, 3))
         better = n > best_n
         best[better], best_n[better] = osm_id, n[better]
-    to_byte = lambda n: np.rint(n * 255 / area).astype(np.uint8).reshape(-1)
+
+    def to_byte(n: NDArray[np.integer]) -> NDArray[np.uint8]:
+        return np.rint(n * 255 / area).astype(np.uint8).reshape(-1)
+
     return best.reshape(-1), to_byte(best_n), to_byte(any_cover)
 
 

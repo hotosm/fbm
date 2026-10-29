@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from numpy.typing import NDArray
 from sklearn.linear_model import LogisticRegression
 
 from vector_search.constants import DIM, GRID
@@ -28,7 +29,7 @@ LABEL_MIN = 128  # a patch counts as labelled when a label covers at least this 
 READERS = 16  # threads reading scattered vectors from disk
 
 
-def key_of(project: np.ndarray | int, x: np.ndarray | int, y: np.ndarray | int) -> np.ndarray:
+def key_of(project: NDArray[np.integer] | int, x: NDArray[np.integer] | int, y: NDArray[np.integer] | int) -> NDArray[np.int64]:
     """One int64 for a tile key; the keys of the index sort the same way as the tuples."""
     return (np.asarray(project, np.int64) << 40) | (np.asarray(x, np.int64) << 20) | np.asarray(y, np.int64)
 
@@ -45,15 +46,15 @@ class PatchId:
 class PatchIndex:
     def __init__(self, directory: Path, device: str | None = None):
         self.dir = Path(directory)
-        self.meta = json.loads((self.dir / "meta.json").read_text())
-        self.tiles = np.load(self.dir / "tiles.npy")
+        self.meta: dict[str, object] = json.loads((self.dir / "meta.json").read_text())
+        self.tiles: NDArray[np.int32] = np.load(self.dir / "tiles.npy")
         self.T = len(self.tiles)
         self.keys = key_of(self.tiles[:, 0], self.tiles[:, 1], self.tiles[:, 2])
         self.vectors = np.memmap(self.dir / "patches.f16", np.float16, "r", shape=(self.T, PER, DIM))
         self.device = device or ("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
         self.coarse: torch.Tensor | None = None
-        self.basis: np.ndarray | None = None  # (DIM, coarse dim) orthonormal
-        self.centre: np.ndarray | None = None
+        self.basis: NDArray[np.float32] | None = None  # (DIM, coarse dim) orthonormal
+        self.centre: NDArray[np.float32] | None = None
         self.scale = 1.0
         self._file: int | None = None
         # every GPU operation runs on this one thread: PyTorch's MPS backend starts afresh in each thread that uses it, which cost seconds per request
@@ -63,8 +64,8 @@ class PatchIndex:
         # which building lies under each patch (`python -m vector_search.labels`), when the files are there
         self.labeled: torch.Tensor | None = None
         self.unlabeled: torch.Tensor | None = None
-        self.label_id: np.ndarray | None = None
-        self.label_cover: np.ndarray | None = None
+        self.label_id: NDArray[np.int64] | None = None
+        self.label_cover: NDArray[np.uint8] | None = None
         if (self.dir / "label_any.u8").exists():
             self.load_labels()
 
@@ -82,7 +83,7 @@ class PatchIndex:
         t, loc = divmod(int(row), PER)
         return PatchId(int(self.tiles[t, 0]), int(self.tiles[t, 1]), int(self.tiles[t, 2]), loc // GRID, loc % GRID)
 
-    def vecs(self, rows: np.ndarray) -> np.ndarray:
+    def vecs(self, rows: NDArray[np.int64]) -> NDArray[np.float32]:
         """Float32 vectors of global patch rows. Scattered rows are read with positional reads from a few threads at once: a disk answers
         many small reads in parallel much faster than one after the other, and a memory map would fault them in one by one."""
         rows = np.asarray(rows)
@@ -95,7 +96,7 @@ class PatchIndex:
             order = np.argsort(rows)
             view = out16.view(np.uint8).reshape(len(rows), row_bytes)
 
-            def read(chunk: np.ndarray) -> None:
+            def read(chunk: NDArray[np.intp]) -> None:
                 for i in chunk:
                     view[i] = np.frombuffer(os.pread(fd, row_bytes, int(rows[i]) * row_bytes), np.uint8)
 
@@ -130,16 +131,16 @@ class PatchIndex:
 
     def load_coarse(self) -> None:
         z = np.load(self.dir / "coarse.npz")
-        basis: np.ndarray = z["basis"]
+        basis: NDArray[np.float32] = z["basis"]
         self.basis, self.centre, self.scale = basis, z["centre"], float(z["scale"])
         raw = np.memmap(self.dir / "coarse.i8", np.int8, "r", shape=(self.T * PER, basis.shape[1]))
-        self.coarse = torch.from_numpy(np.array(raw)).to(self.device)
+        self.coarse = torch.from_numpy(np.array(raw)).to(self.device)  # pyright: ignore[reportUnknownMemberType]  # torch.from_numpy takes an untyped ndarray
 
     def load_labels(self) -> None:
         shape = (self.T * PER,)
         any_cover = np.fromfile(self.dir / "label_any.u8", np.uint8).reshape(shape)
-        self.labeled = torch.from_numpy(any_cover >= LABEL_MIN).to(self.device)
-        self.unlabeled = torch.from_numpy(any_cover == 0).to(
+        self.labeled = torch.from_numpy(any_cover >= LABEL_MIN).to(self.device)  # pyright: ignore[reportUnknownMemberType]  # torch.from_numpy takes an untyped ndarray
+        self.unlabeled = torch.from_numpy(any_cover == 0).to(  # pyright: ignore[reportUnknownMemberType]  # torch.from_numpy takes an untyped ndarray
             self.device
         )  # not a pixel of a label in it: a patch a label only touches is neither
         self.label_id = np.memmap(self.dir / "label_id.i64", np.int64, "r", shape=shape)
@@ -159,7 +160,7 @@ class PatchIndex:
         self.fit(rng.choice(self.T * PER, 8, replace=False), np.array([], np.int64))
 
     # -- search
-    def fit(self, pos: np.ndarray, neg: np.ndarray, seed: int = 0) -> tuple[np.ndarray, float]:
+    def fit(self, pos: NDArray[np.int64], neg: NDArray[np.int64], seed: int = 0) -> tuple[NDArray[np.float32], float]:
         """Weights and bias of the probe: `pos` and `neg` are patch rows."""
         rng = np.random.default_rng(seed)
         bg = rng.choice(self.T * PER, BACKGROUND, replace=False)
@@ -171,7 +172,7 @@ class PatchIndex:
         clf = LogisticRegression(C=1.0, max_iter=300).fit(X, y, sample_weight=w)
         return clf.coef_[0].astype(np.float32), float(clf.intercept_[0])
 
-    def _best_on_cpu(self, approx: torch.Tensor, keep: torch.Tensor | None, want: int) -> torch.Tensor | None:
+    def best_on_cpu(self, approx: torch.Tensor, keep: torch.Tensor | None, want: int) -> torch.Tensor | None:
         """The `want` highest scores among the kept patches, found without sorting all of them: a cut-off from a random sample lets a few times
         `want` through and only those are ranked. None when the sample was too thin, or too few patches passed, for the answer to be exact."""
         n = approx.shape[0]
@@ -191,15 +192,15 @@ class PatchIndex:
         return rows[torch.topk(approx[rows], want).indices]
 
     def top(
-        self, w: np.ndarray, b: float, k: int = CANDIDATES, exclude: np.ndarray | None = None, labels: str = "all"
-    ) -> tuple[np.ndarray, np.ndarray]:
+        self, w: NDArray[np.float32], b: float, k: int = CANDIDATES, exclude: NDArray[np.int64] | None = None, labels: str = "all"
+    ) -> tuple[NDArray[np.int64], NDArray[np.float32]]:
         """The k patches with the highest logit, best first, as (rows, logits). `labels` limits them to the patches under a label
         ("labeled"), to those under none ("unlabeled"), or to all."""
         coarse, basis = self.coarse, self.basis
         if coarse is None or basis is None:
             raise RuntimeError("the coarse copy is not built (`python -m vector_search.build_coarse`)")
         dtype = torch.float32 if self.device == "cpu" else torch.float16  # half precision matmul is slow on the CPU
-        wc = torch.from_numpy((basis.T @ w) * 1.0 / self.scale).to(self.device, dtype)
+        wc = torch.from_numpy((basis.T @ w) * 1.0 / self.scale).to(self.device, dtype)  # pyright: ignore[reportUnknownMemberType]  # torch.from_numpy takes an untyped ndarray
         approx = torch.empty(coarse.shape[0], device=self.device, dtype=dtype)
         step = CPU_CHUNK if self.device == "cpu" else CHUNK
         for a in range(0, coarse.shape[0], step):
@@ -212,7 +213,7 @@ class PatchIndex:
         # excluded rows are dropped on the CPU afterwards: a GPU operation whose size follows the number of marks is compiled anew each time that number changes
         skip = np.asarray(exclude) if exclude is not None else np.empty(0, np.int64)
         want = min(k + len(skip), approx.shape[0])
-        top = self._best_on_cpu(approx, keep, want) if self.device == "cpu" else None
+        top = self.best_on_cpu(approx, keep, want) if self.device == "cpu" else None
         if top is None:
             if keep is not None:
                 approx = approx.masked_fill(~keep, -1e4)

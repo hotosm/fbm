@@ -13,10 +13,11 @@ from typing import Self
 
 import cv2
 import numpy as np
+import rasterio.features
 import shapely
 import torch
+from numpy.typing import NDArray
 from postprocess_vector import Settings, instance_map
-from rasterio.features import shapes
 from shapely.strtree import STRtree
 from torch import Tensor
 
@@ -29,6 +30,7 @@ NAMES = (
 )  # what the metrics call the outputs; the two vector maps are one
 
 type TileCounts = tuple[int, int, int, float]  # true positives, false positives, false negatives, the sum of the matched IoUs
+type Maps = NDArray[np.float32] | NDArray[np.uint8]  # the maps of the tiles: probabilities, or 0..255
 type Job = tuple[
     int, Sequence[Label], TileXY, Settings
 ]  # the index of the tile's maps, its labels, its coordinates, the watershed settings
@@ -66,7 +68,7 @@ class PixelMetrics:
         return {name: {"iou": iou[i].item(), "f1": f1[i].item()} for i, name in enumerate(NAMES)}
 
 
-def summary(counts: np.ndarray, tiles: int) -> dict[str, float]:
+def summary(counts: NDArray[np.float64], tiles: int) -> dict[str, float]:
     """PQ = SQ * RQ from the summed (tp, fp, fn, iou_sum) of the tiles."""
     tp, fp, fn, iou_sum = counts
     sq = iou_sum / max(tp, 1)
@@ -82,11 +84,11 @@ def summary(counts: np.ndarray, tiles: int) -> dict[str, float]:
     }
 
 
-def match_buildings(maps: np.ndarray, labels: Sequence[Label], tile_xy: TileXY, settings: Settings) -> TileCounts:
+def match_buildings(maps: NDArray[np.float32], labels: Sequence[Label], tile_xy: TileXY, settings: Settings) -> TileCounts:
     """Instances from the predicted maps (4, S, S) in [0, 1], matched one to one with the labelled buildings at IoU > 0.5."""
     instances = instance_map(maps[0], maps[1], maps[2:4], settings)
     parts: dict[int, list[shapely.Geometry]] = {}
-    for geometry, value in shapes(instances, mask=instances > 0):
+    for geometry, value in rasterio.features.shapes(instances, mask=instances > 0):
         parts.setdefault(int(value), []).append(shapely.geometry.shape(geometry))
     predicted = [shapely.union_all(p) for p in parts.values()]
     wanted = pixel_polygons(labels, tile_xy, maps.shape[-1])
@@ -94,7 +96,7 @@ def match_buildings(maps: np.ndarray, labels: Sequence[Label], tile_xy: TileXY, 
     used: set[int] = set()
     matched, iou_sum = 0, 0.0
     for building in predicted:
-        for j in tree.query(building):
+        for j in map(int, tree.query(building)):
             if j in used:
                 continue
             overlap = building.intersection(wanted[j]).area
@@ -107,10 +109,10 @@ def match_buildings(maps: np.ndarray, labels: Sequence[Label], tile_xy: TileXY, 
     return matched, len(predicted) - matched, len(wanted) - matched, iou_sum
 
 
-_maps: np.ndarray | None = None  # the maps the workers of a pool read; set before the pool forks, so they share its memory
+_maps: Maps | None = None  # the maps the workers of a pool read; set before the pool forks, so they share its memory
 
 
-def shared_array(dtype: type[np.generic], shape: tuple[int, ...]) -> np.ndarray:
+def shared_array[S: np.generic](dtype: type[S], shape: tuple[int, ...]) -> NDArray[S]:
     """A zeroed array in memory that forked processes share, so the maps are not pickled to them (3 MB per tile)."""
     raw = multiprocessing.RawArray(np.ctypeslib.as_ctypes_type(np.dtype(dtype).char), int(np.prod(shape)))
     return np.frombuffer(raw, dtype).reshape(shape)
@@ -139,7 +141,7 @@ class PanopticPool:
     created after `maps` is set, and the maps may be written to while it runs.
     """
 
-    def __init__(self, maps: np.ndarray, procs: int) -> None:
+    def __init__(self, maps: Maps, procs: int) -> None:
         global _maps
         _maps = maps
         self._pool = multiprocessing.get_context("fork").Pool(procs, initializer=_init_worker)

@@ -9,7 +9,6 @@ Images are copied as stored. A label drawn in the editor has no OSM id and gets 
 
 import json
 from pathlib import Path
-from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -23,6 +22,8 @@ from pipeline.layout import (
     DATASET_REPO,
     KEY,
     SCHEMA,
+    Manifest,
+    ProjectEntry,
     add_tile_to_project,
     check_version,
     open_dataset,
@@ -34,13 +35,13 @@ from pipeline.layout import (
 
 def golden_labels(out: Path) -> dict[tuple[int, int, int], list[Building]]:
     """The corrected labels of every accepted tile of the golden set in `out`."""
-    accepted = {}
+    accepted: dict[tuple[int, int, int], list[Building]] = {}
     for path in sorted((out / "labels").glob("*.geojson")):
         fc = json.loads(path.read_text())
         if fc["properties"]["status"] != "accepted":
             continue
         drawn = 0
-        buildings = []
+        buildings: list[Building] = []
         for f in fc["features"]:
             osm_id = f["properties"].get("osm_id")
             if not osm_id:
@@ -51,7 +52,7 @@ def golden_labels(out: Path) -> dict[tuple[int, int, int], list[Building]]:
     return accepted
 
 
-def export(out: Path, to: Path, version: float, base: str | None = None) -> dict[str, Any]:
+def export(out: Path, to: Path, version: float, base: str | None = None) -> Manifest:
     """Write the version to `to`, made of the tiles of `base` (default: the version the queue was sampled from); returns its manifest."""
     _, meta = read_queue(out)
     ds = open_dataset(base or meta["dataset"])
@@ -77,7 +78,7 @@ def export(out: Path, to: Path, version: float, base: str | None = None) -> dict
     if (found := len(tables.get("validation", []))) != len(golden):
         raise RuntimeError(f"{len(golden)} accepted tiles, but {found} of them are in the train or validation split of {base or meta['dataset']}")
 
-    projects: dict[int, dict[str, Any]] = {}
+    projects: dict[int, ProjectEntry] = {}
     for table in tables.values():
         for project_id, x, y in zip(*(table[k].to_pylist() for k in KEY), strict=True):
             info = ds.projects[project_id]

@@ -1,39 +1,68 @@
 import json
+from dataclasses import replace
+from pathlib import Path
+from typing import Protocol, TypedDict, Unpack
 
 import pytest
 import torch
 from hot_worker.cli import train
 from hot_worker.config import Config
-from hot_worker.data import SHARP, load_windowed, training_sample
+from hot_worker.data import SHARP, Tiles, WindowedTiles, load_windowed, training_sample
 from hot_worker.model import Decoder, Networks
 from hot_worker.runlog import RunLog
 from hot_worker.trainer import SlowHost, Trainer, seed_everything
-from worker_data import SIZE, TILE, FakeVit, solid, write_split, write_tiles
+from worker_data import (
+    SIZE,
+    TILE,
+    FakeVit,
+    StoredLabel,
+    solid,
+    write_split,
+    write_tiles,
+)
 
 EXPECTED_FILES = {
     "dinov3_decoder_last.pt", "dinov3_decoder_best.pt", "epoch1.pt", "epoch2.pt", "metrics.json", "loss_history.json", "resume.pt", "pq_sweep.json", "pq_sweep_weighted.json", "perf.jsonl",
 }  # fmt: skip
 
 
-def splits(cfg: Config):
+def splits(cfg: Config) -> tuple[WindowedTiles, Tiles]:
     train = load_windowed(cfg, cfg.train_split)
     return train, training_sample(train, cfg.val_tiles, cfg.seed)
 
 
+class RunChanges(TypedDict, total=False):
+    """The settings of Config that the tests of a run change."""
+
+    epochs: int
+    lr: float
+    resume: bool
+    min_sps: float
+    batch_size: int
+    project_weights: Path
+    context: str | None
+    sharp_share: float
+    max_angle: float
+
+
+class MakeRun(Protocol):
+    def __call__(self, **changes: Unpack[RunChanges]) -> tuple[Config, Networks, RunLog]: ...
+
+
 @pytest.fixture
-def setup(tmp_path):
+def setup(tmp_path: Path) -> tuple[MakeRun, Path]:
     write_split(tmp_path / "data", "train", tiles=8)
     write_split(tmp_path / "data", "validation", tiles=4)
     out = tmp_path / "out"
     out.mkdir()
 
-    def make(**changes) -> tuple[Config, Networks, RunLog]:
-        settings = {
-            "dataset": str(tmp_path / "data"), "work": tmp_path / "work", "out": out, "img_size": SIZE, "batch_size": 4, "procs": 2,
-            "device": "cpu", "epochs": 2, "val_tiles": 4, "train_split": "train", "warmup_steps": 1,
-            "context": None, "ignore": False,
-        }  # fmt: skip
-        cfg = Config(**{**settings, **changes})
+    def make(**changes: Unpack[RunChanges]) -> tuple[Config, Networks, RunLog]:
+        settings = Config(
+            dataset=str(tmp_path / "data"), work=tmp_path / "work", out=out, img_size=SIZE, batch_size=4, procs=2,
+            device="cpu", epochs=2, val_tiles=4, train_split="train", warmup_steps=1,
+            context=None, ignore=False,
+        )  # fmt: skip
+        cfg = replace(settings, **changes)
         seed_everything(0)
         nets = Networks(cfg, torch.device("cpu"), FakeVit(cfg.grid), Decoder(), compiled=False)
         return cfg, nets, RunLog(out)
@@ -41,7 +70,7 @@ def setup(tmp_path):
     return make, out
 
 
-def test_a_run_writes_its_files_and_the_metrics_of_the_best_epoch(setup):
+def test_a_run_writes_its_files_and_the_metrics_of_the_best_epoch(setup: tuple[MakeRun, Path]) -> None:
     make, out = setup
     cfg, nets, log = make()
     train(cfg, log, nets, *splits(cfg))
@@ -58,7 +87,7 @@ def test_a_run_writes_its_files_and_the_metrics_of_the_best_epoch(setup):
     assert {"epoch", "sweep", "tune"} <= kinds
 
 
-def test_a_run_learns_something(setup):
+def test_a_run_learns_something(setup: tuple[MakeRun, Path]) -> None:
     make, out = setup
     cfg, nets, log = make(epochs=4, lr=3e-3)
     train(cfg, log, nets, *splits(cfg))
@@ -66,7 +95,7 @@ def test_a_run_learns_something(setup):
     assert history["train_loss"][-1] < history["train_loss"][0]
 
 
-def test_a_run_can_be_resumed_where_it_stopped(setup):
+def test_a_run_can_be_resumed_where_it_stopped(setup: tuple[MakeRun, Path]) -> None:
     make, out = setup
     cfg, nets, log = make(epochs=1)
     train(cfg, log, nets, *splits(cfg))
@@ -75,7 +104,7 @@ def test_a_run_can_be_resumed_where_it_stopped(setup):
     assert len(json.loads((out / "loss_history.json").read_text())["val_loss"]) == 2 and (out / "epoch2.pt").exists()
 
 
-def test_a_machine_that_is_too_slow_is_given_up_on(setup):
+def test_a_machine_that_is_too_slow_is_given_up_on(setup: tuple[MakeRun, Path]) -> None:
     make, _ = setup
     cfg, nets, log = make(min_sps=1e9, batch_size=1, epochs=1)  # 150 steps of one tile each are needed to judge the speed
     write_split(cfg.out.parent / "data", "train", tiles=160)
@@ -83,7 +112,7 @@ def test_a_machine_that_is_too_slow_is_given_up_on(setup):
         train(cfg, log, nets, *splits(cfg))
 
 
-def test_the_weights_are_those_of_the_decoder(setup):
+def test_the_weights_are_those_of_the_decoder(setup: tuple[MakeRun, Path]) -> None:
     make, out = setup
     cfg, nets, log = make(epochs=1)
     train(cfg, log, nets, *splits(cfg))
@@ -91,7 +120,7 @@ def test_the_weights_are_those_of_the_decoder(setup):
     assert saved.keys() == Decoder().state_dict().keys()
 
 
-def test_the_trainer_reports_its_loss_as_a_float(setup):
+def test_the_trainer_reports_its_loss_as_a_float(setup: tuple[MakeRun, Path]) -> None:
     make, _ = setup
     cfg, nets, log = make()
     from hot_worker.augment import Augment
@@ -102,15 +131,15 @@ def test_the_trainer_reports_its_loss_as_a_float(setup):
     train_tiles, val_tiles = load_windowed(cfg, "train"), load_split(cfg, "validation")
     loss = Loss()
     trainer = Trainer(cfg, nets, loss, Augment(nets.device, compiled=False), Validator(cfg, nets, loss, log), train_tiles, val_tiles, log)
-    stats = trainer._train_epoch(0, 0)
+    stats = trainer._train_epoch(0, 0)  # pyright: ignore[reportPrivateUsage]  # the epoch loop is what is measured, without a run around it
     assert stats.steps == 2 and stats.seen == 8 and stats.loss > 0 and stats.samples_per_s > 0
 
 
-def test_a_run_with_project_weights_and_a_context_trains_on_both(setup, capfd):
+def test_a_run_with_project_weights_and_a_context_trains_on_both(setup: tuple[MakeRun, Path], capfd: pytest.CaptureFixture[str]) -> None:
     make, out = setup
     data = out.parent / "data"
     write_split(data, "train", tiles=8, project_id=3)
-    rows = [(3, TILE[0] + i, TILE[1], solid((10 * i, 100, 200), SHARP), []) for i in range(8)]  # the sharp images of the tiles
+    rows: list[tuple[int, int, int, bytes, list[StoredLabel]]] = [(3, TILE[0] + i, TILE[1], solid((10 * i, 100, 200), SHARP), []) for i in range(8)]  # the sharp images of the tiles
     write_tiles(out.parent / "context", "train", rows)
     weights = out.parent / "weights.json"
     weights.write_text(json.dumps({"projects": {"3": {"name": "n", "weight": 0.3}}}))

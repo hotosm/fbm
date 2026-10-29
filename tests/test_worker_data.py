@@ -1,4 +1,7 @@
 import json
+from dataclasses import replace
+from pathlib import Path
+from typing import TypedDict, Unpack
 
 import cv2
 import numpy as np
@@ -29,22 +32,47 @@ from worker_data import (
 )
 
 
-def make_config(tmp_path, **changes) -> Config:
-    settings = {
-        "dataset": str(tmp_path / "data"),
-        "work": tmp_path / "work",
-        "out": tmp_path / "out",
-        "img_size": SIZE,
-        "batch_size": 3,
-        "procs": 2,
-        "device": "cpu",
-        "context": None,
-        "ignore": False,
-    }
-    return Config(**{**settings, **changes})
+class PlainWindow(TypedDict):
+    """The settings of the window that make it the tile."""
+
+    shift: float
+    min_side: float
+    max_side: float
+    max_angle: float
+    mirror: float
 
 
-def test_an_image_is_decoded_to_the_stored_size():
+class ConfigChanges(TypedDict, total=False):
+    """The settings of Config that the tests change."""
+
+    batch_size: int
+    limit: int
+    context: str | None
+    project_weights: Path
+    ignore: bool
+    shift: float
+    min_side: float
+    max_side: float
+    max_angle: float
+    mirror: float
+
+
+def make_config(tmp_path: Path, **changes: Unpack[ConfigChanges]) -> Config:
+    settings = Config(
+        dataset=str(tmp_path / "data"),
+        work=tmp_path / "work",
+        out=tmp_path / "out",
+        img_size=SIZE,
+        batch_size=3,
+        procs=2,
+        device="cpu",
+        context=None,
+        ignore=False,
+    )
+    return replace(settings, **changes)
+
+
+def test_an_image_is_decoded_to_the_stored_size() -> None:
     assert decode_image(jpeg(0), STORE).shape == (STORE, STORE, 3)
     small = cv2.imencode(".png", np.zeros((100, 100, 3), np.uint8))[1].tobytes()
     assert decode_image(small, STORE).shape == (STORE, STORE, 3)
@@ -52,14 +80,14 @@ def test_an_image_is_decoded_to_the_stored_size():
         decode_image(b"not an image", STORE)
 
 
-def test_images_are_scaled_up_to_floats_in_channels_first():
+def test_images_are_scaled_up_to_floats_in_channels_first() -> None:
     images = torch.full((2, STORE, STORE, 3), 255, dtype=torch.uint8)
     x = upsample(images, 64)
     assert x.shape == (2, 3, 64, 64) and x.dtype == torch.float32 and x.max() == 1.0
     assert upsample(images, STORE).shape == (2, 3, STORE, STORE)
 
 
-def test_a_split_gives_images_and_targets_and_their_labels(tmp_path):
+def test_a_split_gives_images_and_targets_and_their_labels(tmp_path: Path) -> None:
     write_split(tmp_path / "data", "train", tiles=5)
     tiles = load_split(make_config(tmp_path), "train")
     assert isinstance(tiles, Tiles) and len(tiles) == 5
@@ -70,12 +98,12 @@ def test_a_split_gives_images_and_targets_and_their_labels(tmp_path):
     assert [xy for _, xy in labels] == [(300001, 200000), (300002, 200000)] and all(len(buildings) == 2 for buildings, _ in labels)
 
 
-def test_the_limit_keeps_the_first_tiles(tmp_path):
+def test_the_limit_keeps_the_first_tiles(tmp_path: Path) -> None:
     write_split(tmp_path / "data", "train", tiles=5)
     assert len(load_split(make_config(tmp_path, limit=2), "train")) == 2
 
 
-def test_a_dataset_in_another_layout_is_refused(tmp_path):
+def test_a_dataset_in_another_layout_is_refused(tmp_path: Path) -> None:
     folder = tmp_path / "data"
     folder.mkdir()
     import pyarrow as pa
@@ -86,7 +114,7 @@ def test_a_dataset_in_another_layout_is_refused(tmp_path):
         load_split(make_config(tmp_path), "train")
 
 
-def test_the_loader_drops_the_ragged_tail_only_when_shuffling(tmp_path):
+def test_the_loader_drops_the_ragged_tail_only_when_shuffling(tmp_path: Path) -> None:
     write_split(tmp_path / "data", "train", tiles=5)
     cfg = make_config(tmp_path)
     tiles = load_split(cfg, "train")
@@ -94,7 +122,7 @@ def test_the_loader_drops_the_ragged_tail_only_when_shuffling(tmp_path):
     assert [len(images) for images, _ in make_loader(tiles, cfg, shuffle=False)] == [3, 2]
 
 
-def test_the_same_seed_shuffles_the_same_way(tmp_path):
+def test_the_same_seed_shuffles_the_same_way(tmp_path: Path) -> None:
     write_split(tmp_path / "data", "train", tiles=6)
     cfg = make_config(tmp_path, batch_size=2)
     tiles = load_split(cfg, "train")
@@ -105,10 +133,10 @@ def test_the_same_seed_shuffles_the_same_way(tmp_path):
     assert torch.equal(first_images(1), first_images(1)) and not torch.equal(first_images(1), first_images(2))
 
 
-PLAIN = {"shift": 0.0, "min_side": 1.0, "max_side": 1.0, "max_angle": 0.0, "mirror": 0.0}  # the window is the tile
+PLAIN: PlainWindow = {"shift": 0.0, "min_side": 1.0, "max_side": 1.0, "max_angle": 0.0, "mirror": 0.0}  # the window is the tile
 
 
-def test_the_window_that_is_the_tile_gives_the_targets_of_the_tile(tmp_path):
+def test_the_window_that_is_the_tile_gives_the_targets_of_the_tile(tmp_path: Path) -> None:
     write_split(tmp_path / "data", "train", tiles=3)
     cfg = make_config(tmp_path, **PLAIN)
     windowed, plain = load_windowed(cfg, "train"), load_split(cfg, "train")
@@ -119,7 +147,7 @@ def test_the_window_that_is_the_tile_gives_the_targets_of_the_tile(tmp_path):
     assert different.max() <= 12 and (different > 0).mean() < 0.01  # the same maps, up to the rounding of the map projection
 
 
-def test_a_batch_of_windows_has_an_image_targets_a_mask_and_weights(tmp_path):
+def test_a_batch_of_windows_has_an_image_targets_a_mask_and_weights(tmp_path: Path) -> None:
     write_split(tmp_path / "data", "train", tiles=6)
     cfg = make_config(tmp_path, batch_size=2)
     images, targets, valid, weights = next(iter(make_loader(load_windowed(cfg, "train"), cfg, shuffle=True)))
@@ -127,7 +155,7 @@ def test_a_batch_of_windows_has_an_image_targets_a_mask_and_weights(tmp_path):
     assert targets.shape == (2, 4, SIZE, SIZE) and valid.shape == (2, SIZE, SIZE) and weights.shape == (2, 3)
 
 
-def test_a_building_cut_by_the_border_of_two_tiles_is_whole_in_a_window_over_both(tmp_path):
+def test_a_building_cut_by_the_border_of_two_tiles_is_whole_in_a_window_over_both(tmp_path: Path) -> None:
     x, y = TILE
     pieces = clipped_labels(40, 20, 90, 44, anchor=(x, y), tiles=[(x, y), (x + 1, y)])  # 24 px of it in the first tile, 26 in the second
     colors = {(x, y): solid((200, 0, 0)), (x + 1, y): solid((0, 200, 0))}
@@ -143,7 +171,7 @@ def test_a_building_cut_by_the_border_of_two_tiles_is_whole_in_a_window_over_bot
     assert sample.image[10, 4, 0] > 150 and sample.image[10, 60, 1] > 150  # red on the left, green on the right
 
 
-def test_a_tile_of_another_split_is_not_looked_at(tmp_path):
+def test_a_tile_of_another_split_is_not_looked_at(tmp_path: Path) -> None:
     x, y = TILE
     write_tiles(tmp_path / "data", "train", [(1, x, y, solid((200, 0, 0)), [label_box(4, 4, 28, 28, (x, y))])])
     write_tiles(tmp_path / "data", "validation", [(1, x + 1, y, solid((0, 200, 0)), [label_box(4, 4, 28, 28, (x + 1, y))])])
@@ -152,7 +180,7 @@ def test_a_tile_of_another_split_is_not_looked_at(tmp_path):
     assert abs(sample.valid.mean() - 0.5) < 0.02 and sample.image[:, SIZE // 2 :].max() == 0
 
 
-def test_a_tile_of_another_project_is_not_looked_at(tmp_path):
+def test_a_tile_of_another_project_is_not_looked_at(tmp_path: Path) -> None:
     x, y = TILE
     write_tiles(
         tmp_path / "data",
@@ -163,7 +191,7 @@ def test_a_tile_of_another_project_is_not_looked_at(tmp_path):
     assert abs(sample.valid.mean() - 0.5) < 0.02
 
 
-def test_the_sharp_images_come_from_the_context_where_it_has_them(tmp_path):
+def test_the_sharp_images_come_from_the_context_where_it_has_them(tmp_path: Path) -> None:
     x, y = TILE
     write_tiles(tmp_path / "data", "train", [(1, x, y, solid((200, 0, 0)), []), (1, x + 1, y, solid((200, 0, 0)), [])])
     write_tiles(tmp_path / "context", "train", [(1, x, y, solid((0, 200, 0), SHARP), [])])  # only the first tile is in the context
@@ -176,7 +204,7 @@ def test_the_sharp_images_come_from_the_context_where_it_has_them(tmp_path):
     assert plain.image[10, 4, 0] > 150 and plain.image[10, 4, 1] < 60  # the stored image when it is not asked for
 
 
-def test_a_sample_takes_the_weights_of_its_project(tmp_path):
+def test_a_sample_takes_the_weights_of_its_project(tmp_path: Path) -> None:
     write_split(tmp_path / "data", "train", tiles=2, project_id=7)
     weights = tmp_path / "weights.json"
     weights.write_text(json.dumps({"projects": {"7": {"name": "n", "weight": 0.25}}}))
@@ -186,7 +214,7 @@ def test_a_sample_takes_the_weights_of_its_project(tmp_path):
     assert np.allclose(neutral.weights, [1, 1, 1])
 
 
-def test_the_same_generator_gives_the_same_sample_and_another_a_different_one(tmp_path):
+def test_the_same_generator_gives_the_same_sample_and_another_a_different_one(tmp_path: Path) -> None:
     write_split(tmp_path / "data", "train", tiles=5)
     tiles = load_windowed(make_config(tmp_path), "train")
     first, again, other = (tiles.sample(2, np.random.default_rng(seed)) for seed in (1, 1, 2))
@@ -194,13 +222,13 @@ def test_the_same_generator_gives_the_same_sample_and_another_a_different_one(tm
     assert not np.array_equal(first.targets, other.targets)
 
 
-def test_each_process_has_its_own_generator(tmp_path):
+def test_each_process_has_its_own_generator(tmp_path: Path) -> None:
     write_split(tmp_path / "data", "train", tiles=2)
     tiles = load_windowed(make_config(tmp_path), "train")
     assert isinstance(tiles, WindowedTiles) and tiles.rng() is tiles.rng()
 
 
-def test_without_any_sharp_image_under_the_window_the_stored_images_are_used_as_they_are(tmp_path):
+def test_without_any_sharp_image_under_the_window_the_stored_images_are_used_as_they_are(tmp_path: Path) -> None:
     x, y = TILE
     write_tiles(tmp_path / "data", "train", [(1, x, y, solid((200, 0, 0)), [])])
     write_tiles(tmp_path / "context", "train", [(2, x, y, solid((0, 200, 0), SHARP), [])])  # another project's tile
@@ -211,7 +239,7 @@ def test_without_any_sharp_image_under_the_window_the_stored_images_are_used_as_
 
 @pytest.mark.parametrize("mirror", [False, True])
 @pytest.mark.parametrize("degrees", [0, 37, 90, 180, -120])
-def test_the_vectors_point_to_the_building_in_a_window_that_is_turned_or_mirrored(tmp_path, degrees, mirror):
+def test_the_vectors_point_to_the_building_in_a_window_that_is_turned_or_mirrored(tmp_path: Path, degrees: int, mirror: bool) -> None:
     import math
 
     x, y = TILE
@@ -229,7 +257,7 @@ def test_the_vectors_point_to_the_building_in_a_window_that_is_turned_or_mirrore
         assert vectors[:, pixel[0], pixel[1]] @ wanted > 0.9, (degrees, mirror, dx, dy)
 
 
-def test_the_training_split_can_join_the_splits_and_a_window_then_sees_across_them(tmp_path):
+def test_the_training_split_can_join_the_splits_and_a_window_then_sees_across_them(tmp_path: Path) -> None:
     x, y = TILE
     write_tiles(tmp_path / "data", "train", [(1, x, y, solid((200, 0, 0)), [])])
     write_tiles(tmp_path / "data", "validation", [(1, x + 1, y, solid((0, 200, 0)), [])])
@@ -240,7 +268,7 @@ def test_the_training_split_can_join_the_splits_and_a_window_then_sees_across_th
     assert tiles.render(1, Window(x + 1.0, y + 0.5, 1.0), sharp=False).valid.min() == 1  # the next tile is of another split, and is there
 
 
-def test_several_context_folders_are_one_context(tmp_path):
+def test_several_context_folders_are_one_context(tmp_path: Path) -> None:
     x, y = TILE
     write_tiles(tmp_path / "data", "train", [(1, x + i, y, solid((200, 0, 0)), []) for i in range(2)])
     write_tiles(tmp_path / "first", "train", [(1, x, y, solid((0, 200, 0), SHARP), [])])
@@ -249,7 +277,7 @@ def test_several_context_folders_are_one_context(tmp_path):
     assert tiles.context is not None and set(tiles.context.rows) == {(1, x, y), (1, x + 1, y)}
 
 
-def test_the_ignore_areas_count_for_half_and_the_rest_in_full(tmp_path):
+def test_the_ignore_areas_count_for_half_and_the_rest_in_full(tmp_path: Path) -> None:
     import pyarrow as pa
     import pyarrow.parquet as pq
     import shapely
@@ -266,6 +294,6 @@ def test_the_ignore_areas_count_for_half_and_the_rest_in_full(tmp_path):
     assert (load_windowed(make_config(tmp_path, **PLAIN), "train").render(1, tile_window(TILE), sharp=False).valid == 1).all()
 
 
-def test_a_dataset_without_ignore_areas_has_none(tmp_path):
+def test_a_dataset_without_ignore_areas_has_none(tmp_path: Path) -> None:
     write_split(tmp_path / "data", "train", tiles=2)
     assert load_windowed(make_config(tmp_path, ignore=True, **PLAIN), "train").ignore is None

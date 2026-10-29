@@ -1,31 +1,31 @@
 import torch
 from hot_worker.augment import Augment
 from hot_worker.loss import Loss
-from hot_worker.model import OUTPUTS, Decoder
+from hot_worker.model import DIM, OUTPUTS, Decoder
 
 # the keys of the checkpoints on the hub (dinov3-building-segmenter-by-dataset): the decoder's parts must keep these names
 CHECKPOINT_PARTS = {"projections", "fusion_blocks", "trunk", "up1", "up2", "final_up", "head", "stem1", "stem2", "merge1", "merge2"}
 
 
-def test_decoder_parts_keep_the_names_of_the_hub_checkpoints():
+def test_decoder_parts_keep_the_names_of_the_hub_checkpoints() -> None:
     assert {key.split(".")[0] for key in Decoder().state_dict()} == CHECKPOINT_PARTS
 
 
-def test_decoder_output_has_one_map_per_output_at_full_size():
+def test_decoder_output_has_one_map_per_output_at_full_size() -> None:
     decoder = Decoder().eval()
     with torch.no_grad():
         logits = decoder(torch.randn(2, 4, 384, 4, 4), (64, 64), torch.randn(2, 3, 64, 64))
     assert logits.shape == (2, OUTPUTS, 64, 64)
 
 
-def test_loss_is_the_weighted_sum_of_its_parts():
+def test_loss_is_the_weighted_sum_of_its_parts() -> None:
     logits, target = torch.randn(3, 4, 16, 16), torch.rand(3, 4, 16, 16)
     loss = Loss(1.0, 2.0, 4.0)
     interior, border, vector = loss.parts(logits, target)
     assert torch.allclose(loss(logits, target), interior + 2 * border + 4 * vector)
 
 
-def test_loss_is_small_for_a_perfect_prediction():
+def test_loss_is_small_for_a_perfect_prediction() -> None:
     target = torch.zeros(1, 4, 16, 16)
     target[:, 0, 4:12, 4:12] = 1  # an interior
     target[:, 2:4] = 0.5  # no vectors
@@ -33,7 +33,7 @@ def test_loss_is_small_for_a_perfect_prediction():
     assert Loss()(logits, target) < 0.2
 
 
-def test_the_colour_and_noise_keep_the_shape_of_the_batch():
+def test_the_colour_and_noise_keep_the_shape_of_the_batch() -> None:
     augment = Augment(torch.device("cpu"), compiled=False)
     x = torch.rand(4, 3, 32, 32)
     out = augment(x)
@@ -47,8 +47,8 @@ def reference_soft(logits: torch.Tensor, target: torch.Tensor, smooth: float = 1
     return bce + 1 - (2 * (prob * target).sum((0, 2, 3)) + smooth) / (prob.sum((0, 2, 3)) + target.sum((0, 2, 3)) + smooth)
 
 
-def test_without_weights_and_mask_the_loss_is_the_original_one():
-    torch.manual_seed(0)
+def test_without_weights_and_mask_the_loss_is_the_original_one() -> None:
+    torch.manual_seed(0)  # pyright: ignore[reportUnknownMemberType]  # torch leaves manual_seed's seed unannotated
     logits, target = torch.randn(3, 4, 16, 16), torch.rand(3, 4, 16, 16)
     loss = Loss()
     assert torch.allclose(loss.soft(logits[:, 0:1], target[:, 0:1]), reference_soft(logits[:, 0:1], target[:, 0:1]), atol=1e-6)
@@ -56,8 +56,8 @@ def test_without_weights_and_mask_the_loss_is_the_original_one():
     assert torch.allclose(loss(logits, target), loss(logits, target, *ones), atol=1e-5)  # a weight of 1 and a mask of 1 change nothing
 
 
-def test_a_sample_with_weight_zero_counts_for_nothing():
-    torch.manual_seed(0)
+def test_a_sample_with_weight_zero_counts_for_nothing() -> None:
+    torch.manual_seed(0)  # pyright: ignore[reportUnknownMemberType]  # torch leaves manual_seed's seed unannotated
     logits, target = torch.randn(2, 4, 16, 16), torch.rand(2, 4, 16, 16)
     weights = torch.tensor([[1.0, 1.0, 1.0], [0.0, 0.0, 0.0]])
     changed = logits.clone()
@@ -67,8 +67,8 @@ def test_a_sample_with_weight_zero_counts_for_nothing():
     assert loss(logits, target, torch.zeros(2, 3)) == 0
 
 
-def test_the_weights_make_a_weighted_mean_so_the_same_weight_everywhere_changes_nothing():
-    torch.manual_seed(0)
+def test_the_weights_make_a_weighted_mean_so_the_same_weight_everywhere_changes_nothing() -> None:
+    torch.manual_seed(0)  # pyright: ignore[reportUnknownMemberType]  # torch leaves manual_seed's seed unannotated
     logits, target = torch.randn(2, 4, 16, 16), torch.rand(2, 4, 16, 16)
     loss = Loss()
     plain = loss.parts(logits, target)
@@ -77,16 +77,16 @@ def test_the_weights_make_a_weighted_mean_so_the_same_weight_everywhere_changes_
     assert torch.allclose(quarter[:2], plain[:2], atol=5e-3)  # bce + dice: only the smoothing of the dice sees the scale (more on a tiny batch)
 
 
-def test_with_weight_zero_on_one_sample_the_loss_is_that_of_the_others():
-    torch.manual_seed(0)
+def test_with_weight_zero_on_one_sample_the_loss_is_that_of_the_others() -> None:
+    torch.manual_seed(0)  # pyright: ignore[reportUnknownMemberType]  # torch leaves manual_seed's seed unannotated
     logits, target = torch.randn(2, 4, 16, 16), torch.rand(2, 4, 16, 16)
     loss = Loss()
     weights = torch.tensor([[1.0, 1.0, 1.0], [0.0, 0.0, 0.0]])
     assert torch.allclose(loss.parts(logits, target, weights), loss.parts(logits[:1], target[:1]), atol=1e-6)
 
 
-def test_pixels_that_are_not_valid_count_for_nothing():
-    torch.manual_seed(0)
+def test_pixels_that_are_not_valid_count_for_nothing() -> None:
+    torch.manual_seed(0)  # pyright: ignore[reportUnknownMemberType]  # torch leaves manual_seed's seed unannotated
     logits, target = torch.randn(2, 4, 16, 16), torch.rand(2, 4, 16, 16)
     valid = torch.ones(2, 1, 16, 16)
     valid[:, :, :, 8:] = 0  # the right half is not known
@@ -97,7 +97,7 @@ def test_pixels_that_are_not_valid_count_for_nothing():
     assert loss(logits, target, valid=torch.zeros(2, 1, 16, 16)) == 0  # and a batch with nothing known is not a NaN
 
 
-def test_the_decoder_is_wide_and_its_width_can_be_read_back_from_the_weights():
+def test_the_decoder_is_wide_and_its_width_can_be_read_back_from_the_weights() -> None:
     wide, narrow = Decoder(), Decoder(fine=1)  # narrow: the models before v0.4-lr-wide, which the prediction code still loads
     assert {key.split(".")[0] for key in narrow.state_dict()} == CHECKPOINT_PARTS
     assert sum(p.numel() for p in wide.parameters()) > sum(p.numel() for p in narrow.parameters())
@@ -110,9 +110,9 @@ def test_the_decoder_is_wide_and_its_width_can_be_read_back_from_the_weights():
         assert wide.eval()(torch.randn(1, 4, 384, 4, 4), (64, 64), torch.randn(1, 3, 64, 64)).shape == (1, OUTPUTS, 64, 64)
 
 
-def test_a_decoder_of_any_width_is_rebuilt_from_its_weights():
-    for kwargs in ({}, {"fine": 1}, {"hidden": 256}, {"hidden": 256, "fine": 4}, {"dim": 1024, "hidden": 192}):
-        decoder = Decoder(**kwargs).eval()
+def test_a_decoder_of_any_width_is_rebuilt_from_its_weights() -> None:
+    for dim, hidden, fine in ((DIM, 128, 2), (DIM, 128, 1), (DIM, 256, 2), (DIM, 256, 4), (1024, 192, 2)):
+        decoder = Decoder(dim=dim, hidden=hidden, fine=fine).eval()
         again = Decoder.from_state(decoder.state_dict()).eval()  # strict: every key and shape matches
         assert again.projections[0].weight.shape == decoder.projections[0].weight.shape
         assert sum(p.numel() for p in again.parameters()) == sum(p.numel() for p in decoder.parameters())

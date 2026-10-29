@@ -3,14 +3,16 @@
 The names of the decoder's parts are the keys of the checkpoints on the hub, so they must not change.
 """
 
-from typing import Any
+from collections.abc import Sequence
+from typing import Protocol, Self, TypedDict, Unpack
 
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 from torch.nn.utils.fusion import fuse_conv_bn_eval
 
-from .config import DIM, ENCODERS, TAPS, VIT, Config, decoder_kwargs  # noqa: F401  (VIT: the prediction code reads it from here)
+from .config import DIM, ENCODERS, TAPS, Config, DecoderConfig, decoder_kwargs
+from .config import VIT as VIT  # noqa: PLC0414  (re-exported: the prediction code reads it from here)
 
 MEAN, STD = (
     (0.485, 0.456, 0.406),
@@ -34,6 +36,15 @@ def _conv3(inp: int, out: int, conv: str) -> nn.Module:
     return nn.Conv2d(inp, out, 3, padding=1, bias=False)
 
 
+class BlockKw(TypedDict, total=False):
+    """The knobs of a ConvBlock besides its widths."""
+
+    conv: str
+    norm: str
+    act: str
+    convs: int
+
+
 class ConvBlock(nn.Module):
     """With the defaults the layers (and so the checkpoint keys block.0 .. block.4) of every published model."""
 
@@ -53,7 +64,7 @@ class ConvBlock(nn.Module):
 class Up(nn.Module):
     """Bilinear resize to an explicit size, then a ConvBlock."""
 
-    def __init__(self, inp: int, out: int, **kw: Any) -> None:
+    def __init__(self, inp: int, out: int, **kw: Unpack[BlockKw]) -> None:
         super().__init__()
         self.conv = ConvBlock(inp, out, **kw)
 
@@ -89,7 +100,7 @@ class Decoder(nn.Module):
         super().__init__()
         c1, c2, c3 = 64 * fine, 32 * fine, 16 * fine
         dims = (dim,) * taps if isinstance(dim, int) else tuple(dim)
-        kw = {"conv": conv, "norm": norm, "act": act, "convs": convs}
+        kw: BlockKw = {"conv": conv, "norm": norm, "act": act, "convs": convs}
         self.fusion, self.out_scale = fusion, out_scale
         self.projections = nn.ModuleList(nn.Conv2d(d, hidden, 1, bias=False) for d in dims)
         self.fusion_blocks = nn.ModuleList(ConvBlock(hidden, hidden, **kw) for _ in range(len(dims) if fusion == "blocks" else 1))
@@ -105,7 +116,7 @@ class Decoder(nn.Module):
         self.merge2 = ConvBlock(c2 + c3, c2, **kw)
 
     @classmethod
-    def from_state(cls, state: dict[str, Tensor], config: dict[str, Any] | None = None) -> "Decoder":
+    def from_state(cls, state: dict[str, Tensor], config: DecoderConfig | None = None) -> "Decoder":
         """A decoder of the widths of `state` (each tap's channels, the trunk's, and `fine`) and the knobs of the run's `config`
         (its config.json; none or an old one = the published architecture), with the weights loaded."""
         dims = tuple(state[f"projections.{i}.weight"].shape[1] for i in range(sum(k.startswith("projections.") for k in state)))
@@ -115,7 +126,7 @@ class Decoder(nn.Module):
         decoder.load_state_dict(state)
         return decoder
 
-    def forward(self, features: Tensor, size: tuple[int, int], image: Tensor) -> Tensor:
+    def forward(self, features: Tensor | list[Tensor], size: tuple[int, int], image: Tensor) -> Tensor:
         """`features` (B, taps, 384, g, g) or a list of (B, dim_i, g, g); `size` the (H, W) of the logits; `image` (B, 3, H, W), normalised."""
         taps = features.unbind(1) if isinstance(features, Tensor) else features
         if self.fusion == "blocks":
@@ -140,31 +151,61 @@ class Decoder(nn.Module):
         """Each BatchNorm folded into the conv before it, for inference (decoder_norm bn; a no-op for GroupNorm). Call after .eval()."""
         for seq in [m for m in self.modules() if isinstance(m, nn.Sequential)]:
             for i in range(1, len(seq)):
-                if isinstance(seq[i], nn.BatchNorm2d):
+                norm = seq[i]
+                if isinstance(norm, nn.BatchNorm2d):
                     prev = seq[i - 1]
                     conv = prev[-1] if isinstance(prev, nn.Sequential) else prev  # dw: the pointwise conv
                     if isinstance(conv, nn.Conv2d):
-                        fused = fuse_conv_bn_eval(conv, seq[i])
+                        fused = fuse_conv_bn_eval(conv, norm)
                         conv.weight, conv.bias = fused.weight, fused.bias
                         seq[i] = nn.Identity()
         return self
 
 
-def load_vit(device: torch.device, encoder: str = "vits16", taps: tuple[int, ...] | None = None) -> Any:
-    """The frozen backbone in bf16; a ViT keeps only the blocks up to the last of `taps` (a truncated ViT runs fewer blocks).
-    Typed as Any: the transformers model has no useful type for `.norm` and the call."""
+class Layer(Protocol):
+    def __call__(self, hidden: Tensor, *, position_embeddings: tuple[Tensor, Tensor]) -> Tensor: ...
+
+
+class Layers(Protocol):
+    layer: Sequence[Layer]
+
+
+class Hidden(Protocol):
+    hidden_states: tuple[Tensor, ...]
+
+
+class Backbone(Protocol):
+    """The parts of the transformers DINOv3 model (ViT or ConvNeXt) that are used; transformers does not type them."""
+
+    model: Layers  # a ViT
+
+    def __call__(self, *, pixel_values: Tensor, output_hidden_states: bool) -> Hidden: ...
+    def norm(self, hidden: Tensor) -> Tensor: ...
+    def embeddings(self, x: Tensor) -> Tensor: ...
+    def rope_embeddings(self, x: Tensor) -> tuple[Tensor, Tensor]: ...
+    def to(self, device: torch.device) -> Self: ...
+    def eval(self) -> Self: ...
+    def requires_grad_(self, requires_grad: bool = True) -> Self: ...
+
+
+def _pretrained(name: str, attn_implementation: str | None) -> Backbone:
     from transformers import AutoModel
 
+    extra = {} if attn_implementation is None else {"attn_implementation": attn_implementation}
+    return AutoModel.from_pretrained(name, dtype=torch.bfloat16, **extra)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # transformers does not type the model it builds
+
+
+def load_vit(device: torch.device, encoder: str = "vits16", taps: tuple[int, ...] | None = None) -> Backbone:
+    """The frozen backbone in bf16; a ViT keeps only the blocks up to the last of `taps` (a truncated ViT runs fewer blocks)."""
     name = ENCODERS[encoder][0]
-    extra = {} if encoder.startswith("convnext") else {"attn_implementation": "sdpa"}
-    model = AutoModel.from_pretrained(name, dtype=torch.bfloat16, **extra)
+    model = _pretrained(name, None if encoder.startswith("convnext") else "sdpa")
     if taps is not None and not encoder.startswith("convnext"):
         model.model.layer = model.model.layer[: max(taps) + 1]
     return model.to(device).eval().requires_grad_(False)
 
 
 @torch.no_grad()
-def encode(vit: Any, x: Tensor, grid: int, taps: tuple[int, ...] = TAPS, dim: Any = DIM, token_pool: int = -1) -> Tensor | list[Tensor]:
+def encode(vit: Backbone, x: Tensor, grid: int, taps: tuple[int, ...] = TAPS, dim: int | tuple[int, ...] = DIM, token_pool: int = -1) -> Tensor | list[Tensor]:
     """Normalised images (B, 3, S, S) -> (B, taps, dim, grid, grid); a ConvNeXt -> a list of (B, dim_i, grid, grid).
 
     The final LayerNorm is applied to each tapped block and the class and register tokens are dropped, which is what the
@@ -173,7 +214,7 @@ def encode(vit: Any, x: Tensor, grid: int, taps: tuple[int, ...] = TAPS, dim: An
     """
     if not isinstance(dim, int):  # a ConvNeXt: its stages at strides 4..32, brought to the stride-16 grid
         stages = vit(pixel_values=x.to(torch.bfloat16), output_hidden_states=True).hidden_states[-4:]
-        out = []
+        out: list[Tensor] = []
         for s in taps:
             m = stages[s]
             m = F.adaptive_avg_pool2d(m, grid) if m.shape[-1] > grid else F.interpolate(m, size=(grid, grid), mode="bilinear", align_corners=False) if m.shape[-1] < grid else m
@@ -184,7 +225,8 @@ def encode(vit: Any, x: Tensor, grid: int, taps: tuple[int, ...] = TAPS, dim: An
         maps = [vit.norm(hidden[tap + 1])[:, 1 + REGISTERS :].reshape(len(x), grid, grid, dim).permute(0, 3, 1, 2) for tap in taps]
         return torch.stack(maps, 1)
     x = x.to(torch.bfloat16)
-    h, rope, g, maps = vit.embeddings(x), vit.rope_embeddings(x), grid, []
+    maps: list[Tensor] = []
+    h, rope, g = vit.embeddings(x), vit.rope_embeddings(x), grid
     for i, layer in enumerate(vit.model.layer):
         h = layer(h, position_embeddings=rope)
         if i in taps:
@@ -208,12 +250,12 @@ def normalise(x: Tensor) -> Tensor:
 class Networks:
     """The frozen encoder and the decoder, with the compiled versions that the training and validation loops call."""
 
-    def __init__(self, cfg: Config, device: torch.device, vit: Any, decoder: Decoder, compiled: bool = True) -> None:
+    def __init__(self, cfg: Config, device: torch.device, vit: Backbone, decoder: Decoder, compiled: bool = True) -> None:
         self.cfg = cfg
         self.device = device
         self.vit = vit
         self.decoder = decoder
-        self._encoder = torch.compile(vit) if compiled else vit
+        self._encoder: Backbone = torch.compile(vit) if compiled else vit  # pyright: ignore[reportAttributeAccessIssue]  # the compiled module forwards the attributes
         self._decoder = torch.compile(decoder) if compiled else decoder
 
     @classmethod

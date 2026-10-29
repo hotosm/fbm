@@ -2,20 +2,20 @@ import numpy as np
 from hot_worker.tune import draw_samples
 
 
-def test_the_two_samples_are_ascending_and_share_no_tile():
+def test_the_two_samples_are_ascending_and_share_no_tile() -> None:
     first, second = draw_samples(100, 30, seed=0)
     assert len(first) == len(second) == 30
     assert list(first) == sorted(first) and list(second) == sorted(second)
     assert not set(first) & set(second)
 
 
-def test_a_small_split_is_cut_in_two_halves():
+def test_a_small_split_is_cut_in_two_halves() -> None:
     first, second = draw_samples(9, 3000, seed=0)
     assert len(first) == len(second) == 4
     assert set(first) | set(second) <= set(range(9))
 
 
-def test_the_samples_depend_on_the_seed_only():
+def test_the_samples_depend_on_the_seed_only() -> None:
     assert np.array_equal(draw_samples(100, 30, 1)[0], draw_samples(100, 30, 1)[0])
     assert not np.array_equal(draw_samples(100, 30, 1)[0], draw_samples(100, 30, 2)[0])
 
@@ -35,7 +35,7 @@ class FakeSplit:
         self.weights = {2: (0.25, 0.25, 0.25)}
 
 
-def test_the_validation_sample_counts_the_projects_by_their_weights():
+def test_the_validation_sample_counts_the_projects_by_their_weights() -> None:
     from hot_worker.data import training_sample
 
     sample = training_sample(FakeSplit(), 200, seed=0)  # pyright: ignore[reportArgumentType]

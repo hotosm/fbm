@@ -46,7 +46,7 @@ def cmd_sample(args: argparse.Namespace) -> None:
         tiles = [t for t in tiles if drone[t.project_id] is not None]
         print(f"{sum(v is not None for v in drone.values())} of {len(drone)} projects have drone imagery: {len(tiles)} tiles", file=sys.stderr)
     order, strata, th = sample.queue(tiles, args.seed, args.project_power, args.stratum_power)
-    meta = {
+    meta: sample.QueueMeta = {
         "dataset": args.dataset,
         "predictions": args.predictions,
         "seed": args.seed,

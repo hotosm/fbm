@@ -23,13 +23,29 @@ import json
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import NotRequired, TypedDict
 
-from huggingface_hub import HfApi, snapshot_download
+from huggingface_hub import (
+    HfApi,
+    snapshot_download,  # pyright: ignore[reportUnknownVariableType]  # its overloads mention an untyped tqdm
+)
 from shapely.affinity import affine_transform
 
 from golden import sample
-from golden.tiles import FIT_MIN_GAIN, NEIGHBOURS, SIZE, TileSource, _rings, _to_px, labels_path, meta, parse_key, to_geojson
+from golden.sample import QueueItem
+from golden.tiles import (
+    FIT_MIN_GAIN,
+    NEIGHBOURS,
+    SIZE,
+    Edited,
+    TileSource,
+    labels_path,
+    meta,
+    outline_rings,
+    parse_key,
+    px_transform,
+    to_geojson,
+)
 from pipeline.layout import open_dataset
 from pipeline.steps.align_shift import MAX_SHIFT_M, MIN_SHIFT_GAIN
 
@@ -38,16 +54,35 @@ BATCH = 10  # tiles a reviewer takes and commits at once
 CLAIM_TTL = 180  # min a batch stays its reviewer's; then the tiles not committed go back to the queue
 
 
+class ReviewedTile(TypedDict):
+    """A tile as a reviewer committed it."""
+
+    key: str
+    rank: int
+    status: str  # accepted or rejected
+    reviewed_at: str
+    note: NotRequired[str]
+    features: list[Edited]  # in the tile's pixels
+
+
+class Batch(TypedDict):
+    """reviews/<batch>.json"""
+
+    reviewer: str
+    batch: int
+    tiles: list[ReviewedTile]
+
+
 def file_name(key: tuple[int, int, int]) -> str:
     return "_".join(map(str, key))
 
 
-def bake_tile(source: TileSource, item: dict[str, Any], stage: Path) -> None:
+def bake_tile(source: TileSource, item: QueueItem, stage: Path) -> None:
     """Write tiles/<rank>.json and the tile's images to `stage`."""
     key = parse_key(item["key"])
     project, x, y = key
     payload = source.payload(key)
-    to_px = _to_px(meta(key).transform)
+    to_px = px_transform(meta(key).transform)
     images = {}
     for dx, dy in [(0, 0), *NEIGHBOURS]:
         k = (project, x + dx, y + dy)
@@ -66,7 +101,7 @@ def bake_tile(source: TileSource, item: dict[str, Any], stage: Path) -> None:
         images[f"{dx},{dy}"] = name
     probability = f"probability/{file_name(key)}.png"
     (stage / probability).write_bytes(source.probability_png(key))
-    tile = {
+    tile: dict[str, object] = {
         **payload,
         "rank": item["rank"],
         "stratum": item["stratum"],
@@ -75,7 +110,7 @@ def bake_tile(source: TileSource, item: dict[str, Any], stage: Path) -> None:
         "images": images,
         "probability": probability,
         # shift and fit match the labels to the model's buildings as they are, not regularised as they are shown
-        "predicted_raw": [rings for g, _ in source.predicted(key) for rings in _rings(affine_transform(g, to_px))],
+        "predicted_raw": [rings for g, _ in source.predicted(key) for rings in outline_rings(affine_transform(g, to_px))],
     }
     (stage / "tiles" / f"{item['rank']}.json").write_text(json.dumps(tile, separators=(",", ":")) + "\n")
 
@@ -94,7 +129,7 @@ def bake(out: Path, repo: str, tiles: int, n: int, stage: Path, upload: bool = T
             print(f"\rbaked {i}/{len(todo)} tiles", end="", file=sys.stderr)
         print(file=sys.stderr)
     baked = sorted(int(p.stem) for p in (stage / "tiles").glob("*.json"))
-    hub_meta = {
+    hub_meta: dict[str, object] = {
         "dataset": queue_meta["dataset"],
         "predictions": queue_meta["predictions"],
         "n": n,
@@ -121,7 +156,7 @@ def bake(out: Path, repo: str, tiles: int, n: int, stage: Path, upload: bool = T
         commit_message=f"bake {len(baked)} tiles",
     )
     if not api.file_exists(repo, "state.json", repo_type="dataset"):  # never replaced: it holds the reviewers' progress
-        state = {"claims": {}, "reviewed": {}, "next_batch": 0}
+        state: dict[str, object] = {"claims": {}, "reviewed": {}, "next_batch": 0}
         api.upload_file(path_or_fileobj=json.dumps(state, indent=1).encode(), path_in_repo="state.json", repo_id=repo, repo_type="dataset", commit_message="start the golden set")
     print(f"uploaded to https://huggingface.co/datasets/{repo}", file=sys.stderr)
 
@@ -131,15 +166,15 @@ def pull(out: Path, repo: str) -> int:
     items, queue_meta = sample.read_queue(out)
     folder = Path(snapshot_download(repo, repo_type="dataset", allow_patterns=["reviews/*.json"]))
     log = out / "reviews.jsonl"
-    logged = {(r["key"], r["reviewed_at"]) for r in map(json.loads, log.read_text().splitlines())} if log.exists() else set()
+    logged: set[tuple[str, str]] = {(r["key"], r["reviewed_at"]) for r in map(json.loads, log.read_text().splitlines())} if log.exists() else set()
     new = 0
     for path in sorted((folder / "reviews").glob("*.json"), key=lambda p: int(p.stem)):
-        batch = json.loads(path.read_text())
+        batch: Batch = json.loads(path.read_text())
         for t in batch["tiles"]:
             if (t["key"], t["reviewed_at"]) in logged:
                 continue
             key = parse_key(t["key"])
-            props = {
+            props: dict[str, object] = {
                 "key": t["key"],
                 "rank": t["rank"],
                 "stratum": items[t["rank"]]["stratum"],

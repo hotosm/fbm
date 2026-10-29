@@ -1,21 +1,29 @@
 import json
+from pathlib import Path
+
+import pytest
 
 from golden import hub
+from golden.hub import ReviewedTile
 
 
-def test_pull_writes_the_committed_reviews_once(tmp_path, monkeypatch):
+def test_pull_writes_the_committed_reviews_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     out, repo = tmp_path / "out", tmp_path / "repo"
     out.mkdir()
     items = [{"rank": i, "key": f"1/{1000 + i}/2000", "stratum": "empty"} for i in range(3)]
     (out / "queue.jsonl").write_text("".join(json.dumps(it) + "\n" for it in items))
     (out / "queue.json").write_text(json.dumps({"dataset": "test"}))
     (repo / "reviews").mkdir(parents=True)
-    tiles = [
+    tiles: list[ReviewedTile] = [
         {"rank": 1, "key": "1/1001/2000", "status": "accepted", "reviewed_at": "2026-10-13T10:00:00+00:00", "features": [{"osm_id": 5, "status": "moved", "rings": [[[10, 10], [50, 10], [50, 40], [10, 40]]]}]},
         {"rank": 0, "key": "1/1000/2000", "status": "rejected", "reviewed_at": "2026-10-13T10:01:00+00:00", "features": []},
     ]
     (repo / "reviews" / "0.json").write_text(json.dumps({"batch": 0, "reviewer": "ann", "tiles": tiles}))
-    monkeypatch.setattr(hub, "snapshot_download", lambda *a, **k: str(repo))
+
+    def snapshot_download(*args: object, **kwargs: object) -> str:
+        return str(repo)
+
+    monkeypatch.setattr(hub, "snapshot_download", snapshot_download)
 
     assert hub.pull(out, "x/y") == 2
     accepted = json.loads((out / "labels" / "1_1001_2000.geojson").read_text())

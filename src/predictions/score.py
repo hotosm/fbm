@@ -22,11 +22,11 @@ import multiprocessing as mp
 import os
 import re
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from multiprocessing.pool import Pool
 from pathlib import Path
-from typing import Any
+from typing import TypeAlias
 
 import geopandas as gpd
 import numpy as np
@@ -38,6 +38,7 @@ from polymetrics import shape
 from polymetrics.matching import match
 from polymetrics.metrics import map_scores_from, primary_from_match
 from rasterio.features import rasterize
+from shapely.geometry import Polygon
 from shapely.geometry.base import BaseGeometry
 
 from pipeline import tile
@@ -45,16 +46,16 @@ from pipeline.layout import DATASET_REPO, KEY, Dataset, open_dataset
 from predictions.format import LEVELS, ROW_GROUP, SIZE, unpack, write_options
 from predictions.geo import mercator, pixels
 
+Polymetrics: TypeAlias = dict[str, float | None]
+Value: TypeAlias = float | Polymetrics | None
+Row: TypeAlias = dict[str, Value]  # the score columns of one tile, by column name
+
+
 MASK_LEVEL = LEVELS // 2  # level 16 of 0..31 is 0.516: the first one above 0.5
 IOU_THRESHOLD = 0.5
-POLYMETRICS = pa.struct(
-    [(n, pa.float32()) for n in ("precision", "recall", "f1", "mean_iou", "map_50", "map_50_95", "avg_vertices", "orthogonality")]
-    + [(n, pa.int32()) for n in ("tp", "fp", "fn")]
-)
+POLYMETRICS = pa.struct([(n, pa.float32()) for n in ("precision", "recall", "f1", "mean_iou", "map_50", "map_50_95", "avg_vertices", "orthogonality")] + [(n, pa.int32()) for n in ("tp", "fp", "fn")])
 KEYS = pa.schema([("project_id", pa.int32()), ("tile_id", pa.string()), ("split", pa.string())])
-SCORES = pa.schema(
-    [(n, pa.float32()) for n in ("f1", "iou", "pq", "sq", "rq", "polis")] + [("polymetrics", POLYMETRICS), ("buildings_found", pa.int32()), ("buildings_labeled", pa.int32())]
-)
+SCORES = pa.schema([(n, pa.float32()) for n in ("f1", "iou", "pq", "sq", "rq", "polis")] + [("polymetrics", POLYMETRICS), ("buildings_found", pa.int32()), ("buildings_labeled", pa.int32())])
 METRICS = pa.schema([*KEYS, *SCORES])
 _NUMBERS = tuple(SCORES.names[:6])
 
@@ -80,24 +81,26 @@ def polis(a: BaseGeometry, b: BaseGeometry) -> float:
     """PoLiS distance between two polygons in the units of their coordinates: the mean distance from the vertices of each one to the outline of the other, averaged over the
     two (Avbelj et al., "A metric for polygon comparison and building extraction evaluation", 2015). Outlines are the exterior rings; the closing vertex is not counted."""
 
-    def polygons(g: BaseGeometry) -> list[BaseGeometry]:  # a multipolygon, or a collection holding one (what cutting a label can leave), down to its polygons
+    def polygons(g: BaseGeometry) -> list[Polygon]:  # a multipolygon, or a collection holding one (what cutting a label can leave), down to its polygons
         parts = [g]
         while any(q.geom_type in ("MultiPolygon", "GeometryCollection") for q in parts):
             parts = [r for q in parts for r in (shapely.get_parts(q) if q.geom_type in ("MultiPolygon", "GeometryCollection") else [q])]
-        return [q for q in parts if q.geom_type == "Polygon" and not q.is_empty]
+        return [q for q in parts if isinstance(q, Polygon) and not q.is_empty]
 
     def one_way(p: BaseGeometry, q: BaseGeometry) -> float:
         rings = [g.exterior for g in polygons(p)]
         vertices = shapely.points(np.concatenate([shapely.get_coordinates(r)[:-1] for r in rings]))
-        return float(shapely.distance(vertices, shapely.multilinestrings([g.exterior for g in polygons(q)])).mean())
+        return float(shapely.distance(vertices, shapely.multilinestrings([g.exterior for g in polygons(q)])).mean())  # pyright: ignore[reportUnknownMemberType]  # shapely's stub leaves **kwargs untyped
 
     return (one_way(a, b) + one_way(b, a)) / 2
 
 
-def _objects(instances: list[tuple[bytes, float]], labels: list[BaseGeometry], lat: float) -> dict[str, Any]:
+def _objects(instances: list[tuple[bytes, float]], labels: list[BaseGeometry], lat: float) -> Row:
     """Match the polygons to the labels and score the tile; coordinates in web mercator like polymetrics, PoLiS scaled to ground metres."""
-    predicted = gpd.GeoDataFrame(geometry=[_metres(shapely.from_wkb(w)) for w, _ in instances], crs=3857)
-    truth = gpd.GeoDataFrame(geometry=[_metres(g) for g in labels], crs=3857)
+    predicted_shapes = [_metres(shapely.from_wkb(w)) for w, _ in instances]
+    truth_shapes = [_metres(g) for g in labels]
+    predicted = gpd.GeoDataFrame(geometry=predicted_shapes, crs=3857)
+    truth = gpd.GeoDataFrame(geometry=truth_shapes, crs=3857)
     m = match(predicted, truth, IOU_THRESHOLD)
     core = primary_from_match(m, len(predicted), len(truth))
     scores = np.array([s for _, s in instances], np.float64)
@@ -106,7 +109,7 @@ def _objects(instances: list[tuple[bytes, float]], labels: list[BaseGeometry], l
     sq = core["mean_iou"]
     rq = tp / (tp + (core["fp"] + core["fn"]) / 2) if tp + core["fp"] + core["fn"] else None
     ground = np.cos(np.radians(lat))  # a mercator metre is 1 / cos(lat) ground metres long
-    pairs = [polis(predicted.geometry.iloc[i], truth.geometry.iloc[j]) * ground for i, j in zip(m.pred_idx, m.truth_idx, strict=True)]
+    pairs = [polis(predicted_shapes[int(i)], truth_shapes[int(j)]) * ground for i, j in zip(m.pred_idx, m.truth_idx, strict=True)]
     return {
         "pq": None if rq is None else sq * rq,
         "sq": None if rq is None else sq,
@@ -126,7 +129,7 @@ def _objects(instances: list[tuple[bytes, float]], labels: list[BaseGeometry], l
     }
 
 
-def score_tile(task: tuple[bytes, list[tuple[bytes, float]], list[bytes] | None, int, int]) -> dict[str, Any]:
+def score_tile(task: tuple[bytes, list[tuple[bytes, float]], list[bytes] | None, int, int]) -> Row:
     """The score columns of one tile from its mask cell, its polygons (WKB, score), its labels (WKB; None when the label version lacks the tile) and its tile x, y."""
     cell, instances, labelled, x, y = task
     if labelled is None:
@@ -134,7 +137,7 @@ def score_tile(task: tuple[bytes, list[tuple[bytes, float]], list[bytes] | None,
     labels = [g for g in (shapely.make_valid(shapely.from_wkb(w)) for w in labelled) if not g.is_empty]
     labels = [p for g in labels for p in getattr(g, "geoms", [g]) if p.geom_type == "Polygon" and not p.is_empty]
     f1, iou = _pixel_scores(cell, labels, x, y)
-    out: dict[str, Any] = {"f1": f1, "iou": iou, "buildings_labeled": len(labels), "buildings_found": 0}
+    out: Row = {"f1": f1, "iou": iou, "buildings_labeled": len(labels), "buildings_found": 0}
     if labels or instances:
         latitude = tile.lat(y + 0.5)
         out |= _objects(instances, labels, latitude)
@@ -162,8 +165,8 @@ class Labels:
     def __init__(self, dataset: Dataset):
         table = pa.concat_tables([pq.read_table(dataset.file(f["path"]), columns=[*KEY, "labels"]) for f in dataset.files]).combine_chunks()
         self._labels = table["labels"]
-        self._split = [f["split"] for f in dataset.files for _ in range(f["rows"])]
-        self._row = {k: i for i, k in enumerate(zip(*(table[c].to_pylist() for c in KEY), strict=True))}
+        self._split: list[str] = [f["split"] for f in dataset.files for _ in range(f["rows"])]
+        self._row = {k: i for i, k in enumerate(zip(table["project_id"].to_pylist(), table["tile_x"].to_pylist(), table["tile_y"].to_pylist(), strict=True))}
 
     def __len__(self) -> int:
         return len(self._row)
@@ -172,7 +175,7 @@ class Labels:
         """(split, WKB of the labels) of each tile; None for a tile the version does not have."""
         keys = list(keys)
         found = [i for k in keys if (i := self._row.get(k)) is not None]
-        by_row = dict(zip(found, self._labels.take(pa.array(found, pa.int64())).to_pylist(), strict=True))
+        by_row = dict(zip(found, self._labels.take(found).to_pylist(), strict=True))
         return [None if (i := self._row.get(k)) is None else (self._split[i], [b["geometry"] for b in by_row[i]]) for k in keys]
 
 
@@ -187,16 +190,16 @@ class ScoreReport:
     seconds: float
     mean: dict[str, float]  # means over the scored tiles
 
-    def summary(self, root: Path) -> dict[str, Any]:
+    def summary(self, root: Path) -> dict[str, str | float]:
         """What the manifest says about the file, which is under `root`."""
         return {"file": self.file.relative_to(root).as_posix(), "tiles": self.scored, **{k: round(v, 4) for k, v in self.mean.items() if k in ("f1", "iou", "pq", "polis")}}
 
 
-def _table(keys: list[dict[str, Any]], rows: list[dict[str, Any]]) -> pa.Table:
+def _table(keys: list[dict[str, str | int]], rows: list[Row]) -> pa.Table:
     return pa.table({**{n: [k[n] for k in keys] for n in KEYS.names}, **{n: [r.get(n) for r in rows] for n in SCORES.names}}, schema=METRICS)
 
 
-def score_set(folder: Path, labels: Labels, dataset_key: str, source: dict[str, Any], workers: int = 8, pool: Pool | None = None) -> ScoreReport:
+def score_set(folder: Path, labels: Labels, dataset_key: str, source: Mapping[str, str | None], workers: int = 8, pool: Pool | None = None) -> ScoreReport:
     """Score the prediction set in `folder` (`<root>/predictions/<id>`) against `labels`, the dataset version `dataset_key`, into `<root>/metrics/<id>/<dataset_key>.parquet`
     (replacing an earlier file). `source` says where the labels come from (repo, revision, commit) and goes in the file's metadata. The set's own files are not touched."""
     channels, polygons = pq.ParquetFile(folder / "channels.parquet"), pq.ParquetFile(folder / "polygons.parquet")
@@ -222,23 +225,24 @@ def score_set(folder: Path, labels: Labels, dataset_key: str, source: dict[str, 
     pool = pool or mp.get_context("spawn").Pool(workers)  # fresh interpreters: a fork of this process, with its parquet and BLAS threads, can deadlock or crash
     try:
         with pq.ParquetWriter(f"{final}.tmp", schema, **write_options(schema.names)) as out:
-            for g in range(channels.num_row_groups):
+            for g in range(channels.metadata.num_row_groups):
                 block = channels.read_row_group(g, columns=["project_id", "tile_id", "mask"])
                 shapes = polygons.read_row_group(g, columns=["project_id", "tile_x", "tile_y", "instances"])
                 xs, ys, projects = shapes["tile_x"].to_pylist(), shapes["tile_y"].to_pylist(), shapes["project_id"].to_pylist()
                 if block["project_id"].to_pylist() != projects or block["tile_id"].to_pylist() != [f"OAM-{x}-{y}-19" for x, y in zip(xs, ys, strict=True)]:
                     raise SystemExit(f"{folder}: row group {g} of the two files holds different tiles")
                 found = labels.get(zip(projects, xs, ys, strict=True))
-                tiles = [i for i, f in enumerate(found) if f is not None]
+                tiles = {i: f for i, f in enumerate(found) if f is not None}
                 cells, instances = block["mask"], shapes["instances"].to_pylist()
-                tasks = [(cells[i].as_py(), [(b["geometry"], b["score"]) for b in instances[i]], found[i][1], xs[i], ys[i]) for i in tiles]  # pyright: ignore[reportOptionalSubscript]
+                tasks = [(cells[i].as_py(), [(b["geometry"], b["score"]) for b in instances[i]], f[1], xs[i], ys[i]) for i, f in tiles.items()]
                 rows = pool.map(score_tile, tasks, chunksize=8)
-                keys = [{"project_id": projects[i], "tile_id": block["tile_id"][i].as_py(), "split": found[i][0]} for i in tiles]  # pyright: ignore[reportOptionalSubscript]
+                keys = [{"project_id": projects[i], "tile_id": block["tile_id"][i].as_py(), "split": f[0]} for i, f in tiles.items()]
                 for r in rows:
                     scored += 1
                     for n in _NUMBERS:
-                        if r.get(n) is not None:
-                            sums[n] += r[n]
+                        v = r.get(n)
+                        if isinstance(v, float | int):
+                            sums[n] += v
                             counts[n] += 1
                 if rows:
                     out.write_table(_table(keys, rows), row_group_size=ROW_GROUP)
@@ -249,7 +253,7 @@ def score_set(folder: Path, labels: Labels, dataset_key: str, source: dict[str, 
     return ScoreReport(final, channels.metadata.num_rows, scored, time.time() - t0, {n: sums[n] / counts[n] for n in _NUMBERS if counts[n]})
 
 
-def label_source(dataset: Dataset) -> dict[str, Any]:
+def label_source(dataset: Dataset) -> dict[str, str | None]:
     """Where a dataset version's labels come from, for the metadata of a metrics file: the hub repo, revision and the commit that revision pointed to."""
     if dataset.repo is None:
         return {"folder": str(dataset.root)}

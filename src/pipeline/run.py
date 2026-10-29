@@ -49,10 +49,9 @@ import json
 import os
 import random
 import shutil
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
 
 import pyarrow.parquet as pq
 
@@ -60,7 +59,15 @@ from pipeline.base import Step
 from pipeline.dataset import dataset
 from pipeline.export import finish_version
 from pipeline.final import run_final
-from pipeline.layout import Dataset, build_table, to_pieces, write_part
+from pipeline.layout import (
+    Dataset,
+    Manifest,
+    ProjectEntry,
+    TileInput,
+    build_table,
+    to_pieces,
+    write_part,
+)
 from pipeline.predictions import PREDICTION_SET, PredictionSet
 from pipeline.realign import realign
 from pipeline.refine import Ensemble
@@ -73,7 +80,7 @@ from pipeline.steps.nodata import nodata
 KEEP_AS_IS = ("validation",)  # the splits --keep-validation copies unchanged: the golden set's labels are corrected by hand
 
 
-def default_steps(predictions: PredictionSet, projects: Mapping[int, Mapping[str, Any]]) -> list[Step]:
+def default_steps(predictions: PredictionSet, projects: Mapping[int, ProjectEntry]) -> list[Step]:
     """The steps in the order they run; the ones that compare with a model get its `predictions`, the ones that pick projects
     the `projects` of the dataset version that is read."""
     return [
@@ -103,12 +110,13 @@ def _ahead[T](items: Iterable[T]) -> Iterator[T]:
             yield item
 
 
-def run_file(ds: Dataset, rows: list[int], out_dir: Path, name: str, steps: list[Step], batch: int) -> tuple[int, int]:
+def run_file(ds: Dataset, rows: Sequence[int], out_dir: Path, name: str, steps: Sequence[Step], batch: int) -> tuple[int, int]:
     """Run the steps over `rows` (all in one tile file of `ds`) and write the kept tiles as `tiles/<name>.parquet` and
     the results as `results/<name>.csv`, the latter last since it marks the file as finished. Returns (kept, total)."""
     names = [_name(s) for s in steps]
     header = ["project_id", "tile_x", "tile_y", "dropped", "dropped_by", *(f"{n}_confidence" for n in names), *(f"{n}_info" for n in names)]
-    kept, results = [], []
+    kept: list[TileInput] = []
+    results: list[list[str | int | float | bool]] = []
     for chunk in _ahead(itertools.batched(ds.tiles(rows), batch)):
         for tile in chunk:
             buildings, meta = tile.buildings, tile.meta
@@ -141,17 +149,17 @@ def run_file(ds: Dataset, rows: list[int], out_dir: Path, name: str, steps: list
     return len(kept), len(results)
 
 
-def _run_file_in_worker(source: str | None, rows: list[int], out_dir: Path, name: str, steps: list[Step], batch: int) -> tuple[int, int]:
+def _run_file_in_worker(source: str | None, rows: Sequence[int], out_dir: Path, name: str, steps: Sequence[Step], batch: int) -> tuple[int, int]:
     """`run_file` in a worker process, which opens the dataset itself rather than receiving it."""
     return run_file(dataset(source), rows, out_dir, name, steps, batch)
 
 
-def copy_as_is(ds: Dataset, file: int, rows: list[int], tiles_dir: Path) -> None:
+def copy_as_is(ds: Dataset, file: int, rows: Sequence[int], tiles_dir: Path) -> None:
     """Write `rows` (global row numbers, all in tile file `file` of `ds`) to `tiles_dir` unchanged, under the file's name."""
     path = ds.file(ds.files[file]["path"])
     dest = tiles_dir / Path(ds.files[file]["path"]).name
     tiles_dir.mkdir(parents=True, exist_ok=True)
-    start = int(ds._starts[file])
+    start = int(ds.starts[file])
     if len(rows) == ds.files[file]["rows"]:
         shutil.copy2(path, dest)
     else:
@@ -171,15 +179,15 @@ def _write_results(out_dir: Path) -> None:
 
 def run(
     out_dir: Path,
-    steps: list[Step] | None = None,
+    steps: Sequence[Step] | None = None,
     source: str | None = None,
     rows: Iterable[int] | None = None,
     batch: int = 64,
     workers: int | None = None,
-    final_steps: list[Step] | None = None,
+    final_steps: Sequence[Step] | None = None,
     version: float | None = None,
     keep_as_is: tuple[str, ...] = (),
-) -> dict[str, Any]:
+) -> Manifest:
     """Run the steps over `rows` (global row numbers of the dataset at `source`; default all) and write the next version
     to `out_dir`, skipping the tile files already finished there, on up to `workers` processes (default: one per CPU, 1
     runs in this process). Then move the labels (corrected against the ensemble of `pipeline.refine`) and run `final_steps` over

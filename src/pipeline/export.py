@@ -7,9 +7,9 @@ tiles that were kept) and the dataset card `README.md` with this version's stati
 Upload the folder with: uv run python scripts/upload_hf.py <out_dir> <message>
 """
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
 import pyarrow.parquet as pq
 
@@ -18,6 +18,8 @@ from pipeline.layout import (
     KEY,
     SPLITS,
     Dataset,
+    Manifest,
+    ProjectEntry,
     add_tile_to_project,
     check_version,
     project_entry,
@@ -25,13 +27,14 @@ from pipeline.layout import (
 )
 
 
-def finish_version(out_dir: Path, src: Dataset, steps: list[str], version: float | None = None) -> dict[str, Any]:
+def finish_version(out_dir: Path, src: Dataset, steps: Sequence[str], version: float | None = None) -> Manifest:
     """Write the manifest and card of the tile files in `out_dir`, made from `src` by `steps`, as `version` (default: one
     above `src`'s); returns the manifest."""
-    projects: dict[int, dict[str, Any]] = {}
+    projects: dict[int, ProjectEntry] = {}
     for split in SPLITS:
         for path in sorted((out_dir / "tiles").glob(f"{split}-*.parquet")):
-            for project_id, x, y in zip(*(pq.read_table(path, columns=list(KEY)).column(k).to_pylist() for k in KEY), strict=True):
+            table = pq.read_table(path, columns=list(KEY))
+            for project_id, x, y in zip(*(table.column(k).to_pylist() for k in KEY), strict=True):
                 info = src.projects[project_id]
                 p = projects.setdefault(project_id, project_entry(info["name"], info["country"], info["organisation"], info["imagery_url"]))
                 add_tile_to_project(p, x, y)
@@ -42,7 +45,7 @@ def finish_version(out_dir: Path, src: Dataset, steps: list[str], version: float
         version=version,
         label=f"v{version} (cleaned: {', '.join(steps)})",
         repo=DATASET_REPO,
-        derived_from={"version": src.version, "steps": steps},
+        derived_from={"version": src.version, "steps": list(steps)},
     )
     if problems := check_version(out_dir):
         raise RuntimeError("the written version is not valid: " + "; ".join(problems))
@@ -50,7 +53,7 @@ def finish_version(out_dir: Path, src: Dataset, steps: list[str], version: float
     return manifest
 
 
-def write_card(hf_dir: Path, manifest: dict[str, Any]) -> None:
+def write_card(hf_dir: Path, manifest: Manifest) -> None:
     """The dataset card: what the layout is, and this version's tile, project and country counts."""
     d = manifest["dataset"]
     by_country: dict[str, list[int]] = {}
@@ -59,6 +62,7 @@ def write_card(hf_dir: Path, manifest: dict[str, Any]) -> None:
         c[0] += 1
         c[1] += p["tiles"]
     derived = d.get("derived_from")
+    splits = [s for s in SPLITS if any(f["split"] == s for f in manifest["tile_files"])]  # a split with no files would break the card
     lines = [
         "---",
         "license:",
@@ -76,7 +80,7 @@ def write_card(hf_dir: Path, manifest: dict[str, Any]) -> None:
         "configs:",
         "- config_name: default",
         "  data_files:",
-        *(f"  - split: {s}\n    path: tiles/{s}-*.parquet" for s in SPLITS),
+        *(f"  - split: {s}\n    path: tiles/{s}-*.parquet" for s in splits),
         "---",
         "",
         "# HOT Building Segmentation",

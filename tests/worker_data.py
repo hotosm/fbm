@@ -3,8 +3,6 @@
 import itertools
 from collections.abc import Sequence
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
 
 import cv2
 import numpy as np
@@ -13,17 +11,23 @@ import pyarrow.parquet as pq
 import shapely
 import torch
 import torch.nn.functional as F
-from hot_worker.model import DIM, REGISTERS
-from hot_worker.preprocess import tile_lat, tile_lon
-from shapely import wkb
+from hot_worker.model import DIM, REGISTERS, Layer, Layers
+from hot_worker.preprocess import Label, tile_lat, tile_lon
 from torch import nn
 
 SIZE = 64  # px of the target maps in the tests
 TILE = (300000, 200000)
 _ids = itertools.count(1)
 
-type Label = dict[str, Any]
-type Tile = tuple[int, int, list[Label]]  # tile_x, tile_y, its labels
+
+
+class StoredLabel(Label):
+    """A label as the dataset stores it: with the flag that says its geometry was cut at the tile edge."""
+
+    is_clipped: bool
+
+
+type Tile = tuple[int, int, list[StoredLabel]]  # tile_x, tile_y, its labels
 
 IMAGE = pa.struct([("bytes", pa.binary()), ("path", pa.string())])
 LABEL = pa.struct([("osm_id", pa.int64()), ("geometry", pa.binary()), ("is_clipped", pa.bool_())])
@@ -38,25 +42,25 @@ def tile_polygon(x0: float, y0: float, x1: float, y1: float, tile: tuple[int, in
     return shapely.Polygon([lonlat(x0, y0), lonlat(x1, y0), lonlat(x1, y1), lonlat(x0, y1)])
 
 
-def label_box(x0: float, y0: float, x1: float, y1: float, tile: tuple[int, int] = TILE, osm_id: int | None = None) -> Label:
+def label_box(x0: float, y0: float, x1: float, y1: float, tile: tuple[int, int] = TILE, osm_id: int | None = None) -> StoredLabel:
     """A rectangle given in pixels of the tile image, as a label of that tile: WKB in lon/lat."""
     return {
         "osm_id": next(_ids) if osm_id is None else osm_id,
-        "geometry": wkb.dumps(tile_polygon(x0, y0, x1, y1, tile)),
+        "geometry": shapely.to_wkb(tile_polygon(x0, y0, x1, y1, tile)),
         "is_clipped": False,
     }
 
 
 def clipped_labels(
     x0: float, y0: float, x1: float, y1: float, anchor: tuple[int, int], tiles: Sequence[tuple[int, int]]
-) -> dict[tuple[int, int], Label]:
+) -> dict[tuple[int, int], StoredLabel]:
     """One building given in the pixels of the `anchor` tile, as the pieces that each of `tiles` holds, the way the dataset cuts them."""
     building, osm_id = tile_polygon(x0, y0, x1, y1, anchor), next(_ids)
-    pieces = {}
+    pieces: dict[tuple[int, int], StoredLabel] = {}
     for x, y in tiles:
         piece = shapely.intersection(building, tile_polygon(0, 0, SIZE, SIZE, (x, y)))
         if not piece.is_empty and piece.area > 0:
-            pieces[(x, y)] = {"osm_id": osm_id, "geometry": wkb.dumps(piece), "is_clipped": True}
+            pieces[(x, y)] = {"osm_id": osm_id, "geometry": shapely.to_wkb(piece), "is_clipped": True}
     return pieces
 
 
@@ -73,7 +77,7 @@ def solid(color: tuple[int, int, int], size: int = 256) -> bytes:
     return cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 100])[1].tobytes()
 
 
-def write_tiles(folder: Path, name: str, rows: Sequence[tuple[int, int, int, bytes, list[Label]]]) -> None:
+def write_tiles(folder: Path, name: str, rows: Sequence[tuple[int, int, int, bytes, list[StoredLabel]]]) -> None:
     """tiles/<name>.parquet with (project_id, tile_x, tile_y, image, labels) rows, which is how the dataset is laid out."""
     folder.mkdir(parents=True, exist_ok=True)
     table = pa.table(
@@ -90,11 +94,24 @@ def write_tiles(folder: Path, name: str, rows: Sequence[tuple[int, int, int, byt
 
 def write_split(folder: Path, split: str, tiles: int, project_id: int = 1) -> None:
     """A split of `tiles` tiles in a row, each with two buildings."""
-    rows = []
+    rows: list[tuple[int, int, int, bytes, list[StoredLabel]]] = []
     for i in range(tiles):
         x, y = TILE[0] + i, TILE[1]
         rows.append((project_id, x, y, jpeg(i), [label_box(4, 4, 28, 28, (x, y)), label_box(36, 36, 60, 60, (x, y))]))
     write_tiles(folder, split, rows)
+
+
+class FakeHidden:
+    """What a ViT call returns: the hidden states of its layers."""
+
+    def __init__(self, hidden_states: tuple[torch.Tensor, ...]) -> None:
+        self.hidden_states = hidden_states
+
+
+class FakeLayers:
+    """The transformer blocks of the ViT, of which the stand-in has none."""
+
+    layer: Sequence[Layer] = ()
 
 
 class FakeVit(nn.Module):
@@ -103,12 +120,19 @@ class FakeVit(nn.Module):
     def __init__(self, grid: int) -> None:
         super().__init__()
         self.grid = grid
+        self.model: Layers = FakeLayers()
         self.norm = nn.LayerNorm(DIM)
         self.project = nn.Linear(3, DIM)
         self.requires_grad_(False)
 
-    def forward(self, pixel_values: torch.Tensor, output_hidden_states: bool = True) -> SimpleNamespace:
+    def embeddings(self, x: torch.Tensor) -> torch.Tensor:
+        raise NotImplementedError("the stand-in has no blocks to feed")
+
+    def rope_embeddings(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        raise NotImplementedError("the stand-in has no blocks to feed")
+
+    def forward(self, pixel_values: torch.Tensor, output_hidden_states: bool = True) -> FakeHidden:
         pooled = F.adaptive_avg_pool2d(pixel_values.float(), self.grid).flatten(2).transpose(1, 2)  # (B, grid * grid, 3)
         tokens = self.project(pooled)
         special = torch.zeros(len(tokens), 1 + REGISTERS, DIM)  # the class token and the registers
-        return SimpleNamespace(hidden_states=[torch.cat([special, tokens], 1)] * 13)
+        return FakeHidden((torch.cat([special, tokens], 1),) * 13)

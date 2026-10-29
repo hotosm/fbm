@@ -9,13 +9,19 @@ Both are written in parts of PART rows as the run goes, so an interrupted run re
 layout map-inspector's range requests need (see map-inspector/tools/repack_predictions.py).
 """
 
+from __future__ import (
+    annotations,  # pyarrow's classes are generic only for the checker (typings/)
+)
+
 import os
 from collections.abc import Iterable, Mapping
 from pathlib import Path
+from typing import Any, TypedDict
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
+from numpy.typing import NDArray
 
 SIZE = 256  # px per side of a stored channel
 LEVELS = 32
@@ -42,24 +48,24 @@ POLYGON_SCHEMA = pa.schema(
 _DICTIONARY_COLUMNS = ("project_id", "tile_id", "split")  # the packed cells do not repeat, so a dictionary would only cost
 
 
-def to_levels(p: np.ndarray) -> np.ndarray:
+def to_levels(p: NDArray[np.floating]) -> NDArray[np.uint8]:
     """Probabilities in [0, 1] to levels 0..LEVELS-1 (uint8)."""
     return np.clip(np.rint(p * (LEVELS - 1)), 0, LEVELS - 1).astype(np.uint8)
 
 
-def pack(levels: np.ndarray) -> np.ndarray:
+def pack(levels: NDArray[np.uint8]) -> NDArray[np.uint8]:
     """(N, SIZE*SIZE) levels to (N, CELL) bytes: value i in bits BITS*i.., most significant bit first."""
     bits = ((levels[..., None] >> _SHIFTS) & 1).reshape(len(levels), -1)
     return np.packbits(bits, axis=1)
 
 
-def unpack(cell: bytes) -> np.ndarray:
+def unpack(cell: bytes) -> NDArray[np.uint8]:
     """The levels (SIZE*SIZE) of one cell; the inverse of `pack`, and of map-inspector's `unpack`."""
     bits = np.unpackbits(np.frombuffer(cell, np.uint8))[: SIZE * SIZE * BITS].reshape(-1, BITS)
     return (bits @ _WEIGHTS).astype(np.uint8)
 
 
-def channel_table(keys: Mapping[str, pa.Array], levels: Mapping[str, np.ndarray]) -> pa.Table:
+def channel_table(keys: Mapping[str, pa.Array[Any] | pa.ChunkedArray[Any]], levels: Mapping[str, NDArray[np.uint8]]) -> pa.Table:
     """Rows for `channels.parquet`: the key columns and one packed column per channel; `levels[c]` is (N, SIZE*SIZE)."""
     cols = dict(keys)
     for name, v in levels.items():
@@ -68,15 +74,23 @@ def channel_table(keys: Mapping[str, pa.Array], levels: Mapping[str, np.ndarray]
     return pa.table(cols)
 
 
-def polygon_table(keys: Mapping[str, pa.Array], tile_xy: np.ndarray, instances: Iterable[Iterable[tuple[int, bytes, float, bool]]]) -> pa.Table:
+def polygon_table(keys: Mapping[str, pa.Array[Any] | pa.ChunkedArray[Any]], tile_xy: NDArray[np.integer], instances: Iterable[Iterable[tuple[int, bytes, float, bool]]]) -> pa.Table:
     """Rows for `polygons.parquet`: `instances[i]` are the (id, wkb, score, is_clipped) of tile i; `tile_xy` is (N, 2)."""
     cols = {**keys, "tile_x": pa.array(tile_xy[:, 0].astype(np.int32)), "tile_y": pa.array(tile_xy[:, 1].astype(np.int32))}
     cols["instances"] = pa.array([[dict(zip(INSTANCE.names, row)) for row in tile] for tile in instances], pa.list_(INSTANCE))
     return pa.table(cols, schema=POLYGON_SCHEMA)
 
 
-def write_options(columns: Iterable[str]) -> dict:
-    return dict(compression="snappy", write_page_index=True, data_page_size=PAGE_BYTES, write_batch_size=16, use_dictionary=[c for c in _DICTIONARY_COLUMNS if c in columns])
+class WriteOptions(TypedDict):
+    compression: str
+    write_page_index: bool
+    data_page_size: int
+    write_batch_size: int
+    use_dictionary: list[str]
+
+
+def write_options(columns: Iterable[str]) -> WriteOptions:
+    return WriteOptions(compression="snappy", write_page_index=True, data_page_size=PAGE_BYTES, write_batch_size=16, use_dictionary=[c for c in _DICTIONARY_COLUMNS if c in columns])
 
 
 class Parts:

@@ -23,6 +23,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 import rasterio
+from numpy.typing import NDArray
 
 from pipeline.base import Building, StepResult, TileMeta
 from pipeline.dataset import rasterise
@@ -33,7 +34,7 @@ MIN_SHIFT_GAIN = 0.02
 INFO_KEYS = ("iou_before", "iou_after", "east_m", "north_m")
 
 
-def _iou_surface(om: np.ndarray, pm: np.ndarray, k: int) -> np.ndarray:
+def _iou_surface(om: NDArray[np.bool_], pm: NDArray[np.bool_], k: int) -> NDArray[np.float64]:
     """IoU of the predictions `pm` (h x w) with the labels `om` (padded by k px) moved dx px right and dy px down, at
     [dy + k, dx + k] for every dy, dx in -k..k; nan where neither has a building.
 
@@ -54,7 +55,7 @@ class AlignShift:
 
     predictions: PredictionSet
 
-    def __call__(self, image: np.ndarray, buildings: list[Building], meta: TileMeta) -> StepResult:
+    def __call__(self, image: NDArray[np.uint8], buildings: list[Building], meta: TileMeta) -> StepResult:
         """Pipeline step: measure how far all of the tile's labels have to move to line up with the buildings the model sees.
 
         Measures:

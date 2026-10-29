@@ -5,10 +5,17 @@ import math
 import numpy as np
 import shapely
 from hot_worker import preprocess
-from hot_worker.preprocess import cut_segments, join_pieces, label_geometries, rings_of, tile_lat, tile_lon, window_targets
+from hot_worker.preprocess import (
+    cut_segments,
+    join_pieces,
+    label_geometries,
+    rings_of,
+    tile_lat,
+    tile_lon,
+    window_targets,
+)
 from hot_worker.windows import Window
-from shapely import wkb
-from worker_data import TILE
+from worker_data import TILE, StoredLabel
 
 PX = 64  # the made-up buildings are given in pixels of a 64 px tile
 RADIUS, MARGIN = 2.0, 1.0
@@ -25,7 +32,7 @@ def turned(cx: float, cy: float, width: float, height: float, degrees: float) ->
     return [(cx + x * math.cos(angle) - y * math.sin(angle), cy + x * math.sin(angle) + y * math.cos(angle)) for x, y in corners]
 
 
-def buildings() -> list[shapely.Geometry]:
+def buildings() -> list[shapely.Polygon | shapely.MultiPolygon]:
     """Buildings over a 3 x 3 block of tiles, in lon/lat: turned, concave, tiny, overlapping, with a hole, in two parts, and
     across the tile borders."""
     shapes = [
@@ -48,23 +55,23 @@ def buildings() -> list[shapely.Geometry]:
 MISSING = (TILE[0] + 2, TILE[1] + 1)
 
 
-def tile_labels() -> dict[tuple[int, int], list[dict]]:
+def tile_labels() -> dict[tuple[int, int], list[StoredLabel]]:
     """The labels of each tile of the block but MISSING: the pieces of the buildings it holds, as the dataset cuts them."""
-    labels: dict[tuple[int, int], list[dict]] = {}
+    labels: dict[tuple[int, int], list[StoredLabel]] = {}
     for x in range(TILE[0], TILE[0] + 3):
         for y in range(TILE[1], TILE[1] + 3):
             if (x, y) == MISSING:
                 continue
             square = shapely.box(tile_lon(x), tile_lat(y + 1), tile_lon(x + 1), tile_lat(y))
             labels[(x, y)] = [
-                {"osm_id": i + 1, "geometry": wkb.dumps(piece), "is_clipped": True}
+                {"osm_id": i + 1, "geometry": shapely.to_wkb(piece), "is_clipped": True}
                 for i, building in enumerate(buildings())
                 if not (piece := shapely.intersection(building, square)).is_empty and piece.area > 0
             ]
     return labels
 
 
-def test_the_pieces_of_a_building_join_into_one_and_its_hole_is_filled():
+def test_the_pieces_of_a_building_join_into_one_and_its_hole_is_filled() -> None:
     labels = tile_labels()
     pieces = [piece for tile, tile_labels in labels.items() for piece in label_geometries(tile_labels, tile)]
     joined = join_pieces(pieces)
@@ -73,7 +80,7 @@ def test_the_pieces_of_a_building_join_into_one_and_its_hole_is_filled():
     assert len(courtyard.offsets) == 2  # one ring: the hole is gone
 
 
-def test_a_window_over_a_missing_tile_cuts_the_buildings_at_its_edge():
+def test_a_window_over_a_missing_tile_cuts_the_buildings_at_its_edge() -> None:
     labels = tile_labels()
     window = Window(MISSING[0], MISSING[1] + 0.5, 1.0)  # half over the tile before the missing one, half over it
     seen = {tile: labels[tile] for tile in window.tiles() if tile in labels}
