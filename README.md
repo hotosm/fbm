@@ -99,14 +99,14 @@ which predict contact dams instead, can no longer be run. Models and predictions
 `train-hot` rents a RunPod GPU pod (its GPUs, cloud, budget and limits are in `src/training/const.py`), ships the worker and always deletes the pod; `--reap` deletes
 leftovers. The worker is the package `hot_worker/`, started by `train_worker.py`: `config`, `targets` (a tile's labels to the
 four target maps), `data` and `windows` (what the model is shown), `augment`, `model`, `loss`, `metrics` and `validate` (pixel
-metrics, panoptic quality, the sweep of the watershed settings), `checkpoint`, `trainer` and `cli`. Its flags are the fields of
+metrics, panoptic quality, the sweep of the watershed settings), `checkpoint`, `trainer` and `cli`; the numbers that are not flags are in `recipe`. Its flags are the fields of
 `hot_worker.config.Config`; the launcher refuses a flag the worker does not know before it rents anything.
 
 **What the model is shown.** A training image is a window on the map around a tile, drawn at random: moved by up to a quarter
 of a tile (`--shift`), from a crop to 1.5 tiles wide (`--min-side`, `--max-side`), turned by any angle (`--max-angle`, 180 turns it
 all the way round) and mirrored half of the time (`--mirror`). On the GPU the colours change as well: some images get the colour and light of another image of the batch (a Fourier style
 swap of the lowest frequencies, so the buildings stay where they are), some a colour grading from a set of looks (warm, cool, hazy,
-vivid, arid, lush, low sun, overcast; `--luts <folder>` adds any `.cube` files), then jitter and noise. It is made in one step from the tiles of the same project and split that
+vivid, arid, lush, low sun, overcast), then jitter and noise. It is made in one step from the tiles of the same project and split that
 it overlaps, and its targets from their labels, with the pieces that the tile borders cut put together; no outline is drawn
 where the labels end, and the loss ignores pixels outside the tiles. Validation uses whole tiles. `--context <folder or repo>`
 gives a share (`--sharp-share`, 0.5) of the samples sharper images of the tiles:
@@ -122,9 +122,11 @@ files as the two folders): `--context LundAISociety/hot-building-segmentation-hi
 
 **What it trains on.** All of it: `--train-split` is `train+validation+test`, so no tile is held out, and the validation loss and
 metrics that are logged are those of tiles it trains on (`--val-split` still picks them). A window may cross from one split into
-another. Which projects count for less is in `src/training/project_weights.json`: the loss of a sample, all three outputs, is
-multiplied by the weight of its project (Myanmar 18618, 18604 and 29112 by 1/4, 16698, 34854 and 29081 by 1/3, 18571, 16722
-and 29145 by 1/5), and a project that is not named counts in full. The launcher ships the file and passes `--project-weights`.
+another. Which projects count for less is the `weight` of each project in the dataset's `manifest.json`: the loss of a sample, all three
+outputs, is multiplied by the weight of its project (in v1.0 Myanmar 18618, 18604 and Peru 29112 by 1/4, Peru 16698, Cuba 34854 and Peru 29081 by 1/3,
+Myanmar 18571 and Peru 16722 by 1/5; every other project has weight 1). A version before v1.0 has no weights, and training on it
+counts every project in full and says so. The weights are set when the version is built (`WEIGHTS` in `scripts/make_v1.py`), and a later version
+inherits them; changing one is an edit of the manifest, no tile file changes.
 The Mexico hurricane projects, projects 22810 and 16871 (and, from v1.0, 29145) are not in the dataset: v1.0 was built without them.
 
 ## Map inspector: in-browser inference (`map-inspector`, Inference mode)

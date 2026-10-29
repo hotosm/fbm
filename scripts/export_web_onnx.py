@@ -80,15 +80,13 @@ class Full(nn.Module):
     std: Tensor
 
     def __init__(self, vit: ViT, decoder: net.Decoder, cfg: dict[str, Any] | None = None):  # cfg: json, as Decoder.from_state takes it
-        """`cfg`: the run's config.json (img_size, vit_size, taps, token_pool, encoder); {} = the published 512 px, taps 2,5,8,11 model."""
+        """`cfg`: the run's config.json (img_size, vit_size); {} = the published 512 px model."""
         super().__init__()
         cfg = cfg or {}
         self.vit, self.decoder = vit, decoder
         self.out = cfg.get("img_size", 512)
         self.vit_size = cfg.get("vit_size") or self.out
-        _, default_taps, self.dim = net.ENCODERS[cfg.get("encoder", "vits16")]
-        self.taps = tuple(int(t) for t in cfg["taps"].split(",")) if cfg.get("taps") else default_taps
-        self.token_pool = cfg.get("token_pool", -1)
+        self.dim, self.taps = net.DIM, net.TAPS
         self.register_buffer("mean", torch.tensor(net.MEAN).view(1, 3, 1, 1))
         self.register_buffer("std", torch.tensor(net.STD).view(1, 3, 1, 1))
 
@@ -98,12 +96,8 @@ class Full(nn.Module):
         xn = (F.interpolate(x, size=(n, n), mode="bilinear", align_corners=False) - self.mean) / self.std
         xs = xn if self.vit_size == n else F.interpolate(xn, size=(self.vit_size,) * 2, mode="bilinear", align_corners=False)
         g = self.vit_size // 16
-        if isinstance(self.dim, int) and self.token_pool < 0:
-            hidden = self.vit(pixel_values=xs, output_hidden_states=True).hidden_states  # a truncated ViT (load_vit) has only the blocks up to the last tap
-            feats = Layers(self.vit.norm(hidden[i + 1])[:, 1 + net.REGISTERS :].reshape(1, g, g, self.dim).permute(0, 3, 1, 2) for i in self.taps)
-        else:  # token pooling or a ConvNeXt: the training's encode, as a list (no 5-d stack)
-            out = net.encode(self.vit, xs, g, self.taps, self.dim, self.token_pool)
-            feats = Layers(out.unbind(1) if isinstance(out, torch.Tensor) else out)
+        hidden = self.vit(pixel_values=xs, output_hidden_states=True).hidden_states  # a truncated ViT (load_vit) has only the blocks up to the last tap
+        feats = Layers(self.vit.norm(hidden[i + 1])[:, 1 + net.REGISTERS :].reshape(1, g, g, self.dim).permute(0, 3, 1, 2) for i in self.taps)
         p = torch.sigmoid(self.decoder(feats, (n, n), xn))
         if n != 512:  # map-inspector's watershed reads 512 px maps
             p = F.interpolate(p, size=(512, 512), mode="bilinear", align_corners=False)
@@ -125,14 +119,11 @@ def main() -> None:
     assert bool(args.folder) != bool(args.weights), "give a model repo folder or --weights"
     config = args.weights.with_name("config.json") if args.weights else Path(hf_hub_download(MODELS, f"{args.folder}/config.json"))
     cfg = json.loads(config.read_text())
-    encoder = cfg.get("encoder", "vits16")
-    vit = load_backbone(net.ENCODERS[encoder][0], **({} if encoder.startswith("convnext") else {"attn_implementation": "eager"}))
-    taps = tuple(int(t) for t in cfg["taps"].split(",")) if cfg.get("taps") else net.ENCODERS[encoder][1]
-    if not encoder.startswith("convnext"):
-        vit.model.layer = vit.model.layer[: max(taps) + 1]  # truncated ViT: the later blocks are not in the graph
+    vit = load_backbone(net.VIT, attn_implementation="eager")
+    vit.model.layer = vit.model.layer[: max(net.TAPS) + 1]  # truncated ViT: the later blocks are not in the graph
     vit = vit.eval().requires_grad_(False)
     state = torch.load((args.weights or fetch(f"hub:{MODELS}/{args.folder}/dinov3_decoder.pt").path), map_location="cpu")
-    decoder = net.Decoder.from_state(state, cfg).eval().fold_norms()
+    decoder = net.Decoder.from_state(state).eval()
     model = Full(vit, decoder, cfg).eval()
 
     dummy = torch.randint(0, 255, (1, 256, 256, 3), dtype=torch.uint8)

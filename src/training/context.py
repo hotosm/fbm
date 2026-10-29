@@ -44,6 +44,7 @@ from pipeline.tile import tile_x, tile_y
 log = logging.getLogger(__name__)
 
 ZOOM = 20  # the sharpest zoom that is fetched
+WORKERS = 8  # requests at a time
 TILE = 256  # px of a titiler tile
 ATTEMPTS = 5  # of one request; the waits between them are 1, 2, 4 and 8 s
 RETRY = {408, 425, 429}  # the HTTP codes besides 5xx that mean "try again": a timeout, too early, too many requests
@@ -265,12 +266,10 @@ def main() -> None:
     parser.add_argument(
         "--splits", nargs="+", default=["train"], help="the splits to make images for (the training looks at its own split only)"
     )
-    parser.add_argument("--zoom", type=int, default=ZOOM, help="the sharpest zoom to fetch")
-    parser.add_argument("--workers", type=int, default=8, help="requests at a time")
     parser.add_argument("--projects", nargs="+", type=int, help="only these projects")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
-    manifest = build(open_dataset(args.dataset), args.out, args.splits, args.zoom, args.workers, args.projects)
+    manifest = build(open_dataset(args.dataset), args.out, args.splits, ZOOM, WORKERS, args.projects)
     print(f"{len(manifest['projects'])} projects with sharper imagery in {args.out}, {len(manifest['failed'])} failed")
     sys.exit(1 if manifest["failed"] else 0)
 

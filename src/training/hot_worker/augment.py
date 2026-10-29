@@ -78,13 +78,12 @@ class Augment:
     LOOK_SHARE = 0.5  # of the samples are graded with a look
     LOOK_STRENGTH = (0.3, 1.0)
 
-    def __init__(self, device: torch.device, compiled: bool = True, cubes: dict[str, Tensor] | None = None) -> None:
-        """`cubes` are looks besides the built-in ones, such as those of `colour.load_cubes`."""
+    def __init__(self, device: torch.device, compiled: bool = True) -> None:
         self.device = device
         # (op, the factor that leaves the image as it is), in the order brightness, contrast, saturation, hue
         ops: list[tuple[Callable[[Tensor, Tensor], Tensor], float]] = [(brightness, 1.0), (contrast, 1.0), (saturation, 1.0), (hue, 0.0)]
         self._ops = [(torch.compile(op) if compiled else op, identity) for op, identity in ops]
-        looks = {**{name: lut_of(look) for name, look in LOOKS.items()}, **(cubes or {})}
+        looks = {name: lut_of(look) for name, look in LOOKS.items()}
         self.look_names = list(looks)
         self._cubes = torch.stack(list(looks.values())).to(device)
 

@@ -36,7 +36,7 @@ def finish_version(out_dir: Path, src: Dataset, steps: Sequence[str], version: f
             table = pq.read_table(path, columns=list(KEY))
             for project_id, x, y in zip(*(table.column(k).to_pylist() for k in KEY), strict=True):
                 info = src.projects[project_id]
-                p = projects.setdefault(project_id, project_entry(info["name"], info["country"], info["organisation"], info["imagery_url"]))
+                p = projects.setdefault(project_id, project_entry(info["name"], info["country"], info["organisation"], info["imagery_url"], info.get("weight", 1.0)))
                 add_tile_to_project(p, x, y)
     version = src.version + 1 if version is None else version
     manifest = write_manifest(

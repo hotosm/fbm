@@ -1,6 +1,6 @@
 """Embed every patch of the tiles of a dataset version into a flat on-disk index.
 
-    uv run python -m vector_search.embed OUT_DIR [--revision v0.3] [--skip 18571,...]
+    uv run python -m vector_search.embed OUT_DIR
 
 OUT_DIR gets `meta.json`, `tiles.npy` ((T, 3) int32: project, tile_x, tile_y, sorted), `patches.f16` (T x 1024 x 384, the tiles in that order) and
 `means.f16`. A run that is stopped goes on where it was: `done.npy` says which tiles are written.
@@ -22,6 +22,7 @@ from pipeline.layout import DATASET_REPO, Dataset
 from vector_search.constants import DIM, GRID, MODEL, PATCH_PX
 from vector_search.encoder import Encoder
 
+REVISION = "v0.3"  # the dataset version that is embedded
 SKIP = {18571, 18604, 18618, 29081, 29112, 29145, 16722, 16698}  # Myanmar and Peru: large, satellite or unreliable imagery
 BATCH = 32
 
@@ -29,12 +30,9 @@ BATCH = 32
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("out", type=Path)
-    ap.add_argument("--revision", default="v0.3")
-    ap.add_argument("--skip", default="")
     a = ap.parse_args()
-    ds = Dataset(repo=DATASET_REPO, revision=a.revision)
-    skip = SKIP | {int(p) for p in a.skip.split(",") if p}
-    projects = sorted(p for p in ds.projects if p not in skip)
+    ds = Dataset(repo=DATASET_REPO, revision=REVISION)
+    projects = sorted(p for p in ds.projects if p not in SKIP)
     keys = np.column_stack([ds.keys[c].to_numpy() for c in ("project_id", "tile_x", "tile_y")]).astype(np.int32)
     tiles = keys[np.isin(keys[:, 0], projects)]
     tiles = tiles[np.lexsort((tiles[:, 2], tiles[:, 1], tiles[:, 0]))]
@@ -45,7 +43,7 @@ def main() -> None:
         json.dumps(
             {
                 "version": 1,
-                "dataset": f"{DATASET_REPO}@{a.revision}",
+                "dataset": f"{DATASET_REPO}@{REVISION}",
                 "model": MODEL,
                 "grid": GRID,
                 "patch_px": PATCH_PX,
@@ -53,7 +51,7 @@ def main() -> None:
                 "tiles": T,
                 "patches": T * GRID * GRID,
                 "projects": projects,
-                "excluded_projects": sorted(skip),
+                "excluded_projects": sorted(SKIP),
             },
             indent=1,
         )

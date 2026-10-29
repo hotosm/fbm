@@ -6,14 +6,14 @@ goes on on another machine goes on at the same point of the schedule.
 
 import math
 
-from .config import Config
+from . import recipe
 
 
-def lr_at(step: int, total: int, cfg: Config) -> float:
+def lr_at(step: int, total: int) -> float:
     """The learning rate of optimizer step `step` (from 0) of `total`."""
-    if cfg.schedule == "constant":
-        return cfg.lr
-    if step < cfg.warmup_steps:  # from 1% of the peak up to the peak
-        return cfg.lr * (0.01 + 0.99 * step / cfg.warmup_steps)
-    done = min(1.0, (step - cfg.warmup_steps) / max(1, total - cfg.warmup_steps))
-    return cfg.min_lr + (cfg.lr - cfg.min_lr) * 0.5 * (1 + math.cos(math.pi * done))
+    if recipe.LR_SCHEDULE == "constant":
+        return recipe.LEARNING_RATE
+    if step < recipe.WARMUP_STEPS:  # from 1% of the peak up to the peak
+        return recipe.LEARNING_RATE * (0.01 + 0.99 * step / recipe.WARMUP_STEPS)
+    done = min(1.0, (step - recipe.WARMUP_STEPS) / max(1, total - recipe.WARMUP_STEPS))
+    return recipe.MIN_LR + (recipe.LEARNING_RATE - recipe.MIN_LR) * 0.5 * (1 + math.cos(math.pi * done))

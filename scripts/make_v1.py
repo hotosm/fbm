@@ -7,7 +7,7 @@ nearly the same imagery and labels). The tiles of [hotosm/fAIr-guru-td-buildings
 the rest is the validation split. No step runs on the fAIr tiles: their labels are cut to the tile and stored as they are.
 The projects of the validation split must not be in the training data, or the validation would leak.
 
-Usage: uv run python scripts/make_v1.py <cleaned folder> <out folder> [--version 1.0]
+Usage: uv run python scripts/make_v1.py <cleaned folder> <out folder>
 """
 
 # pyright: basic
@@ -40,8 +40,14 @@ from pipeline.layout import (
     write_version,
 )
 
+VERSION = 1.0
 TRAIN_FROM_FAIR = frozenset({60363})  # Mapping for Buildings and Road - FreeTown (12,142 tiles): training data, not validation
 OVERLAPS = frozenset({25317, 25020, 16822, 25880, 25878})  # the training projects on the same ground as 60363: FreeTown Drone Imagery (1,231 tiles), Coconut Farm (51), Kroo Bay (7, 5) and Cockle Bay 1 (10)
+WEIGHTS = {  # project -> what training multiplies the loss of its samples by; the others count in full (weight 1)
+    18571: 0.2, 18618: 0.25, 18604: 0.25,  # Myanmar Earthquake 2025
+    29112: 0.25, 16698: 0.3333, 29081: 0.3333, 16722: 0.2,  # Peru
+    34854: 0.3333,  # Caribbean Response Hurricane Melissa 2025, Cuba
+}  # (29145, Tingo María, had 0.2 and is left out of the dataset)
 DUPLICATES = frozenset({25879})  # Cockle Bay 2 - Dissolve Special Project: its one tile is pixel for pixel the one tile of 17569 (same labels), which stays
 LEFT_OUT = frozenset({29145}) | OVERLAPS | DUPLICATES  # 29145: Mapatón Nacional Perú Tingo María Amazonía (1,396 tiles, the old test split), not wanted in training
 FAIR_REPO = "hotosm/fAIr-guru-td-buildings"
@@ -88,7 +94,6 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("cleaned", type=Path)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--version", type=float, default=1.0)
     args = parser.parse_args()
 
     cleaned = json.loads((args.cleaned / "manifest.json").read_text())
@@ -102,13 +107,17 @@ def main() -> None:
         raise SystemExit(f"projects {sorted(shared)} are in both the training data and the validation set")
 
     projects = {int(k): v for k, v in cleaned["projects"].items() if int(k) not in LEFT_OUT} | fair_projects
+    if unknown := WEIGHTS.keys() - projects.keys():
+        raise SystemExit(f"WEIGHTS names projects that are not in the dataset: {sorted(unknown)}")
+    for project_id, entry in projects.items():
+        entry["weight"] = WEIGHTS.get(project_id, 1.0)
     derived = cleaned["dataset"]["derived_from"]
     manifest = write_version(
         {"train": train, "validation": validation},
         projects,
         out=args.out,
-        version=args.version,
-        label=f"v{args.version} (train: all splits of v{derived['version']} cleaned by {', '.join(derived['steps'])}, and fAIr project {', '.join(map(str, sorted(TRAIN_FROM_FAIR)))}; validation: the rest of {FAIR_REPO})",
+        version=VERSION,
+        label=f"v{VERSION} (train: all splits of v{derived['version']} cleaned by {', '.join(derived['steps'])}, and fAIr project {', '.join(map(str, sorted(TRAIN_FROM_FAIR)))}; validation: the rest of {FAIR_REPO})",
         repo=DATASET_REPO,
         derived_from={"version": derived["version"], "steps": [*derived["steps"], f"projects {', '.join(map(str, sorted(LEFT_OUT)))} left out", f"fAIr project {', '.join(map(str, sorted(TRAIN_FROM_FAIR)))} added to train, the rest of {FAIR_REPO} is validation"]},
     )
@@ -117,7 +126,7 @@ def main() -> None:
     ignore = pq.read_table(args.cleaned / "ignore.parquet")  # the `missing` step's areas, keyed by tile: all of them are train tiles now
     pq.write_table(without_projects(ignore, LEFT_OUT), args.out / "ignore.parquet")
     write_card(args.out, manifest)
-    print(f"wrote version {args.version}: {len(train)} train tiles, {len(validation)} validation tiles to {args.out}")
+    print(f"wrote version {VERSION}: {len(train)} train tiles, {len(validation)} validation tiles to {args.out}")
 
 
 if __name__ == "__main__":

@@ -23,18 +23,8 @@ from predictions.models._common import Weights, fetch, git_commit, hf_hub_downlo
 class RunConfig(TypedDict):
     """The keys of a run's config.json that the prediction reads (an older run has fewer of them)."""
 
-    encoder: NotRequired[str]
-    taps: NotRequired[str]  # "2,5,8,11"
     img_size: NotRequired[int]
     vit_size: NotRequired[int | None]
-    token_pool: NotRequired[int]
-    decoder_trunk: NotRequired[int]
-    decoder_fusion: NotRequired[str]
-    decoder_conv: NotRequired[str]
-    decoder_norm: NotRequired[str]
-    decoder_act: NotRequired[str]
-    decoder_convs: NotRequired[int]
-    decoder_out: NotRequired[str]
 
 
 def run_config(weights: Weights) -> RunConfig:
@@ -65,40 +55,32 @@ class ByDataset(PredictionModel):
     grid = 512  # the decoder's output size: the maps are reduced to SIZE for the file, the buildings are found on the full maps
     vector_work = (2, 3)  # `work` is the decoder's maps as they are
 
-    def __init__(self, weights: Weights, flow: postprocess_vector.Settings = postprocess_vector.DEFAULT, encoder: str | None = None) -> None:
-        self.weights, self.flow, self.encoder = weights, flow, encoder
+    def __init__(self, weights: Weights, flow: postprocess_vector.Settings = postprocess_vector.DEFAULT) -> None:
+        self.weights, self.flow = weights, flow
 
     @classmethod
     def add_arguments(cls, parser: argparse.ArgumentParser) -> None:
         parser.add_argument("--threshold", action="append", default=[], metavar="NAME=VALUE", help="a setting of the vector watershed, e.g. footprint_interior=0.38; repeat for several")
-        parser.add_argument("--encoder", choices=("vits16", "vitl16", "vits16plus", "convnext-tiny", "convnext-small"), default=None,
-                            help="the frozen DINOv3 the decoder was trained on (train-hot --encoder); default: the run's config.json, else vits16")
         parser.add_argument("--weights", required=True, help="the decoder: a file, or hub:<org>/<repo>/<path>[@revision], e.g. hub:LundAISociety/dinov3-building-segmenter-by-dataset/v1/dinov3_decoder.pt")
 
     @classmethod
     def from_args(cls, args: argparse.Namespace) -> Self:
-        return cls(fetch(args.weights), postprocess_vector.Settings.from_pairs(args.threshold), args.encoder)
+        return cls(fetch(args.weights), postprocess_vector.Settings.from_pairs(args.threshold))
 
     def load(self, device: str | None = None) -> None:
         import torch
 
         from training.hot_worker import model as net
-        from training.hot_worker.config import ENCODERS
 
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"))
         cfg = run_config(self.weights)  # the training run's config.json next to the weights: the architecture; {} for the older models without one
-        self.encoder = self.encoder or cfg.get("encoder", "vits16")
-        _, default_taps, self.dim = ENCODERS[self.encoder]
-        taps = cfg.get("taps")
-        self.taps = tuple(int(t) for t in taps.split(",")) if taps else default_taps
         self.out_size = cfg.get("img_size", 512)  # the decoder's output
         self.vit_size = cfg.get("vit_size") or self.out_size  # what the backbone sees
-        self.token_pool = cfg.get("token_pool", -1)
-        self.vit = net.load_vit(self.device, self.encoder, self.taps)  # a ViT without the blocks after the last tap
+        self.vit = net.load_vit(self.device, net.TAPS)  # a ViT without the blocks after the last tap
         state = torch.load(self.weights.path, map_location=self.device)
-        first = self.dim if isinstance(self.dim, int) else self.dim[self.taps[0]]
-        assert state["projections.0.weight"].shape[1] == first, f"the decoder takes {state['projections.0.weight'].shape[1]} channels, {self.encoder} has {first}: pass --encoder"
-        self.decoder = net.Decoder.from_state(state, cfg).to(self.device).eval().fold_norms()  # widths from the weights, the rest from config.json
+        channels = state["projections.0.weight"].shape[1]
+        assert channels == net.DIM, f"the decoder takes {channels} channels per ViT layer, the ViT-S/16 gives {net.DIM}: models of another encoder (ViT-L, ...) are no longer supported"
+        self.decoder = net.Decoder.from_state(state).to(self.device).eval()  # the widths come from the weights
 
     def predict(self, tiles: NDArray[np.uint8]) -> Prediction:
         import torch
@@ -112,8 +94,7 @@ class ByDataset(PredictionModel):
             xn = net.normalise(F.interpolate(x, size=(size, size), mode="bilinear", align_corners=False))
             # as in training (Networks.logits): the backbone sees the image at img_size resized to vit_size
             xs = xn if self.vit_size == size else F.interpolate(xn, size=(self.vit_size,) * 2, mode="bilinear", align_corners=False)
-            features = net.encode(self.vit, xs, self.vit_size // 16, self.taps, self.dim, self.token_pool)
-            features = features.to(torch.bfloat16) if isinstance(features, torch.Tensor) else [f.to(torch.bfloat16) for f in features]
+            features = net.encode(self.vit, xs, self.vit_size // 16).to(torch.bfloat16)
             p = torch.sigmoid(self.decoder(features, (size, size), xn).float())
         if size != self.grid:  # a model trained with --img-size 256: the watershed and the file expect self.grid (512) px maps
             p = F.interpolate(p, size=(self.grid, self.grid), mode="bilinear", align_corners=False)
@@ -139,7 +120,7 @@ class ByDataset(PredictionModel):
         return {
             "repo": w.repo,
             "revision": w.revision,
-            "description": f"DINOv3 {self.encoder} + decoder trained on one dataset version" + (f" ({w.subfolder})" if w.subfolder else ""),
+            "description": "DINOv3 vits16 + decoder trained on one dataset version" + (f" ({w.subfolder})" if w.subfolder else ""),
             "postprocess": json.dumps({"file": "rust/src/instances.rs", "commit": git_commit(INSTANCES_RS), "repo": "lundaisociety/dataset-hot", "watershed": "vector", "thresholds": asdict(self.flow)}),
             "score": "mean interior probability inside the instance",
         }

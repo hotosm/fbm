@@ -17,16 +17,28 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from datasets import Dataset as HFDataset
-from datasets import Image, concatenate_datasets
-from datasets import load_dataset  # pyright: ignore[reportUnknownVariableType]  # datasets' overloads are partly untyped
+from datasets import (
+    Image,
+    concatenate_datasets,
+    load_dataset,  # pyright: ignore[reportUnknownVariableType]  # datasets' overloads are partly untyped
+)
 from huggingface_hub import hf_hub_download  # pyright: ignore[reportUnknownVariableType]  # its signature is partly untyped
 from huggingface_hub.errors import EntryNotFoundError
 from numpy.typing import NDArray
 from torch import Tensor
 from torch.utils.data import DataLoader, Dataset
 
+from . import recipe
 from .config import Config
-from .preprocess import Label, TileXY, decode_image, render_image, tile_targets, valid_mask, window_targets
+from .preprocess import (
+    Label,
+    TileXY,
+    decode_image,
+    render_image,
+    tile_targets,
+    valid_mask,
+    window_targets,
+)
 from .weights import NEUTRAL, Weights, load_project_weights
 from .windows import (
     Ranges,
@@ -134,7 +146,7 @@ class Tiles(Dataset[tuple[Tensor, Tensor]]):
         row = _row(self.ds, int(self.indices[i]))
         image = decode_image(row["image"]["bytes"], STORE)
         targets = tile_targets(
-            row["labels"], (row["tile_x"], row["tile_y"]), self.cfg.img_size, self.cfg.border_radius, self.cfg.interior_margin
+            row["labels"], (row["tile_x"], row["tile_y"]), self.cfg.img_size, recipe.BORDER_RADIUS, recipe.INTERIOR_MARGIN
         )
         return (
             torch.from_numpy(image),  # pyright: ignore[reportUnknownMemberType]  # torch's stub leaves from_numpy partly unknown
@@ -236,7 +248,7 @@ class WindowedTiles(Dataset[tuple[Tensor, Tensor, Tensor, Tensor]]):
         images, per_tile = self._images(project, rows, sharp)
         image = render_image(window, images, size, per_tile)
         labels = {tile: row["labels"] for tile, row in rows.items()}
-        targets = window_targets(window, labels, size, self.cfg.border_radius, self.cfg.interior_margin)
+        targets = window_targets(window, labels, size, recipe.BORDER_RADIUS, recipe.INTERIOR_MARGIN)
         weights = np.array(self.weights.get(project, NEUTRAL), np.float32)
         ignore = [area for tile in seen for area in self.ignore.get((project, *tile), ())] if self.ignore else []
         valid = valid_mask(window, seen, size, ignore, IGNORE_WEIGHT)
@@ -256,16 +268,16 @@ class WindowedTiles(Dataset[tuple[Tensor, Tensor, Tensor, Tensor]]):
         return cv2.resize(decode_image(row["image"]["bytes"], STORE), (SHARP, SHARP), interpolation=cv2.INTER_LINEAR)  # pyright: ignore[reportReturnType]  # cv2 types its images as MatLike, whatever the dtype
 
 
-def _indices(ds: HFDataset, cfg: Config) -> NDArray[np.intp]:
+def _indices(ds: HFDataset) -> NDArray[np.intp]:
     missing = [c for c in COLUMNS if c not in ds.column_names]
     if missing:
         raise ValueError(f"columns {missing} not in the dataset (it has {ds.column_names}): not the pipeline.layout format")
-    return np.arange(min(len(ds), cfg.limit) if cfg.limit else len(ds))
+    return np.arange(len(ds))
 
 
 def load_split(cfg: Config, split: str) -> Tiles:
     ds = _load(cfg, cfg.dataset, split, cfg.revision)
-    return Tiles(ds, _indices(ds, cfg), cfg)
+    return Tiles(ds, _indices(ds), cfg)
 
 
 def training_sample(train: WindowedTiles, count: int, seed: int) -> Tiles:
@@ -279,14 +291,14 @@ def training_sample(train: WindowedTiles, count: int, seed: int) -> Tiles:
 
 def load_windowed(cfg: Config, split: str) -> WindowedTiles:
     """The split for training (`split` may join several with +, as `train+validation`): windows of cfg.shift, cfg.min_side, cfg.max_side and cfg.max_angle, with the loss weights of
-    cfg.project_weights and the sharp images of cfg.context, when they are given."""
+    the project weights of the dataset's manifest and the sharp images of cfg.context, when it is given."""
     ds = _load(cfg, cfg.dataset, split, cfg.revision)
-    weights = load_project_weights(cfg.project_weights) if cfg.project_weights else {}
+    weights = load_project_weights(cfg)
     context = (
         Context(concatenate_datasets([_load(cfg, source, "train", None) for source in cfg.context.split(",")])) if cfg.context else None
     )
     ranges = Ranges(shift=cfg.shift, min_side=cfg.min_side, max_side=cfg.max_side, max_angle=cfg.max_angle, mirror=cfg.mirror)
-    return WindowedTiles(ds, _indices(ds, cfg), cfg, ranges, weights, context, load_ignore(cfg) if cfg.ignore else None)
+    return WindowedTiles(ds, _indices(ds), cfg, ranges, weights, context, load_ignore(cfg) if cfg.ignore else None)
 
 
 def _init_worker(_: int) -> None:

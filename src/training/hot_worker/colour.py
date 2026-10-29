@@ -8,12 +8,11 @@ batch, which are from different projects.
 
 **Looks** are colour gradings of the kind photographers and film makers use: a warmer or cooler white balance, hazier, more
 vivid, drier. A look is a 3D lookup table (LUT): a cube that says which colour every colour becomes. The built-in looks are made
-from a few parameters (`Look`), and the `.cube` files that colourists share can be used as they are (`load_cubes`).
+from a few parameters (`Look`).
 """
 
 import math
 from dataclasses import dataclass
-from pathlib import Path
 
 import torch
 import torch.nn.functional as F
@@ -67,29 +66,6 @@ def identity_grid(size: int = LUT_SIZE) -> Tensor:
 def lut_of(look: Look) -> Tensor:
     """The cube (3, size, size, size) of a look."""
     return grade(identity_grid(), look).permute(3, 0, 1, 2)
-
-
-def read_cube(path: Path) -> Tensor:
-    """A `.cube` file (the 3D LUT format of Adobe and Resolve) as a cube (3, LUT_SIZE, LUT_SIZE, LUT_SIZE) of colours in [0, 1]."""
-    size = 0
-    rows: list[list[float]] = []
-    for line in path.read_text().splitlines():
-        line = line.split("#", 1)[0].strip()
-        if line.startswith("LUT_3D_SIZE"):
-            size = int(line.split()[1])
-        elif line and (line[0].isdigit() or line[0] in "-."):
-            rows.append([float(v) for v in line.split()])
-    if size < 2 or len(rows) != size**3:
-        raise ValueError(f"{path} is not a 3D .cube file: LUT_3D_SIZE {size} with {len(rows)} colours")
-    cube = torch.tensor(rows).reshape(size, size, size, 3).permute(3, 0, 1, 2).clamp(0, 1)
-    if size == LUT_SIZE:
-        return cube
-    return F.interpolate(cube[None], size=(LUT_SIZE,) * 3, mode="trilinear", align_corners=True)[0]
-
-
-def load_cubes(folder: Path) -> dict[str, Tensor]:
-    """The cubes of the `.cube` files in a folder, by file name."""
-    return {path.stem: read_cube(path) for path in sorted(folder.glob("*.cube"))}
 
 
 def apply_luts(x: Tensor, luts: Tensor, strength: Tensor) -> Tensor:

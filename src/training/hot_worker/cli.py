@@ -7,9 +7,9 @@ from dataclasses import asdict
 import numpy as np
 import torch
 
+from . import recipe
 from .augment import Augment
 from .checkpoint import push_to_hub, write_json
-from .colour import load_cubes
 from .config import Config, parse_args
 from .data import Tiles, WindowedTiles, load_windowed, training_sample
 from .hardware import system_info
@@ -33,16 +33,14 @@ def run(cfg: Config, log: RunLog) -> None:
     write_json(cfg.out / "config.json", asdict(cfg))
     write_json(cfg.out / "system.json", system_info(cfg, device))
     train_tiles = load_windowed(cfg, cfg.train_split)  # before the ViT: a wrong dataset fails at once
-    train(cfg, log, Networks.load(cfg, device), train_tiles, training_sample(train_tiles, cfg.val_tiles, cfg.seed))
+    train(cfg, log, Networks.load(cfg, device), train_tiles, training_sample(train_tiles, recipe.VAL_TILES, cfg.seed))
 
 
 def train(cfg: Config, log: RunLog, nets: Networks, train_tiles: WindowedTiles, val_tiles: Tiles) -> None:
     """Train `nets` on the dataset of `cfg`, sweep the watershed settings with the best epoch, and push the results."""
-    loss = Loss(cfg.lambda_interior, cfg.lambda_border, cfg.lambda_vector).to(nets.device)
+    loss = Loss(recipe.LAMBDA_INTERIOR, recipe.LAMBDA_BORDER, recipe.LAMBDA_VECTOR).to(nets.device)
     validator = Validator(cfg, nets, loss, log)
-    trainer = Trainer(
-        cfg, nets, loss, Augment(nets.device, cubes=load_cubes(cfg.luts) if cfg.luts else None), validator, train_tiles, val_tiles, log
-    )
+    trainer = Trainer(cfg, nets, loss, Augment(nets.device), validator, train_tiles, val_tiles, log)
     parameters = sum(p.numel() for p in nets.decoder.parameters())
     positions = np.searchsorted(train_tiles.indices, val_tiles.indices)  # where the validated tiles sit in the training split
     projects = len({train_tiles.keys[int(i)][0] for i in positions})

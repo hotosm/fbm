@@ -42,8 +42,6 @@ def _parser() -> argparse.ArgumentParser:
     common.add_argument("--labels", help="where the scores' labels come from: a version like v0.1, hub:<repo>@<revision>, or a folder (default: the newest version tag of the dataset)")
     common.add_argument("--regularise", action="store_true", help="regular polygons: sub-pixel walls snapped square to each building's axis, round huts kept round, no overlaps (predictions.regular); without it the outlines are the simplified pixel outlines")
     common.add_argument("--tta", type=int, choices=sorted(TRANSFORMS), default=1, help="average the maps over this many turned and mirrored copies of each tile (predictions.tta); costs that many times the model's time; 1 is a single plain pass (default: 1; 2, the tile and its mirror, costs twice the time for no PQ on the VHR benchmark, 4 gains about 0.01)")
-    common.add_argument("--no-score", action="store_true", help="do not score the set against the labels (see predictions.score)")
-    common.add_argument("--no-verify", action="store_true", help="skip reading the files back")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="model", required=True, metavar="MODEL")
     for key, cls in REGISTRY.items():
@@ -94,19 +92,16 @@ def main(argv: list[str] | None = None) -> None:
         stream = TileStream(dataset, args.sample)
         report = run(model, stream, args.out, args.id, args.dataset, args.batch, args.workers, args.device, pool)
     print(f"{report.tiles} tiles, {report.polygons} polygons in {report.tiles_with_polygons} of them, {report.seconds / 60:.1f} min\n  {report.channels_file}\n  {report.polygons_file}")
-    if not args.no_verify:
-        problems = verify(report.channels_file.parent, stream, model)
-        print("verified: the files match the dataset" if not problems else "PROBLEMS:\n  " + "\n  ".join(problems))
-        if problems:
-            raise SystemExit(1)
+    problems = verify(report.channels_file.parent, stream, model)
+    print("verified: the files match the dataset" if not problems else "PROBLEMS:\n  " + "\n  ".join(problems))
+    if problems:
+        raise SystemExit(1)
     if args.sample:
         print("a --sample run covers part of the dataset: no manifest entry written")
-        if not args.no_score:
-            _score(report.channels_file.parent, args.labels, args.workers)
+        _score(report.channels_file.parent, args.labels, args.workers)
         return
     key, entry = _dataset_entry(dataset, args.dataset)
     manifest = args.out / "manifest.json"
     add_prediction(manifest, dataset_key=key, dataset=entry, model_id=args.model_id or args.id, model=model, trained_on=args.trained_on or key, prediction_id=args.id, label=args.label or args.id)
     print(f"manifest entries in {manifest}")
-    if not args.no_score:
-        _score(report.channels_file.parent, args.labels, args.workers)
+    _score(report.channels_file.parent, args.labels, args.workers)

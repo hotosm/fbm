@@ -15,7 +15,14 @@ from .config import Config
 from .data import Tiles, make_loader, upsample
 from .hardware import memory_limit
 from .loss import Loss
-from .metrics import NAMES, PanopticPool, PixelMetrics, TileCounts, shared_array, summary
+from .metrics import (
+    NAMES,
+    PanopticPool,
+    PixelMetrics,
+    TileCounts,
+    shared_array,
+    summary,
+)
 from .model import OUTPUTS, Networks, normalise
 from .runlog import RunLog
 

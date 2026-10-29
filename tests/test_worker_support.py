@@ -1,9 +1,9 @@
 import json
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 import torch
+from hot_worker import recipe
 from hot_worker.checkpoint import History, load_resume, save_epoch
 from hot_worker.config import Config, parse_args
 from hot_worker.hardware import gpu_stats, host_stats, memory_limit
@@ -19,7 +19,7 @@ def test_the_defaults_of_the_command_line_are_those_of_the_config() -> None:
 
 def test_the_defaults_are_the_recipe_of_the_best_model() -> None:
     cfg = parse_args(["d"])
-    assert (cfg.schedule, cfg.lr, cfg.ignore, cfg.train_split) == ("cosine", 1e-3, True, "train+validation+test")
+    assert (recipe.LR_SCHEDULE, recipe.LEARNING_RATE, cfg.ignore, cfg.train_split) == ("cosine", 1e-3, True, "train+validation+test")
     assert cfg.context == "LundAISociety/hot-building-segmentation-highres"
 
 
@@ -29,22 +29,9 @@ def test_none_and_no_turn_the_defaults_off() -> None:
 
 
 def test_the_command_line_sets_the_config() -> None:
-    cfg = parse_args(["d", "--epochs", "3", "--img-size", "256", "--resume", "--out", "somewhere", "--lambda-border", "1.5"])
-    assert (cfg.epochs, cfg.img_size, cfg.resume, cfg.lambda_border) == (3, 256, True, 1.5)
+    cfg = parse_args(["d", "--epochs", "3", "--img-size", "256", "--resume", "--out", "somewhere"])
+    assert (cfg.epochs, cfg.img_size, cfg.resume) == (3, 256, True)
     assert str(cfg.out) == "somewhere" and cfg.grid == 16
-
-
-@pytest.mark.parametrize(
-    "change",
-    [
-        lambda: Config(dataset="d", schedule="linear"),
-        lambda: Config(dataset="d", warmup_steps=-1),
-        lambda: Config(dataset="d", min_lr=1e-2),
-    ],
-)
-def test_a_schedule_that_makes_no_sense_is_refused(change: Callable[[], Config]) -> None:
-    with pytest.raises(ValueError, match="schedule"):
-        change()
 
 
 def test_an_image_size_that_is_not_a_multiple_of_the_patch_size_is_refused() -> None:

@@ -1,6 +1,6 @@
 """The search service the map-inspector's Search mode talks to. It keeps nothing about its users: every request carries the marked patches.
 
-    uv run --group search python -m vector_search.server --index INDEX_DIR [--host 127.0.0.1] [--port 8765] [--ssl-keyfile K --ssl-certfile C]
+    uv run --group search python -m vector_search.server --index INDEX_DIR [--port 8765]
 
     VECTOR_CORS_ORIGINS  comma-separated origins allowed to call it (default: the local dev server), e.g. https://hot-map.heimdal.dev
 
@@ -137,22 +137,22 @@ def create_app(index: PatchIndex, cors: list[str]) -> FastAPI:
     return app
 
 
+HOST = "127.0.0.1"  # this machine only: the map-inspector talks to it from the same machine (VECTOR_CORS_ORIGINS says who may call it)
+
+
 def main() -> None:
     import uvicorn
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--index", type=Path, required=True)
-    ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
-    ap.add_argument("--ssl-keyfile")
-    ap.add_argument("--ssl-certfile")
     a = ap.parse_args()
     index = PatchIndex(a.index)
     if index.coarse is not None:
         index.worker.submit(index.warm).result()
     cors = [o.strip() for o in os.environ.get("VECTOR_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if o.strip()]
     app = create_app(index, cors)
-    uvicorn.run(app, host=a.host, port=a.port, ssl_keyfile=a.ssl_keyfile, ssl_certfile=a.ssl_certfile)
+    uvicorn.run(app, host=HOST, port=a.port)
 
 
 if __name__ == "__main__":

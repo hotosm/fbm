@@ -9,6 +9,7 @@ from typing import Protocol
 
 import torch
 
+from . import recipe
 from .config import Config
 
 GPU_FIELDS = (
@@ -66,7 +67,7 @@ def system_info(cfg: Config, device: torch.device) -> dict[str, str | float | No
         "cpu_count": os.cpu_count(),
         "procs": cfg.procs,
         "batch_size": cfg.batch_size,
-        "grad_accum": cfg.grad_accum,
+        "grad_accum": recipe.GRAD_ACCUM,
         "img_size": cfg.img_size,
         "python": sys.version.split()[0],
     }

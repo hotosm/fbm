@@ -5,6 +5,7 @@ from typing import Protocol, TypedDict, Unpack
 
 import pytest
 import torch
+from hot_worker import recipe
 from hot_worker.cli import train
 from hot_worker.config import Config
 from hot_worker.data import SHARP, Tiles, WindowedTiles, load_windowed, training_sample
@@ -28,18 +29,16 @@ EXPECTED_FILES = {
 
 def splits(cfg: Config) -> tuple[WindowedTiles, Tiles]:
     train = load_windowed(cfg, cfg.train_split)
-    return train, training_sample(train, cfg.val_tiles, cfg.seed)
+    return train, training_sample(train, recipe.VAL_TILES, cfg.seed)
 
 
 class RunChanges(TypedDict, total=False):
     """The settings of Config that the tests of a run change."""
 
     epochs: int
-    lr: float
     resume: bool
     min_sps: float
     batch_size: int
-    project_weights: Path
     context: str | None
     sharp_share: float
     max_angle: float
@@ -50,7 +49,9 @@ class MakeRun(Protocol):
 
 
 @pytest.fixture
-def setup(tmp_path: Path) -> tuple[MakeRun, Path]:
+def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[MakeRun, Path]:
+    monkeypatch.setattr(recipe, "VAL_TILES", 4)
+    monkeypatch.setattr(recipe, "WARMUP_STEPS", 1)
     write_split(tmp_path / "data", "train", tiles=8)
     write_split(tmp_path / "data", "validation", tiles=4)
     out = tmp_path / "out"
@@ -59,7 +60,7 @@ def setup(tmp_path: Path) -> tuple[MakeRun, Path]:
     def make(**changes: Unpack[RunChanges]) -> tuple[Config, Networks, RunLog]:
         settings = Config(
             dataset=str(tmp_path / "data"), work=tmp_path / "work", out=out, img_size=SIZE, batch_size=4, procs=2,
-            device="cpu", epochs=2, val_tiles=4, train_split="train", warmup_steps=1,
+            device="cpu", epochs=2, train_split="train",
             context=None, ignore=False,
         )  # fmt: skip
         cfg = replace(settings, **changes)
@@ -87,9 +88,10 @@ def test_a_run_writes_its_files_and_the_metrics_of_the_best_epoch(setup: tuple[M
     assert {"epoch", "sweep", "tune"} <= kinds
 
 
-def test_a_run_learns_something(setup: tuple[MakeRun, Path]) -> None:
+def test_a_run_learns_something(setup: tuple[MakeRun, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(recipe, "LEARNING_RATE", 3e-3)  # a higher rate than the recipe's, to see it in four epochs of a few tiles
     make, out = setup
-    cfg, nets, log = make(epochs=4, lr=3e-3)
+    cfg, nets, log = make(epochs=4)
     train(cfg, log, nets, *splits(cfg))
     history = json.loads((out / "loss_history.json").read_text())
     assert history["train_loss"][-1] < history["train_loss"][0]
@@ -141,9 +143,8 @@ def test_a_run_with_project_weights_and_a_context_trains_on_both(setup: tuple[Ma
     write_split(data, "train", tiles=8, project_id=3)
     rows: list[tuple[int, int, int, bytes, list[StoredLabel]]] = [(3, TILE[0] + i, TILE[1], solid((10 * i, 100, 200), SHARP), []) for i in range(8)]  # the sharp images of the tiles
     write_tiles(out.parent / "context", "train", rows)
-    weights = out.parent / "weights.json"
-    weights.write_text(json.dumps({"projects": {"3": {"name": "n", "weight": 0.3}}}))
-    cfg, nets, log = make(project_weights=weights, context=str(out.parent / "context"), sharp_share=1.0, epochs=1, max_angle=40.0)
+    (data / "manifest.json").write_text(json.dumps({"projects": {"3": {"name": "n", "weight": 0.3}}}))
+    cfg, nets, log = make(context=str(out.parent / "context"), sharp_share=1.0, epochs=1, max_angle=40.0)
     train(cfg, log, nets, *splits(cfg))
     assert json.loads((out / "loss_history.json").read_text())["train_loss"][0] > 0 and (out / "metrics.json").exists()
     printed = capfd.readouterr().out

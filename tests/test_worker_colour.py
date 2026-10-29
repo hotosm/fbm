@@ -1,12 +1,8 @@
-from collections.abc import Callable
-from pathlib import Path
 
-import pytest
 import torch
 from hot_worker.augment import Augment
 from hot_worker.colour import (
     LOOKS,
-    LUT_SIZE,
     MAX_RATIO,
     Look,
     apply_luts,
@@ -14,9 +10,7 @@ from hot_worker.colour import (
     fourier_style,
     grade,
     identity_grid,
-    load_cubes,
     lut_of,
-    read_cube,
 )
 
 
@@ -121,41 +115,6 @@ def test_the_looks_go_where_their_names_say() -> None:
     assert grade(torch.zeros(1, 3), LOOKS["hazy"]).min() > 0.02  # the blacks are lifted
 
 
-def write_cube(path: Path, size: int, transform: Callable[[float, float, float], tuple[float, float, float]]) -> None:
-    lines = [f'# a test cube\nTITLE "test"\nLUT_3D_SIZE {size}\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1']
-    for b in range(size):
-        for g in range(size):
-            for r in range(size):  # red varies fastest
-                lines.append(" ".join(f"{v:.6f}" for v in transform(r / (size - 1), g / (size - 1), b / (size - 1))))
-    path.write_text("\n".join(lines) + "\n")
-
-
-def test_a_cube_file_is_read_as_a_lut(tmp_path: Path) -> None:
-    write_cube(tmp_path / "swap.cube", LUT_SIZE, lambda r, g, b: (b, g, r))  # red and blue exchanged
-    cube = read_cube(tmp_path / "swap.cube")
-    assert cube.shape == (3, LUT_SIZE, LUT_SIZE, LUT_SIZE)
-    x = torch.rand(1, 3, 8, 8)
-    assert torch.allclose(apply_luts(x, cube.unsqueeze(0), torch.ones(1)), x[:, [2, 1, 0]], atol=1e-4)
-
-
-def test_a_cube_of_another_size_is_resampled_and_a_folder_is_read_by_name(tmp_path: Path) -> None:
-    write_cube(tmp_path / "invert.cube", 9, lambda r, g, b: (1 - r, 1 - g, 1 - b))
-    write_cube(tmp_path / "other.cube", 5, lambda r, g, b: (r, g, b))
-    cubes = load_cubes(tmp_path)
-    assert list(cubes) == ["invert", "other"] and all(c.shape == (3, LUT_SIZE, LUT_SIZE, LUT_SIZE) for c in cubes.values())
-    x = torch.rand(1, 3, 8, 8)
-    assert torch.allclose(apply_luts(x, cubes["invert"].unsqueeze(0), torch.ones(1)), 1 - x, atol=1e-3)
-
-
-def test_something_that_is_not_a_cube_is_refused(tmp_path: Path) -> None:
-    (tmp_path / "bad.cube").write_text("LUT_3D_SIZE 4\n0 0 0\n")
-    with pytest.raises(ValueError, match="not a 3D"):
-        read_cube(tmp_path / "bad.cube")
-    (tmp_path / "1d.cube").write_text("LUT_1D_SIZE 4\n0 0 0\n1 1 1\n")
-    with pytest.raises(ValueError, match="not a 3D"):
-        read_cube(tmp_path / "1d.cube")
-
-
 def test_the_augmentation_uses_the_looks_and_the_style_of_other_images_and_keeps_the_range() -> None:
     class Always(Augment):
         STYLE_SHARE, LOOK_SHARE = 1.0, 1.0
@@ -171,12 +130,6 @@ def test_the_augmentation_uses_the_looks_and_the_style_of_other_images_and_keeps
     never = Augment(torch.device("cpu"), compiled=False)
     never.STYLE_SHARE = never.LOOK_SHARE = 0.0
     assert all(n.look is None and n.style_from is None for n in never.apply(x, explain=True)[1])
-
-
-def test_extra_cubes_are_looks_too(tmp_path: Path) -> None:
-    write_cube(tmp_path / "invert.cube", LUT_SIZE, lambda r, g, b: (1 - r, 1 - g, 1 - b))
-    augment = Augment(torch.device("cpu"), compiled=False, cubes=load_cubes(tmp_path))
-    assert augment.look_names[-1] == "invert" and len(augment.look_names) == len(LOOKS) + 1
 
 
 def test_black_pixels_stay_black_whatever_the_colour_changes_do() -> None:

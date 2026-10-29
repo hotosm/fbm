@@ -12,6 +12,7 @@ from numpy.typing import NDArray
 from torch import Tensor
 from torch.utils.data import DataLoader
 
+from . import recipe
 from .augment import Augment
 from .checkpoint import History, load_resume, save_epoch, write_json
 from .config import Config
@@ -22,7 +23,14 @@ from .metrics import NAMES
 from .model import Networks, normalise
 from .runlog import RunLog
 from .schedule import lr_at
-from .tune import TUNE_TILES, Sample, defaults, draw_samples, score_weighted, tune_weighted
+from .tune import (
+    TUNE_TILES,
+    Sample,
+    defaults,
+    draw_samples,
+    score_weighted,
+    tune_weighted,
+)
 from .validate import Metrics, Validator
 from .weights import NEUTRAL
 
@@ -81,10 +89,10 @@ class Trainer:
         self.val = val
         self.log = log
         self.device = nets.device
-        self.optimizer = torch.optim.AdamW(nets.decoder.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay, fused=self.device.type == "cuda")
+        self.optimizer = torch.optim.AdamW(nets.decoder.parameters(), lr=recipe.LEARNING_RATE, weight_decay=recipe.WEIGHT_DECAY, fused=self.device.type == "cuda")
         self._seed = cfg.seed
         self._loader = self._new_loader()
-        self._total_steps = cfg.epochs * (len(self._loader) // cfg.grad_accum)  # of the learning-rate schedule
+        self._total_steps = cfg.epochs * (len(self._loader) // recipe.GRAD_ACCUM)  # of the learning-rate schedule
         self._opt_step = 0  # optimizer steps done
 
     def fit(self) -> None:
@@ -195,9 +203,9 @@ class Trainer:
                 total += loss.detach()
                 loader_wait += waited
                 window.loader_wait += waited
-                if steps % self.cfg.grad_accum == 0:
+                if steps % recipe.GRAD_ACCUM == 0:
                     for group in self.optimizer.param_groups:
-                        group["lr"] = lr_at(self._opt_step, self._total_steps, self.cfg)
+                        group["lr"] = lr_at(self._opt_step, self._total_steps)
                     self.optimizer.step()  # pyright: ignore[reportUnknownMemberType]  # torch's Optimizer.step stub is partly unknown
                     self._opt_step += 1
                     self.optimizer.zero_grad(set_to_none=True)
@@ -220,7 +228,7 @@ class Trainer:
         x = self.augment(upsample(images, self.cfg.img_size))
         logits = self.nets.logits(normalise(x))
         loss = self.loss(logits.float(), targets.float() / 255, weights, valid.unsqueeze(1).float())
-        (loss / self.cfg.grad_accum).backward()
+        (loss / recipe.GRAD_ACCUM).backward()
         return loss, len(images)
 
     def _report_window(

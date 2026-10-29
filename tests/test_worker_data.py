@@ -48,7 +48,6 @@ class ConfigChanges(TypedDict, total=False):
     batch_size: int
     limit: int
     context: str | None
-    project_weights: Path
     ignore: bool
     shift: float
     min_side: float
@@ -96,11 +95,6 @@ def test_a_split_gives_images_and_targets_and_their_labels(tmp_path: Path) -> No
     assert targets.shape == (4, SIZE, SIZE) and targets.dtype == torch.uint8 and targets[0].max() == 255
     labels = tiles.labels_of(1, 2)
     assert [xy for _, xy in labels] == [(300001, 200000), (300002, 200000)] and all(len(buildings) == 2 for buildings, _ in labels)
-
-
-def test_the_limit_keeps_the_first_tiles(tmp_path: Path) -> None:
-    write_split(tmp_path / "data", "train", tiles=5)
-    assert len(load_split(make_config(tmp_path, limit=2), "train")) == 2
 
 
 def test_a_dataset_in_another_layout_is_refused(tmp_path: Path) -> None:
@@ -206,12 +200,17 @@ def test_the_sharp_images_come_from_the_context_where_it_has_them(tmp_path: Path
 
 def test_a_sample_takes_the_weights_of_its_project(tmp_path: Path) -> None:
     write_split(tmp_path / "data", "train", tiles=2, project_id=7)
-    weights = tmp_path / "weights.json"
-    weights.write_text(json.dumps({"projects": {"7": {"name": "n", "weight": 0.25}}}))
-    sample = load_windowed(make_config(tmp_path, project_weights=weights), "train").sample(0, np.random.default_rng(0))
+    manifest = tmp_path / "data" / "manifest.json"
+    manifest.write_text(json.dumps({"projects": {"7": {"name": "n", "weight": 0.25}}}))
+    sample = load_windowed(make_config(tmp_path), "train").sample(0, np.random.default_rng(0))
     assert np.allclose(sample.weights, [0.25, 0.25, 0.25])
+    manifest.write_text(json.dumps({"projects": {"7": {"name": "n", "weight": 1.0}}}))
     neutral = load_windowed(make_config(tmp_path), "train").sample(0, np.random.default_rng(0))
     assert np.allclose(neutral.weights, [1, 1, 1])
+    manifest.write_text(json.dumps({"projects": {"7": {"name": "n"}}}))  # a version before v1.0: no weights, and it says so
+    with pytest.warns(UserWarning, match="no project weights"):
+        old = load_windowed(make_config(tmp_path), "train").sample(0, np.random.default_rng(0))
+    assert np.allclose(old.weights, [1, 1, 1])
 
 
 def test_the_same_generator_gives_the_same_sample_and_another_a_different_one(tmp_path: Path) -> None:

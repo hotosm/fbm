@@ -37,7 +37,8 @@ from types import FrameType
 from typing import Literal, NoReturn, TypedDict, overload
 
 from training.const import BUDGET, CLOUD, GPUS, IMAGE, MAX_HOURS, MIN_VCPU, POD_DISK_GB, SLOW_FRAC
-from training.hot_worker.config import ENCODERS, Config, parse_args
+from training.hot_worker import recipe as worker_recipe
+from training.hot_worker.config import VIT, Config, parse_args
 
 HERE = Path(__file__).resolve().parent
 OUTPUTS = HERE.parents[1] / "outputs"  # gitignored; a run lands in outputs/runpod/<run>
@@ -97,7 +98,7 @@ def dataset_id(link: str) -> str:
 def preflight_hf(ds: str, token: str, cfg: Config) -> None:
     try: _, b = hf_get("https://huggingface.co/api/whoami-v2", token); who: JSON = json.loads(b)
     except urllib.error.HTTPError as e: die(f"HF token rejected ({e.code})")
-    vit = ENCODERS[cfg.encoder][0]  # gated: the token's account must have accepted the licence
+    vit = VIT  # gated: the token's account must have accepted the licence
     log(f"HF: token of {dig(who, 'name')} ({dig(who, 'auth', 'accessToken', 'displayName') or 'unnamed token'})")
     hub = [s for s in [ds, *(cfg.context or "").split(",")] if s]
     for what, url in (*((f"dataset {s}", f"https://huggingface.co/api/datasets/{s}" + (f"/revision/{cfg.revision}" if s == ds and cfg.revision else "")) for s in hub), ("DINOv3 licence", f"https://huggingface.co/{vit}/resolve/main/config.json")):
@@ -249,13 +250,11 @@ class Box:
 def fmt_cost(t0: float) -> str: return f"${(time.time() - t0) / 3600 * A.price:.2f} ({(time.time() - t0) / 60:.0f} min)"
 
 def pack_job() -> bytes:
-    """The worker as a tar to unpack into the job directory: train_worker.py, hot_worker/, the watershed behind the panoptic quality
-    and the loss weights of the projects."""
+    """The worker as a tar to unpack into the job directory: train_worker.py, hot_worker/ and the watershed behind the panoptic quality."""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tar:
         tar.add(HERE / "train_worker.py", arcname="train_worker.py")
         tar.add(HERE.parent / "inference" / "postprocess_vector.py", arcname="postprocess_vector.py")
-        tar.add(HERE / "project_weights.json", arcname="project_weights.json")
         for f in sorted((HERE / "hot_worker").glob("*.py")): tar.add(f, arcname=f"hot_worker/{f.name}")
     return buf.getvalue()
 
@@ -313,9 +312,10 @@ MAX_PODS = 3  # pods one run may use: a slow or vanished one is replaced, and th
 HEALTHY_SPS: dict[str, int] = {"NVIDIA GeForce RTX 3090": 149, "NVIDIA GeForce RTX 4090": 229, "NVIDIA GeForce RTX 5090": 300}  # training samples/s of healthy pods with HEALTHY_RECIPE (2026-10-12). a bad host once trained at 0.3x; the windows cost the loader about twice what a tile did, so a healthy pod with few CPUs can be slower than the GPU is
 RECIPE_DEFAULTS: dict[str, int | str] = {"vit_size": 0, "taps": "", "token_pool": -1, "decoder_trunk": 2, "decoder_fusion": "blocks", "decoder_conv": "full", "decoder_norm": "gn",
                    "decoder_act": "gelu", "decoder_convs": 2, "decoder_out": "full"}  # the architecture knobs older config.jsons don't have, at what they were then
-HEALTHY_RECIPE = ("vits16", 128, 1, 512, 32, *RECIPE_DEFAULTS.values())  # what HEALTHY_SPS was measured with: the narrow decoder. the wide trunk (--decoder-hidden 256) trains at about half of it, so the table alone replaced healthy pods
+HEALTHY_RECIPE = ("vits16", 128, 1, 512, 32, *RECIPE_DEFAULTS.values())  # what HEALTHY_SPS was measured with: the narrow decoder. the wide trunk (a decoder hidden of 256) trains at about half of it, so the table alone replaced healthy pods
 def recipe(cfg: Mapping[str, JSON]) -> tuple[JSON, ...]:  # what decides samples/s on a given GPU
-    return (*(cfg.get(k) for k in ("encoder", "decoder_hidden", "decoder_fine", "img_size", "batch_size")), *(cfg.get(k, d) for k, d in RECIPE_DEFAULTS.items()))
+    defaults: dict[str, JSON] = {"encoder": "vits16", "decoder_hidden": worker_recipe.DECODER_HIDDEN, "decoder_fine": worker_recipe.DECODER_FINE, "img_size": None, "batch_size": None}  # a run since v1.0 has no config.json key for the first three: they are in worker_recipe
+    return (*(cfg.get(k, d) for k, d in defaults.items()), *(cfg.get(k, d) for k, d in RECIPE_DEFAULTS.items()))
 
 def expected_sps(gpu: str) -> float | None:
     """samples/s of a healthy pod with this GPU on this run's recipe: the median over earlier runs of it on that GPU (their out/perf.jsonl), else HEALTHY_SPS when the recipe is the one it was measured with; None when unknown"""
@@ -466,8 +466,8 @@ def main() -> None:
     ds = dataset_id(A.dataset)
     run = f"{PREFIX}{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)[:3]}"
     tok = "<token>" if A.dry_run else hf_token()
-    # worker arguments: what we know + whatever the user passed that we don't parse (epochs, lr, ...)
-    def wargs_for(hours: float) -> list[str]: return [ds, "--work", "work", "--out", "out", "--run-id", run, *(["--out-repo", A.out_repo] if A.out_repo else []), "--project-weights", "project_weights.json", "--max-minutes", str(int(hours * 60 - 25)), *EXTRA]
+    # worker arguments: what we know + whatever the user passed that we don't parse (epochs, ...)
+    def wargs_for(hours: float) -> list[str]: return [ds, "--work", "work", "--out", "out", "--run-id", run, *(["--out-repo", A.out_repo] if A.out_repo else []), "--max-minutes", str(int(hours * 60 - 25)), *EXTRA]
     cfg = parse_args(wargs_for(MAX_HOURS)); CFG.update(dataclasses.asdict(cfg))  # the worker's own parser: a flag it does not know stops the launcher here, not on the pod after billing has started
     if not A.dry_run: preflight_hf(ds, tok, cfg)
     run_runpod(run, wargs_for, tok, out_root() / run)

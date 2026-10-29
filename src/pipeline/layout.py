@@ -111,6 +111,7 @@ class ProjectEntry(TypedDict):
     imagery_url: str
     tiles: int
     bbox: list[float] | None  # west, south, east, north
+    weight: float  # what training multiplies the loss of this project's samples by: 1 counts in full, less counts for less
 
 
 class DatasetInfo(TypedDict):
@@ -224,8 +225,8 @@ def build_table(rows: Sequence[TileInput]) -> pa.Table:
     return pa.Table.from_pylist(stored, schema=SCHEMA).sort_by([(k, "ascending") for k in KEY])
 
 
-def project_entry(name: str, country: str, organisation: str, imagery_url: str) -> ProjectEntry:
-    return {"name": name.strip(), "country": country, "organisation": organisation, "imagery_url": imagery_url, "tiles": 0, "bbox": None}
+def project_entry(name: str, country: str, organisation: str, imagery_url: str, weight: float = 1.0) -> ProjectEntry:
+    return {"name": name.strip(), "country": country, "organisation": organisation, "imagery_url": imagery_url, "tiles": 0, "bbox": None, "weight": weight}
 
 
 def add_tile_to_project(project: ProjectEntry, x: int, y: int) -> None:
@@ -343,6 +344,8 @@ def check_version(out: Path) -> list[str]:
         problems.append(f"{rows} rows, manifest says {m['dataset']['tiles']}")
     if sum(p["tiles"] for p in m["projects"].values()) != rows:
         problems.append("project tile counts do not add up")
+    if unweighted := [k for k, p in m["projects"].items() if not p.get("weight", 0) > 0]:
+        problems.append(f"projects without a positive weight: {unweighted}")
     return problems
 
 
