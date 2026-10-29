@@ -4,13 +4,13 @@ Steps run in the order of `default_steps`; each one gets the buildings returned 
 as soon as a step says so, and the remaining steps are skipped for it. Once the labels are moved, the final steps of
 `default_final_steps` run over every kept tile, on the labels where they end up (`pipeline.final`).
 
-Tiles are processed in chunks of `--batch`, the next chunk being read and decoded while the steps run on the current one. The tile files of the version run in parallel, one per process, on up to `--workers` processes (default: one per CPU).
+Tiles are processed in chunks of 64, the next chunk being read and decoded while the steps run on the current one. The tile files of the version run in parallel, one per process, on up to `--workers` processes (default: one per CPU).
 No model runs: steps that need to know what a model sees read it from a prediction set (`pipeline.predictions`, picked with
 `--predictions`), made beforehand with `make-predictions`.
 
 `--dataset` is the dataset version to read: a folder in the layout of `pipeline.layout`, or `hub:<repo>@<revision>`
-(default: the version pinned in `pipeline.layout`; its tiles must be in the prediction set). Without `--split` every split is run. `--limit N` runs the first N
-tiles of the split, `--sample N` runs N random tiles (seeded by `--seed`) of it, or of the whole dataset. `--steps a,b`
+(default: the version pinned in `pipeline.layout`; its tiles must be in the prediction set). Without `--split` every split is run. `--sample N` runs N random tiles (always the
+same ones) of the split, or of the whole dataset. `--steps a,b`
 runs only those steps (by module name), e.g. `--steps nested` to test one cheaply.
 
 Outputs in `--out` (default: outputs/pipeline), a dataset version in the layout of `pipeline.layout` made of the tiles
@@ -230,10 +230,7 @@ def main() -> None:
     parser.add_argument("--split", default=None, help="Run only this split (default: all)")
     parser.add_argument("--dataset", default=None, help="Dataset version to read: a folder or hub:<repo>@<revision> (default: pinned)")
     parser.add_argument("--out", type=Path, default=Path("outputs/pipeline"), help="Output dir")
-    parser.add_argument("--limit", type=int, default=None, help="Run the first N tiles")
-    parser.add_argument("--sample", type=int, default=None, help="Run N random tiles")
-    parser.add_argument("--seed", type=int, default=0, help="Seed for --sample")
-    parser.add_argument("--batch", type=int, default=64, help="Tiles per chunk")
+    parser.add_argument("--sample", type=int, default=None, help="Run N random tiles, always the same ones")
     parser.add_argument("--workers", type=int, default=None, help="Processes running tile files in parallel (default: one per CPU)")
     parser.add_argument("--steps", default=None, help="Comma-separated step names to run (default: all of default_steps and default_final_steps)")
     parser.add_argument("--version", type=float, default=None, help="Number of the version written, e.g. 0.4 (default: one above the one read)")
@@ -251,11 +248,9 @@ def main() -> None:
         steps = [by_name[n] for n in args.steps.split(",") if by_name[n] in steps]
         final_steps = [by_name[n] for n in args.steps.split(",") if by_name[n] in final_steps]
     rows = list(range(len(ds))) if args.split is None else [int(r) for r in ds.split_rows(args.split)]
-    if args.limit is not None:
-        rows = rows[: args.limit]
     if args.sample is not None:
-        rows = random.Random(args.seed).sample(rows, args.sample)
-    run(args.out, steps=steps, source=args.dataset, rows=rows, batch=args.batch, final_steps=final_steps, workers=args.workers, version=args.version,
+        rows = random.Random(0).sample(rows, args.sample)
+    run(args.out, steps=steps, source=args.dataset, rows=rows, final_steps=final_steps, workers=args.workers, version=args.version,
         keep_as_is=KEEP_AS_IS if args.keep_validation else ())
 
 
