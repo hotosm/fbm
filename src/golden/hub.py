@@ -47,11 +47,12 @@ from golden.tiles import (
     to_geojson,
 )
 from pipeline.layout import open_dataset
-from pipeline.steps.align_shift import MAX_SHIFT_M, MIN_SHIFT_GAIN
 
 REPO = "LundAISociety/hot-golden-set"
 BATCH = 10  # tiles a reviewer takes and commits at once
 CLAIM_TTL = 180  # min a batch stays its reviewer's; then the tiles not committed go back to the queue
+MAX_SHIFT_M = 6.0  # the shift search of the old align_shift step, kept in the queue's metadata for the reviews already made with it
+MIN_SHIFT_GAIN = 0.02
 
 
 class ReviewedTile(TypedDict):

@@ -29,17 +29,19 @@ map-inspector/public/models` writes. The command says how to make it when it is 
 
 ## Pipeline (`src/pipeline`)
 
-Runs a list of steps over every tile in a split. Each step lives in its own file in `src/pipeline/steps/`
-and has the signature
+`run-pipeline` reads a dataset version and writes the next one with the labels of a few projects moved onto their imagery, each by its
+own constant shift (`SHIFTS` in `src/pipeline/steps/global_shift.py`): 15857 (4.5 px north), 22842 (2 px north) and 17288
+(3 px east). Nothing else changes: the other tiles are copied as they are. The earlier steps (Mexico hurricane filter, nested,
+align_shift with realign and refine, missing, nodata) are gone; v1.0 has their result, and `git log` has the code.
 
-```python
-def my_step(image: np.ndarray, buildings: list[Building], meta: TileMeta) -> StepResult:  # StepResult(buildings, confidence, drop)
+Each shift is the one with the best pooled IoU between the project's labels and four models' buildings, searched over both axes at
+once (`python -m pipeline.steps.global_shift build/v1.0 [project]` measures it). The module lists, per project, the IoU gain and
+how many tiles agree; 17291, the weakest, is left out. Labels are stored cut to their tile, so the step joins the pieces of a building by
+`osm_id`, moves the whole building and cuts it to the tiles again; a shift per tile would tear buildings at the tile borders.
+
+```bash
+uv run run-pipeline --dataset build/v1.0 --out build/v1.1 --version 1.1
 ```
-
-`image` is HWC uint8 RGB, `buildings` are the tile's labels as returned by the previous step (a `Building` is an
-`osm_id` and a shapely outline in lon/lat), and `meta` has the tile key (`meta.key`), its bounds and
-`meta.transform`, which maps pixels to lon/lat. Steps run in the order of `default_steps` in `src/pipeline/run.py`; a tile is
-dropped at the first step that returns `drop=True`.
 
 ## Dataset layout (`src/pipeline/layout.py`)
 
@@ -57,17 +59,9 @@ entry in the manifest (name, country, organisation, imagery URL, tile count, bou
 tiles. `labels` lists the buildings on the tile, each cut to the tile: `osm_id`, `geometry` (WKB, lon/lat) and
 `is_clipped`. There is no mask column: the labels are the truth, and a mask is the labels rasterised on the tile grid (`pipeline.dataset.rasterise`).
 
-```bash
-uv run run-pipeline --dataset build/v0 --split train --sample 100 --out outputs/try   # a quick trial on 100 tiles
-uv run run-pipeline --dataset build/v0 --out outputs/v0.2                             # every split: the next version
-```
-
-The output folder is itself a dataset version: `manifest.json`, `README.md` and `tiles/<split>-<n>.parquet` with only the
-kept tiles, numbered one above the one that was read. Images are copied as stored, tiles the steps did not change keep
-their stored pieces exactly, and changed labels are cut to their tile again. `results.csv` has one row per tile that was
-run with `dropped`, `dropped_by`, each step's confidence and its `info` dict as JSON; the dropped tiles are the ones
-missing from the version. A run that was interrupted resumes where it stopped when started again with the same `--out`.
-Every split is cleaned, validation too; `--keep-validation` copies the validation split unchanged (for a hand-corrected golden set).
+The output folder of `run-pipeline` is itself a dataset version: `manifest.json`, `README.md`, `tiles/<split>-<n>.parquet` (the files of the
+version that was read, those without a tile of the project copied byte for byte) and `ignore.parquet` if there was one, numbered
+`--version` or one above the one that was read.
 Upload it with
 
 ```bash
@@ -79,36 +73,11 @@ This replaces the files of `main` of `LundAISociety/hot-building-segmentation` (
 commit `v<version>`; earlier commits stay in the repo's history, and an existing tag is only moved with `--replace-tag`.
 Set `DATASET_REVISION` in `src/pipeline/layout.py` to the tag, or to the commit it printed, to make the pipeline read it.
 
-Tiles are processed in chunks of `--batch` (default 64), the next chunk being read while the steps run on the current one.
-
-No model runs in the pipeline. Steps that need to know what a model sees read it from a prediction set of
+No model runs in the pipeline. Measuring a shift needs to know what a model sees: that is read from a prediction set of
 [LundAISociety/hot-building-predictions](https://huggingface.co/datasets/LundAISociety/hot-building-predictions) through
 `pipeline.predictions.PredictionSet`: only the set's `polygons.parquet` is downloaded (74 MB for the default), the buildings of a tile
-are looked up by its key and rasterised on the tile's grid. `--predictions <id>` picks the set (default `unet-efficientnet`, the U-Net
-EfficientNet's; `REVISION` in `pipeline/predictions.py` pins the repo). A tile that the set does not cover is an
-error: make predictions for the dataset version first (`make-predictions`). A step that needs predictions is a class that takes the
-`PredictionSet` (see `AlignShift`) and is added in `default_steps` in `src/pipeline/run.py`.
-
-### Steps
-
-In order:
-
-- `mexico_hurricane_filter`: drops every tile of the Mexico hurricane projects (the 18 "MEXICO ACAPULCO RECOVERY FROM HURRICANE
-  OTIS" projects, 2,331 tiles of v0.0) and of projects 22810 and 16871 (8 and 51 tiles). It picks tiles by project, so it runs first. With
-  `--keep-validation` the validation split is copied without any step, so its tiles of these projects stay.
-- `nested`: removes small labels that lie inside a larger one (slivers, stray clicks).
-- `align_shift`: measures the whole-pixel translation (within ±6 m) of a tile's labels that maximises IoU against the
-  predicted buildings, if it gains at least 0.02 IoU. It only measures.
-- `realign`, then `refine`: when every tile is done, `pipeline.realign` moves the labels. A tile gets the weighted
-  median of the shifts measured around it and each building moves with the tile holding most of it, so buildings that
-  cross a tile border stay whole. `pipeline.refine` then corrects single tiles and buildings where an ensemble of
-  models (`ENSEMBLE` in `refine.py`) agrees that the shift is wrong. `realign.csv` lists the shifts applied.
-- `nodata`: cuts labels off the black padding at the edge of the imagery. It is a final step (`pipeline/final.py`) and
-  always runs last.
-
-```bash
-uv run run-pipeline --dataset build/v0 --out build/v0.2    # v0.2 is built from v0.0, never from a later version
-```
+are looked up by its key and rasterised on the tile's grid. A tile that the set does not cover is an
+error: make predictions for the dataset version first (`make-predictions`).
 
 ## Training and predictions
 
@@ -156,7 +125,7 @@ metrics that are logged are those of tiles it trains on (`--val-split` still pic
 another. Which projects count for less is in `src/training/project_weights.json`: the loss of a sample, all three outputs, is
 multiplied by the weight of its project (Myanmar 18618, 18604 and 29112 by 1/4, 16698, 34854 and 29081 by 1/3, 18571, 16722
 and 29145 by 1/5), and a project that is not named counts in full. The launcher ships the file and passes `--project-weights`.
-The Mexico hurricane projects and projects 22810 and 16871 are left out of the dataset by the pipeline (`mexico_hurricane_filter`).
+The Mexico hurricane projects, projects 22810 and 16871 (and, from v1.0, 29145) are not in the dataset: v1.0 was built without them.
 
 ## Map inspector: in-browser inference (`map-inspector`, Inference mode)
 

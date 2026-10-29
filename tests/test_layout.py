@@ -1,20 +1,16 @@
 import io
-import json
 from pathlib import Path
 
 import numpy as np
 import pytest
 import shapely
-from numpy.typing import NDArray
 from PIL import Image
 from shapely.geometry import box
-from shapely.geometry.base import BaseGeometry
 
-from pipeline.base import Building, StepResult, TileMeta
+from pipeline.base import Building, TileMeta
 from pipeline.layout import (
     ROW_GROUP,
     Dataset,
-    Piece,
     ProjectEntry,
     TileInput,
     add_tile_to_project,
@@ -24,7 +20,6 @@ from pipeline.layout import (
     from_pieces,
     project_entry,
     to_pieces,
-    write_part,
     write_version,
 )
 from pipeline.predictions import PredictionSet
@@ -141,76 +136,6 @@ def test_a_dataset_needs_exactly_one_source(tmp_path: Path) -> None:
         Dataset()
 
 
-def shift_east(image: NDArray[np.uint8], buildings: list[Building], meta: TileMeta) -> StepResult:  # moves every building 0.4 tile widths east; at module level so worker processes can run it
-    from dataclasses import replace
-
-    return StepResult([replace(b, geometry=shapely.affinity.translate(b.geometry, 0.4 * (meta.east - meta.west), 0)) for b in buildings], 1.0)
-
-
-def drop_odd_rows(image: NDArray[np.uint8], buildings: list[Building], meta: TileMeta) -> StepResult:
-    return StepResult(buildings, 0.0, drop=meta.tile_y % 2 == 1)
-
-
-def test_a_run_writes_the_next_version_with_the_steps_labels_and_can_resume(tmp_path: Path) -> None:
-    from pipeline.run import run
-
-    src, _ = make_version(tmp_path, n=100)
-    out = tmp_path / "out"
-    manifest = run(out, steps=[shift_east, drop_odd_rows], source=str(src))
-    new, old = Dataset(root=out), Dataset(root=src)
-    assert check_version(out) == []
-    derived = manifest["dataset"].get("derived_from")
-    assert manifest["dataset"]["version"] == 1 and derived is not None and derived["version"] == 0
-    stored = {t.meta.key: t for t in old.tiles(range(len(old)))}
-    kept = {t.meta.key: t for t in new.tiles(range(len(new)))}
-    assert kept.keys() == {k for k in stored if k[2] % 2 == 0}
-    for key, tile in kept.items():
-        assert tile.split == stored[key].split and tile.encoded == stored[key].encoded  # the image is copied as stored
-        west = shapely.from_wkb(to_pieces(tile.buildings, key[1], key[2])[0]["geometry"]).bounds[0]
-        assert west > shapely.from_wkb(to_pieces(stored[key].buildings, key[1], key[2])[0]["geometry"]).bounds[0]  # moved
-    assert sum(p["tiles"] for p in new.projects.values()) == len(new)
-    assert len((out / "results.csv").read_text().splitlines()) == 1 + len(old)  # a row for every tile that was run
-    # a second run finds every file finished and runs no step
-    def fail(image: NDArray[np.uint8], buildings: list[Building], meta: TileMeta) -> StepResult:
-        raise AssertionError("no step may run")
-
-    again = run(out, steps=[fail], source=str(src))
-    assert again["dataset"]["tiles"] == len(new)
-
-
-def test_keep_validation_leaves_the_validation_split_as_it_is(tmp_path: Path) -> None:
-    from pipeline.run import KEEP_AS_IS, run
-
-    src, _ = make_version(tmp_path, n=100, validation=True)
-    old = Dataset(root=src)
-    stored = {t.meta.key: t for t in old.tiles(range(len(old)))}
-    validation = {k for k, t in stored.items() if t.split == "validation"}
-    for name, rows in (("all", None), ("some", [int(r) for r in old.split_rows("validation")[::2]] + [int(r) for r in old.split_rows("train")[:5]])):
-        out = tmp_path / name
-        run(out, steps=[shift_east, drop_odd_rows], source=str(src), rows=rows, workers=1, keep_as_is=KEEP_AS_IS)
-        new = Dataset(root=out)
-        assert check_version(out) == []
-        kept = {t.meta.key: t for t in new.tiles(range(len(new)))}
-        got = {k for k, t in kept.items() if t.split == "validation"}
-        assert got == (validation if rows is None else {k for i, k in enumerate(stored) if i in rows and k in validation})  # stored is in row order
-        for key in got:  # not moved, not dropped (half of them have an odd tile_y)
-            assert kept[key].encoded == stored[key].encoded and kept[key].buildings == stored[key].buildings
-        assert all(k[2] % 2 == 0 for k, t in kept.items() if t.split != "validation")  # the steps ran on the rest
-        results = (out / "results.csv").read_text()
-        assert not any(f"{k[0]},{k[1]},{k[2]}," in results for k in got)
-
-
-def test_a_run_cleans_the_validation_split_by_default(tmp_path: Path) -> None:
-    from pipeline.run import run
-
-    src, _ = make_version(tmp_path, n=100, validation=True)
-    run(tmp_path / "out", steps=[shift_east, drop_odd_rows], source=str(src), workers=1)
-    new = Dataset(root=tmp_path / "out")
-    assert check_version(tmp_path / "out") == []
-    kept = [t for t in new.tiles(range(len(new))) if t.split == "validation"]
-    assert kept and all(t.meta.tile_y % 2 == 0 for t in kept)  # the steps ran on it
-
-
 @pytest.fixture
 def predictions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PredictionSet:
     """A prediction set with one building on tile (X, Y), and none on (X + 1, Y), read through the hub download."""
@@ -241,26 +166,9 @@ def test_a_prediction_set_gives_the_buildings_of_a_tile_by_its_key(predictions: 
         predictions.mask(TileMeta(1, X + 2, Y, 256, 256))
 
 
-def test_align_shift_measures_the_shift_against_the_predictions(predictions: PredictionSet) -> None:
-    from pipeline.base import TileMeta
-    from pipeline.steps.align_shift import INFO_KEYS, AlignShift
-
-    step, image, meta = AlignShift(predictions), np.zeros((256, 256, 3), dtype=np.uint8), TileMeta(1, X, Y, 256, 256)
-    label = square(X, Y, (0.4, 0.6), (0.4, 0.6))
-    result = step(image, [label], meta)
-    assert result.info["east_m"] == 0.0 and result.info["north_m"] == 0.0 and result.confidence > 0.9  # already lined up
-    west, _, east, _ = tile_bounds(X, Y)
-    east_of_it = Building(7, shapely.affinity.translate(label.geometry, 0.01 * (east - west)))
-    moved = step(image, [east_of_it], meta)
-    east_m, iou_before, iou_after = moved.info["east_m"], moved.info["iou_before"], moved.info["iou_after"]
-    assert isinstance(east_m, float) and isinstance(iou_before, float) and isinstance(iou_after, float)
-    assert east_m < 0 and iou_after > iou_before  # the labels are east of the building: move them west
-    assert step(image, [], meta).info == dict.fromkeys(INFO_KEYS)  # no labels: nothing to measure, and the set is not even read
-
-
-def test_the_shift_surface_equals_trying_every_shift() -> None:
-    from pipeline.steps.align_shift import (
-        _iou_surface,  # pyright: ignore[reportPrivateUsage]  # the surface is what is compared
+def test_the_shift_surfaces_equal_trying_every_shift() -> None:
+    from pipeline.steps.global_shift import (
+        _surfaces,  # pyright: ignore[reportPrivateUsage]  # the surfaces are what is compared
     )
 
     rng = np.random.default_rng(1)
@@ -268,13 +176,29 @@ def test_the_shift_surface_equals_trying_every_shift() -> None:
     for density in (0.0, 0.05, 0.4):
         om = rng.random((h + 2 * k, w + 2 * k)) < density
         pm = rng.random((h, w)) < density
-        expected = np.full((2 * k + 1, 2 * k + 1), np.nan)
+        overlap, union = np.zeros((2 * k + 1, 2 * k + 1)), np.zeros((2 * k + 1, 2 * k + 1))
         for a, dy in enumerate(range(-k, k + 1)):
             for b, dx in enumerate(range(-k, k + 1)):
                 win = om[k - dy : k - dy + h, k - dx : k - dx + w]
-                if (win | pm).sum():
-                    expected[a, b] = (win & pm).sum() / (win | pm).sum()
-        np.testing.assert_allclose(_iou_surface(om, pm, k), expected, rtol=0, atol=1e-12, equal_nan=True)
+                overlap[a, b], union[a, b] = (win & pm).sum(), (win | pm).sum()
+        got_overlap, got_union = _surfaces(om, pm, k)
+        np.testing.assert_allclose(got_overlap, overlap, rtol=0, atol=1e-12)
+        np.testing.assert_allclose(got_union, union, rtol=0, atol=1e-12)
+
+
+def test_measure_finds_how_far_the_labels_have_to_move(predictions: PredictionSet) -> None:
+    from pipeline.layout import Tile
+    from pipeline.steps.global_shift import best_shift, measure
+
+    meta = TileMeta(1, X, Y, 256, 256)
+    west, _, east, _ = tile_bounds(X, Y)
+    label = square(X, Y, (0.4, 0.6), (0.4, 0.6))
+    lined_up = Tile(np.zeros((256, 256, 3), dtype=np.uint8), [label], meta, "train", b"")
+    assert best_shift(measure([lined_up], predictions, k=10)) == (0, 0)
+    east_of_it = Building(7, shapely.affinity.translate(label.geometry, 6 * (east - west) / 256))  # 6 px east
+    surface = measure([Tile(lined_up.image, [east_of_it], meta, "train", b"")], predictions, k=10)
+    assert best_shift(surface) == (-6, 0)  # move it 6 px west
+    assert measure([Tile(lined_up.image, [], meta, "train", b"")], predictions, k=10).max() == 0  # no labels: nothing to measure
 
 
 def _building_across(x: int, y: int) -> Building:
@@ -284,63 +208,69 @@ def _building_across(x: int, y: int) -> Building:
     return Building(9, box(east - 0.3 * w, north - 0.6 * h, east + 0.3 * w, north - 0.4 * h))
 
 
-def test_weighted_median_and_smoothing() -> None:
-    from pipeline.realign import smooth, weighted_median
-
-    assert weighted_median([3.0, 1.0, 2.0], [1, 1, 1]) == 2.0
-    assert weighted_median([0.0, 5.0], [1, 3]) == 5.0
-    measured = {(1, 10, 10): ((2.0, -1.0), 0.8), (1, 11, 10): ((2.0, -1.0), 0.8), (1, 12, 12): ((9.0, 9.0), 0.1)}
-    out = smooth(measured, {(1, 10, 10), (1, 11, 11), (1, 20, 20), (1, 12, 12)})
-    assert out[(1, 10, 10)] == (2.0, -1.0) and out[(1, 11, 11)] == (2.0, -1.0)  # a tile without a measurement borrows
-    assert (1, 20, 20) not in out  # nothing near it
-    assert (1, 12, 12) not in out  # a lone poor match is not believed
-
-
-@pytest.mark.parametrize("east_m", [12.0, 40.0])
-def test_a_building_across_a_border_moves_as_one_even_into_the_next_tile(tmp_path: Path, east_m: float) -> None:
-    import csv
-
-    import pyarrow.parquet as pq
-
-    from pipeline.realign import (
-        _degrees,  # pyright: ignore[reportPrivateUsage]  # the shift in degrees is what is compared
-        realign,
-    )
+@pytest.mark.parametrize("east_px", [30.0, 200.0])
+def test_a_building_across_a_border_moves_as_one_even_into_the_next_tile(east_px: float) -> None:
+    from pipeline.steps.global_shift import _degrees, shift_project  # pyright: ignore[reportPrivateUsage]  # the shift in degrees is what is compared
 
     building = _building_across(X, Y)
-    rows: list[TileInput] = [
-        {"project_id": 1, "tile_x": x, "tile_y": Y, "image": jpeg(x, 32), "labels": to_pieces([building], x, Y)}
-        for x in (X, X + 1, X + 2)
-    ]  # the third tile has no part of the building
-    stage = tmp_path / "stage"
-    write_part(build_table(rows), stage / "tiles" / "train-00000.parquet")
-    # only the first tile measured a shift; the second borrows it from its neighbour, and the third is too far to see either
-    with (tmp_path / "results.csv").open("w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["project_id", "tile_x", "tile_y", "dropped", "dropped_by", "align_shift_confidence", "align_shift_info"])
-        w.writerow([1, X, Y, False, "", 0.9, json.dumps({"iou_before": 0.3, "iou_after": 0.9, "east_m": east_m, "north_m": 0.0})])
-    stats = realign(stage, tmp_path / "out", tmp_path / "results.csv")
-    assert stats["buildings_moved"] == 1 and stats["across_tiles"] == 1
-    got: dict[int, list[Piece]] = {r["tile_x"]: r["labels"] for r in pq.read_table(tmp_path / "out" / "tiles" / "train-00000.parquet").to_pylist()}
-    dx, dy = _degrees((east_m, 0.0), X, Y)
+    tiles = {(15857, x, Y): to_pieces([building], x, Y) for x in (X, X + 1, X + 2)}  # the third tile has no part of the building
+    got = shift_project(tiles, (east_px, 0.0))
+    assert got.keys() == tiles.keys()
+    dx, dy = _degrees((east_px, 0.0), X, Y)
     expected = shapely.affinity.translate(building.geometry, dx, dy)
-    pieces: list[BaseGeometry] = [shapely.from_wkb(p["geometry"]) for x in got for p in got[x]]
-    whole = shapely.union_all(pieces)
+    whole = shapely.union_all([shapely.from_wkb(p["geometry"]) for pieces in got.values() for p in pieces])
     assert whole.symmetric_difference(expected).area < 1e-12 * expected.area  # moved as one, nothing lost or torn
-    assert got[X + 2] == []  # it did not reach the third tile
-    for x in (X, X + 1):  # each piece is cut to its tile
-        for p in got[x]:
-            piece: BaseGeometry = shapely.from_wkb(p["geometry"])
-            assert piece.within(box(*tile_bounds(x, Y)).buffer(1e-9))
-    if east_m == 40.0:
-        assert got[X] == [] and len(got[X + 1]) == 1  # all of it moved into the next tile
+    for (_, x, y), pieces in got.items():  # each piece is cut to its tile
+        for p in pieces:
+            assert shapely.from_wkb(p["geometry"]).within(box(*tile_bounds(x, y)).buffer(1e-9))
+    if east_px == 200.0:
+        assert got[(15857, X, Y)] == [] and len(got[(15857, X + 1, Y)]) == 1 and len(got[(15857, X + 2, Y)]) == 1
 
 
-def test_a_run_without_measured_shifts_leaves_the_labels_alone(tmp_path: Path) -> None:
-    from pipeline.realign import realign
+def test_a_building_that_leaves_the_tiles_of_the_project_is_dropped() -> None:
+    from pipeline.steps.global_shift import shift_project
 
-    rows: list[TileInput] = [{"project_id": 1, "tile_x": X, "tile_y": Y, "image": jpeg(1, 32), "labels": to_pieces([_building_across(X, Y)], X, Y)}]
-    write_part(build_table(rows), tmp_path / "stage" / "tiles" / "train-00000.parquet")
-    stats = realign(tmp_path / "stage", tmp_path / "out", tmp_path / "missing.csv")
-    assert stats["buildings_moved"] == 0 and stats["files_rewritten"] == 0
-    assert (tmp_path / "out" / "tiles" / "train-00000.parquet").read_bytes() == (tmp_path / "stage" / "tiles" / "train-00000.parquet").read_bytes()
+    tiles = {(15857, X, Y): to_pieces([_building_across(X, Y)], X, Y), (15857, X + 1, Y): to_pieces([_building_across(X, Y)], X + 1, Y)}
+    assert shift_project(tiles, (1000.0, 0.0)) == {key: [] for key in tiles}
+
+
+def test_a_run_moves_only_the_labels_of_the_projects_with_a_shift(tmp_path: Path) -> None:
+    from pipeline.run import run
+    from pipeline.steps.global_shift import SHIFTS
+
+    building = square(X, Y, (0.4, 0.6), (0.4, 0.6))
+    entry = project_entry("Mapping", "Colombia", "HOT", "https://tiles.example/{z}/{x}/{y}")
+    projects = {project: {**entry, "name": f"Project {project}"} for project in (*SHIFTS, 100)}
+    rows: list[TileInput] = []
+    for project, info in projects.items():
+        for i in range(3):
+            add_tile_to_project(info, X + i, Y)
+            rows.append({"project_id": project, "tile_x": X + i, "tile_y": Y, "image": jpeg(i, 32), "labels": to_pieces([replace_geometry(building, X + i, Y)], X + i, Y)})
+    src = tmp_path / "v1"
+    write_version({"train": build_table(rows)}, projects, src, version=1.0, label="v1.0", repo="x/y")
+    (src / "ignore.parquet").write_bytes(b"areas")
+
+    manifest = run(tmp_path / "out", source=str(src), version=1.1)
+    old, new = Dataset(root=src), Dataset(root=tmp_path / "out")
+    assert check_version(tmp_path / "out") == []
+    assert manifest["dataset"]["version"] == 1.1 and len(new) == len(old) and new.projects.keys() == old.projects.keys()
+    assert (tmp_path / "out" / "ignore.parquet").read_bytes() == b"areas"
+    before = {t.meta.key: t for t in old.tiles(range(len(old)))}
+    after = {t.meta.key: t for t in new.tiles(range(len(new)))}
+    for key, tile in after.items():
+        assert tile.encoded == before[key].encoded  # the images are copied as stored
+        if key[0] in SHIFTS:
+            moved = shapely.from_wkb(to_pieces(tile.buildings, key[1], key[2])[0]["geometry"]).bounds
+            was = shapely.from_wkb(to_pieces(before[key].buildings, key[1], key[2])[0]["geometry"]).bounds
+            west, south, east, north = tile_bounds(key[1], key[2])
+            assert moved[0] - was[0] == pytest.approx(SHIFTS[key[0]][0] * (east - west) / 256, abs=1e-9)  # each project by its own shift
+            assert moved[3] - was[3] == pytest.approx(SHIFTS[key[0]][1] * (north - south) / 256, abs=1e-9)
+        else:
+            assert tile.buildings == before[key].buildings
+
+
+def replace_geometry(b: Building, x: int, y: int) -> Building:
+    """`b`, which `square` made for tile (X, Y), as the same fractions of tile (x, y)."""
+    west, _, _, north = tile_bounds(X, Y)
+    west2, _, _, north2 = tile_bounds(x, y)
+    return Building(b.osm_id, shapely.affinity.translate(b.geometry, west2 - west, north2 - north))
