@@ -58,7 +58,7 @@ class EpochStats:
 
 type Batch = tuple[
     Tensor, Tensor, Tensor, Tensor
-]  # images (B, S, S, 3) uint8, targets (B, 4, S, S) uint8, valid (B, S, S) uint8, weights (B, 3)
+]  # images (B, S, S, 3) uint8, targets (B, 4, S, S) uint8, valid (B, 3, S, S) float32, weights (B, 3)
 
 
 @dataclass
@@ -227,7 +227,7 @@ class Trainer:
         images, targets, valid, weights = (t.to(self.device, non_blocking=True) for t in batch)
         x = self.augment(upsample(images, self.cfg.img_size))
         logits = self.nets.logits(normalise(x))
-        loss = self.loss(logits.float(), targets.float() / 255, weights, valid.unsqueeze(1).float())
+        loss = self.loss(logits.float(), targets.float() / 255, weights, valid)
         (loss / recipe.GRAD_ACCUM).backward()
         return loss, len(images)
 

@@ -182,6 +182,9 @@ def cut_segments(window: "Window", present: Collection[TileXY], size: int) -> ND
     return np.concatenate([image_edge(size), ends])
 
 
+LOSSES = 3  # interior, border, vector: the channels of `valid_mask`
+
+
 def paint(polygons: Iterable[BaseGeometry], size: int) -> NDArray[np.bool_]:
     """(size, size) bool: the pixels inside one of `polygons` (in pixels of the image, centres at i + .5), with their holes
     filled; cv2 counts the pixels on the outline too, so an area comes out up to a pixel larger, which is the safe side."""
@@ -197,13 +200,24 @@ def paint(polygons: Iterable[BaseGeometry], size: int) -> NDArray[np.bool_]:
     return out.astype(bool)
 
 
-def valid_mask(window: "Window", present: Collection[TileXY], size: int, ignore: Sequence[bytes] = (), ignore_weight: float = 1.0) -> NDArray[np.float32]:
-    """(size, size) float32, each pixel's share of the loss: 1 where the window sees one of the `present` tiles, 0 elsewhere, and
-    `ignore_weight` of that in the `ignore` areas (WKB polygons in lon/lat)."""
-    valid = seen_pixels(window, present, size).astype(np.float32)
-    if len(ignore):
-        areas = geometry_to_pixels(shapely.from_wkb(list(ignore)), window, size)
-        valid[paint(areas, size)] *= ignore_weight
+def valid_mask(
+    window: "Window", present: Collection[TileXY], size: int, areas: Sequence[tuple[bytes, Sequence[float], bool]] = (), reach: float = 0.0
+) -> NDArray[np.float32]:
+    """(3, size, size) float32, each pixel's share of the interior, border and vector loss: 1 where the window sees one of the
+    `present` tiles and 0 elsewhere, times the weights of every area (WKB polygon in lon/lat, a weight per loss) it lies in.
+
+    A `soft` area has no hard edge: its weight w counts in the polygon itself, and sqrt(w) up to `reach` px (of the image) around it, so
+    the loss of an outline that the polygon only covers half of (the border target, a prediction a few pixels off) is not cut. An area that
+    is not soft (the first format of the ignore file) counts its weights in the polygon and nowhere else."""
+    valid = np.broadcast_to(seen_pixels(window, present, size).astype(np.float32), (LOSSES, size, size)).copy()
+    for wkb, weights, soft in areas:
+        polygon = geometry_to_pixels(shapely.from_wkb([wkb]), window, size)
+        weight = np.asarray(weights, np.float32)[:, None]
+        if soft:
+            valid[:, paint(shapely.buffer(polygon, reach), size)] *= np.sqrt(weight)
+            valid[:, paint(polygon, size)] *= np.sqrt(weight)
+        else:
+            valid[:, paint(polygon, size)] *= weight
     return valid
 
 

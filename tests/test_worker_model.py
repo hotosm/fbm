@@ -52,7 +52,7 @@ def test_without_weights_and_mask_the_loss_is_the_original_one() -> None:
     logits, target = torch.randn(3, 4, 16, 16), torch.rand(3, 4, 16, 16)
     loss = Loss()
     assert torch.allclose(loss.soft(logits[:, 0:1], target[:, 0:1]), reference_soft(logits[:, 0:1], target[:, 0:1]), atol=1e-6)
-    ones = torch.ones(3, 3), torch.ones(3, 1, 16, 16)
+    ones = torch.ones(3, 3), torch.ones(3, 3, 16, 16)
     assert torch.allclose(loss(logits, target), loss(logits, target, *ones), atol=1e-5)  # a weight of 1 and a mask of 1 change nothing
 
 
@@ -88,13 +88,13 @@ def test_with_weight_zero_on_one_sample_the_loss_is_that_of_the_others() -> None
 def test_pixels_that_are_not_valid_count_for_nothing() -> None:
     torch.manual_seed(0)  # pyright: ignore[reportUnknownMemberType]  # torch leaves manual_seed's seed unannotated
     logits, target = torch.randn(2, 4, 16, 16), torch.rand(2, 4, 16, 16)
-    valid = torch.ones(2, 1, 16, 16)
+    valid = torch.ones(2, 3, 16, 16)
     valid[:, :, :, 8:] = 0  # the right half is not known
     changed = logits.clone()
     changed[..., 8:] += 5
     loss = Loss()
     assert torch.allclose(loss(logits, target, valid=valid), loss(changed, target, valid=valid))
-    assert loss(logits, target, valid=torch.zeros(2, 1, 16, 16)) == 0  # and a batch with nothing known is not a NaN
+    assert loss(logits, target, valid=torch.zeros(2, 3, 16, 16)) == 0  # and a batch with nothing known is not a NaN
 
 
 def test_the_decoder_is_wide_and_its_width_can_be_read_back_from_the_weights() -> None:

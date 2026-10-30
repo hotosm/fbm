@@ -49,7 +49,7 @@ class Config:
     )
     ignore: bool = option(
         True,
-        "count the areas of the dataset's ignore.parquet (buildings the labels likely miss, pipeline step `missing`) for half in the loss;"
+        "weigh the loss in the areas of the dataset's ignore.parquet (where the labels are likely wrong, pipeline step `audit`) by the weights they carry;"
         " a dataset without the file has none",
     )
     shift: float = option(0.25, "tiles; how far the window of a training image may be moved against its tile, in x and in y")

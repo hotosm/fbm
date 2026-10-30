@@ -4,9 +4,9 @@ from pathlib import Path
 
 WORKER = Path(__file__).parents[1] / "src" / "training" / "hot_worker"
 
-# what the pod has: the packages that train_worker.py installs, and postprocess_vector.py next to the package. Nothing of this repository.
+# what the pod has: the packages that train_worker.py installs, and postprocess_vector.py next to the package. Nothing of this repository. pyarrow comes with datasets.
 ALLOWED = {
-    "cv2", "datasets", "huggingface_hub", "numpy", "postprocess_vector", "rasterio", "shapely", "torch", "transformers",
+    "cv2", "datasets", "huggingface_hub", "numpy", "postprocess_vector", "pyarrow", "rasterio", "shapely", "torch", "transformers",
 }  # fmt: skip
 
 

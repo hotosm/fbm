@@ -72,7 +72,7 @@ def log_inputs(cfg: Config, log: RunLog, train_tiles: WindowedTiles) -> None:
         log("ignore areas: none (--no-ignore, or the dataset has no ignore.parquet)")
     else:
         ignored = sum(key in train_tiles.ignore for key in train_tiles.keys)
-        log(f"ignore areas: {ignored} of {total} training tiles have some ({ignored / total:.1%}), left out of the loss")
+        log(f"ignore areas: {ignored} of {total} training tiles have some ({ignored / total:.1%}), weighed down in the loss")
     weighted = {project: w[0] for project, w in train_tiles.weights.items()}
     tiles = sum(1 for project, _, _ in train_tiles.keys if project in weighted)
     log(
