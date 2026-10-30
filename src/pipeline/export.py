@@ -4,7 +4,7 @@ The run writes the kept tiles as tile files directly (see `pipeline.run`); once 
 makes the folder a version: `manifest.json` (numbered one above the version the run read, with the projects of the
 tiles that were kept) and the dataset card `README.md` with this version's statistics.
 
-Upload the folder with: uv run python scripts/upload_hf.py <out_dir> <message>
+Upload the folder with: uv run upload-dataset <out_dir> <message>
 """
 
 from collections.abc import Sequence
@@ -27,9 +27,9 @@ from pipeline.layout import (
 )
 
 
-def finish_version(out_dir: Path, src: Dataset, steps: Sequence[str], version: float | None = None) -> Manifest:
+def finish_version(out_dir: Path, src: Dataset, steps: Sequence[str], version: float | None = None, parent: float | None = None) -> Manifest:
     """Write the manifest and card of the tile files in `out_dir`, made from `src` by `steps`, as `version` (default: one
-    above `src`'s); returns the manifest."""
+    above `src`'s); `parent` is the version it is said to come from (default: `src`'s). Returns the manifest."""
     projects: dict[int, ProjectEntry] = {}
     for split in SPLITS:
         for path in sorted((out_dir / "tiles").glob(f"{split}-*.parquet")):
@@ -45,7 +45,7 @@ def finish_version(out_dir: Path, src: Dataset, steps: Sequence[str], version: f
         version=version,
         label=f"v{version} (cleaned: {', '.join(steps)})",
         repo=DATASET_REPO,
-        derived_from={"version": src.version, "steps": list(steps)},
+        derived_from={"version": src.version if parent is None else parent, "steps": list(steps)},
     )
     if problems := check_version(out_dir):
         raise RuntimeError("the written version is not valid: " + "; ".join(problems))
@@ -100,8 +100,9 @@ def write_card(hf_dir: Path, manifest: Manifest) -> None:
         "  A building that spans several tiles is one piece per tile with the same `osm_id`.",
         *(
             [
-                "- `ignore.parquet`: where the labels likely miss a building that a model sees, per tile (`project_id`, `tile_x`,",
-                "  `tile_y`, `ignore`: WKB polygons, lon/lat, cut to the tile); training can leave these areas out of the loss.",
+                "- `ignore.parquet`: where the labels are likely wrong, per tile (`project_id`, `tile_x`, `tile_y`, `areas`: WKB polygon,",
+                "  lon/lat, cut to the tile, with its `kind`, the probability `p` and a `weights` per loss, 255 for 1). The metadata names the",
+                "  `kinds` and `channels` (interior, border, vector); training counts a pixel in an area for that share of the loss.",
             ]
             if (hf_dir / "ignore.parquet").exists()
             else []

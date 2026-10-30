@@ -247,13 +247,15 @@ def test_a_run_moves_only_the_labels_of_the_projects_with_a_shift(tmp_path: Path
             rows.append({"project_id": project, "tile_x": X + i, "tile_y": Y, "image": jpeg(i, 32), "labels": to_pieces([replace_geometry(building, X + i, Y)], X + i, Y)})
     src = tmp_path / "v1"
     write_version({"train": build_table(rows)}, projects, src, version=1.0, label="v1.0", repo="x/y")
-    (src / "ignore.parquet").write_bytes(b"areas")
 
-    manifest = run(tmp_path / "out", source=str(src), version=1.1)
-    old, new = Dataset(root=src), Dataset(root=tmp_path / "out")
-    assert check_version(tmp_path / "out") == []
+    out = tmp_path / "build" / "v1.1"
+    (src / "ignore.parquet").write_bytes(b"areas")
+    manifest = run(src, tmp_path / "build", 1.1)
+    old, new = Dataset(root=src), Dataset(root=out)
+    assert check_version(out) == []
     assert manifest["dataset"]["version"] == 1.1 and len(new) == len(old) and new.projects.keys() == old.projects.keys()
-    assert (tmp_path / "out" / "ignore.parquet").read_bytes() == b"areas"
+    assert (out / "ignore.parquet").read_bytes() == b"areas"  # as it was
+    assert manifest["dataset"].get("derived_from") == {"version": 1.0, "steps": ["global_shift"]}  # a source with no history is where it starts
     before = {t.meta.key: t for t in old.tiles(range(len(old)))}
     after = {t.meta.key: t for t in new.tiles(range(len(new)))}
     images = {name: {(r["project_id"], r["tile_x"], r["tile_y"]): r["image"] for r in ds.rows(range(len(ds)))} for name, ds in (("old", old), ("new", new))}
@@ -274,3 +276,24 @@ def replace_geometry(b: Building, x: int, y: int) -> Building:
     west, _, _, north = tile_bounds(X, Y)
     west2, _, _, north2 = tile_bounds(x, y)
     return Building(b.osm_id, shapely.affinity.translate(b.geometry, west2 - west, north2 - north))
+
+
+def test_the_audit_makes_the_next_version_with_the_ignore_file_it_writes(tmp_path: Path) -> None:
+    from pipeline.audit import run
+
+    projects = {1: project_entry("Project 1", "Colombia", "HOT", "https://tiles.example/{z}/{x}/{y}")}
+    add_tile_to_project(projects[1], X, Y)
+    rows: list[TileInput] = [{"project_id": 1, "tile_x": X, "tile_y": Y, "image": jpeg(0, 32), "labels": to_pieces([], X, Y)}]
+    src = tmp_path / "v1.0"
+    write_version({"train": build_table(rows)}, projects, src, version=1.0, label="v1.0", repo="x/y")
+    audited: list[Path] = []
+
+    def audit(version_dir: Path) -> None:
+        audited.append(version_dir)
+        (version_dir / "ignore.parquet").write_bytes(b"areas")
+
+    manifest = run(src, tmp_path / "build", 1.1, audit)
+    out = tmp_path / "build" / "v1.1"
+    assert audited == [out] and check_version(out) == [] and (out / "ignore.parquet").read_bytes() == b"areas"
+    assert manifest["dataset"]["version"] == 1.1 and manifest["dataset"].get("derived_from") == {"version": 1.0, "steps": ["audit"]}
+    assert "ignore.parquet" in (out / "README.md").read_text()  # the card is written again after the audit

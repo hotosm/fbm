@@ -24,6 +24,7 @@ build-context = "training.context:main"
 generate-predictions = "predictions.cli:main"
 generate-dataset = "pipeline.run:main"
 upload-dataset = "pipeline.upload:main"
+audit-dataset = "pipeline.audit:main"
 score-predictions = "predictions.cli:score_main"
 train-model = "training.train:main"
 

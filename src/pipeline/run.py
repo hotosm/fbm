@@ -1,13 +1,12 @@
 """Fix the label shift of a few projects in a dataset version and write the result as the next version.
 
-`--dataset` is the version to read: a folder in the layout of `pipeline.layout`, or `hub:<repo>@<revision>` (default: the version
-pinned in `pipeline.layout`). Only the tiles of the projects of `SHIFTS` change (`pipeline.steps.global_shift`); every tile file
-without a tile of those projects is copied as it is, and the images are never decoded. The output in `--out` is a dataset version in
-the layout of `pipeline.layout`, ready for `scripts/upload_hf.py`: manifest.json, README.md, tiles/<split>-<n>.parquet (the same
-files as in the version that was read) and ignore.parquet if that version has one. The version is numbered `--version`
-or one above the one that was read.
+Reads `SOURCE`, a dataset version in the layout of `pipeline.layout` that has to be downloaded from Hugging Face first. Only the
+tiles of the projects of `SHIFTS` change (`pipeline.steps.global_shift`); every tile file without a tile of those projects is copied
+as it is, and the images are never decoded. The output in `build/v<version>` is a dataset version in the layout of `pipeline.layout`,
+ready for `upload-dataset`: manifest.json, README.md, tiles/<split>-<n>.parquet (the same files as in the version that was read)
+and the ignore.parquet of that version, as it was. `audit-dataset` makes the next version from this one.
 
-    uv run run-pipeline --dataset build/v1.0 --out build/v1.1 --version 1.1
+    uv run generate-dataset
 """
 
 import argparse
@@ -25,10 +24,18 @@ from pipeline.export import finish_version
 from pipeline.layout import Manifest, Piece, write_part
 from pipeline.steps.global_shift import SHIFTS, shift_project
 
+SOURCE = Path("build/cleaned")
+BUILD = Path("build")
+VERSION = 1.0
 
-def run(out_dir: Path, source: str | None = None, version: float | None = None) -> Manifest:
-    """Write the version after `source` to `out_dir`, with the labels of the projects of `SHIFTS` moved. Returns the manifest."""
-    ds = dataset(source)
+
+def run(source: Path = SOURCE, build: Path = BUILD, version: float = VERSION) -> Manifest:
+    """Write version `version` to `build/v<version>`: the cleaned version in `source`, with the labels of the projects of `SHIFTS` moved. Its
+    manifest says it comes from the version the cleaned one came from, by the steps of the cleaned one and the shift. Returns the manifest."""
+    if not (source / "manifest.json").is_file():
+        raise SystemExit(f"{source} not found: download that dataset version from Hugging Face first")
+    ds = dataset(str(source))
+    out_dir = build / f"v{version}"
     if missing := SHIFTS.keys() - ds.projects.keys():
         raise SystemExit(f"projects {sorted(missing)} are not in the dataset")
     projects = ds.keys.column("project_id").to_pylist()
@@ -63,18 +70,15 @@ def run(out_dir: Path, source: str | None = None, version: float | None = None) 
         shutil.copy2(ds.file("ignore.parquet"), out_dir / "ignore.parquet")  # the areas training leaves out, as they were
     except (FileNotFoundError, EntryNotFoundError):
         pass
-    manifest = finish_version(out_dir, ds, ["global_shift"], version)
+    came_from = ds.manifest["dataset"].get("derived_from", {"version": ds.version, "steps": []})
+    manifest = finish_version(out_dir, ds, [*came_from["steps"], "global_shift"], version, came_from["version"])
     print(f"wrote version {manifest['dataset']['version']} ({manifest['dataset']['tiles']} tiles) to {out_dir}")
     return manifest
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--dataset", default=None, help="Dataset version to read: a folder or hub:<repo>@<revision> (default: pinned)")
-    parser.add_argument("--out", type=Path, default=Path("outputs/pipeline"), help="Output dir")
-    parser.add_argument("--version", type=float, default=None, help="Number of the version written, e.g. 1.1 (default: one above the one read)")
-    args = parser.parse_args()
-    run(args.out, source=args.dataset, version=args.version)
+    argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
+    run()
 
 
 if __name__ == "__main__":
