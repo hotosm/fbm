@@ -1,6 +1,6 @@
-"""`make-predictions`: run a model over a dataset version and write the prediction set.
+"""`generate-predictions`: run a model over a dataset version and write the prediction set.
 
-    uv run --with torch --with transformers make-predictions by-dataset \\
+    uv run --with torch --with transformers generate-predictions \\
         --weights hub:LundAISociety/dinov3-building-segmenter-by-dataset/v2/dinov3_decoder.pt --id dataset-v2 --label "Dataset v2" --trained-on v2
 
 The dataset defaults to LundAISociety/hot-building-segmentation at v0.0 (`hub:<repo>@<revision>`, or a local folder in the layout of pipeline.layout). The files go to
@@ -13,11 +13,10 @@ from pathlib import Path
 
 from huggingface_hub import HfApi
 
-import predictions.models  # noqa: F401  # pyright: ignore[reportUnusedImport]  registers the models
 from pipeline.layout import Dataset, open_dataset
 from predictions import regular
 from predictions.manifest import DatasetEntry, add_metrics, add_prediction
-from predictions.model import REGISTRY
+from predictions.models.by_dataset import ByDataset
 from predictions.run import run, worker_pool
 from predictions.score import Labels, describe, label_dataset, label_source, score_set
 from predictions.tiles import TileStream
@@ -42,11 +41,8 @@ def _parser() -> argparse.ArgumentParser:
     common.add_argument("--labels", help="where the scores' labels come from: a version like v0.1, hub:<repo>@<revision>, or a folder (default: the newest version tag of the dataset)")
     common.add_argument("--regularise", action="store_true", help="regular polygons: sub-pixel walls snapped square to each building's axis, round huts kept round, no overlaps (predictions.regular); without it the outlines are the simplified pixel outlines")
     common.add_argument("--tta", type=int, choices=sorted(TRANSFORMS), default=1, help="average the maps over this many turned and mirrored copies of each tile (predictions.tta); costs that many times the model's time; 1 is a single plain pass (default: 1; 2, the tile and its mirror, costs twice the time for no PQ on the VHR benchmark, 4 gains about 0.01)")
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = parser.add_subparsers(dest="model", required=True, metavar="MODEL")
-    for key, cls in REGISTRY.items():
-        summary = (cls.__doc__ or "").strip().splitlines()[0]
-        cls.add_arguments(sub.add_parser(key, parents=[common], help=summary, description=cls.__doc__))
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, parents=[common])
+    ByDataset.add_arguments(parser)
     return parser
 
 
@@ -83,7 +79,7 @@ def score_main(argv: list[str] | None = None) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     args = _parser().parse_args(argv)
-    model = REGISTRY[args.model].from_args(args)
+    model = ByDataset.from_args(args)
     if args.regularise:
         model.regularise = regular.DEFAULT
     model.tta = args.tta
