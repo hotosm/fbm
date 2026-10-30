@@ -28,7 +28,7 @@ class RunConfig(TypedDict):
 
 
 def run_config(weights: Weights) -> RunConfig:
-    """The config.json the training run uploaded next to its dinov3_decoder.pt (train-hot writes it, cli.py), or {} when there is none."""
+    """The config.json the training run uploaded next to its dinov3_decoder.pt (train-model writes it, cli.py), or {} when there is none."""
     if weights.repo == "unpublished":
         path = weights.path.with_name("config.json")
         return json.loads(path.read_text()) if path.exists() else {}

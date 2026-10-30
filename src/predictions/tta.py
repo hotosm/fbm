@@ -1,4 +1,4 @@
-"""Test-time augmentation: a model's maps averaged over turned and mirrored copies of the tiles (`make-predictions --tta N`).
+"""Test-time augmentation: a model's maps averaged over turned and mirrored copies of the tiles (`generate-predictions --tta N`).
 
 Each copy is the tiles turned by k quarter turns, mirrored first or not; its maps are turned back the same way before the
 maps of all copies are averaged, the stored channels and the polygon input (`Prediction.work`) alike, so the buildings are

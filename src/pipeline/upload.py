@@ -1,9 +1,9 @@
-"""Upload a dataset version (a folder written by `run-pipeline`) to DATASET_REPO.
+"""Upload a dataset version (a folder written by `generate-dataset`) to DATASET_REPO.
 
 The version becomes one commit on main that replaces the repo's files (all but .gitattributes), and the tag v<version>. A tag that already exists
 is refused, unless `--replace-tag` says it should move to the new commit; earlier commits stay in the repo's history, unless `--squash` folds the whole branch into this one commit (irreversible).
 
-Usage: uv run python scripts/upload_hf.py <folder> <message> [--replace-tag] [--squash]
+Usage: uv run upload-dataset <folder> <message> [--replace-tag] [--squash]
 """
 
 import argparse
@@ -34,7 +34,7 @@ def main() -> None:
     if tag in tags and not args.replace_tag:
         parser.error(f"tag {tag} already exists; pass --replace-tag to move it")
 
-    extras = [f for f in ("ignore.parquet",) if (args.folder / f).exists()]  # the areas training leaves out (pipeline.steps.missing)
+    extras = [f for f in ("ignore.parquet",) if (args.folder / f).exists()]  # the areas training leaves out (pipeline.steps.audit)
     added = sorted([*tile_files, "manifest.json", "README.md", *extras])
     # everything else in the repo goes in the same commit (the .gitattributes that makes the hub store the shards stays)
     removed = sorted(f for f in api.list_repo_files(DATASET_REPO, repo_type="dataset") if f not in added and f != ".gitattributes")

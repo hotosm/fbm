@@ -21,10 +21,11 @@ dependencies = [
 golden-set = "golden.app:main"
 predict-hot = "inference.predict:main"
 build-context = "training.context:main"
-make-predictions = "predictions.cli:main"
-run-pipeline = "pipeline.run:main"
+generate-predictions = "predictions.cli:main"
+generate-dataset = "pipeline.run:main"
+upload-dataset = "pipeline.upload:main"
 score-predictions = "predictions.cli:score_main"
-train-hot = "training.train:main"
+train-model = "training.train:main"
 
 [build-system]
 requires = ["uv_build>=0.11.0,<0.12.0"]
@@ -41,6 +42,7 @@ dev = [
     "pytest>=8.0",
     "ruff>=0.17.0",
     "tqdm>=4.70.1",
+    "vulture>=2.16",
     {include-group = "train"},
 ]
 # the vector search service (src/vector_search): `uv run --group search python -m vector_search.server --index <dir>`; it also needs torch and

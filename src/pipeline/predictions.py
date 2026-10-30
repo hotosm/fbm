@@ -1,7 +1,7 @@
 """The buildings a model found on the tiles of a dataset version, read from a prediction set in LundAISociety/hot-building-predictions.
 
 The pipeline runs no model: steps that compare the labels with what a model sees read it from a prediction set that was made once
-(`make-predictions`). A set is looked up by tile key, so it works for any version whose tiles the set covers, and a tile it does not
+(`generate-predictions`). A set is looked up by tile key, so it works for any version whose tiles the set covers, and a tile it does not
 cover is an error rather than a silent gap. Only `polygons.parquet` is read (tens of MB, the 32-level channels are GBs): the
 buildings as polygons in lon/lat, rasterised on the tile's own grid.
 

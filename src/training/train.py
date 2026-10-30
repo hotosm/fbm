@@ -2,14 +2,14 @@
 # requires-python = ">=3.10"
 # dependencies = []
 # ///
-# one command: uv run train-hot <hf-dataset-link> [--out-repo <user/repo>]   trains the building segmenter's decoder (train_worker.py, the v0.4.1-lr-wide recipe unless flags change it, see hot_worker/config.py) on a dataset in the pipeline.layout format on a RunPod GPU pod and always deletes the pod
+# one command: uv run train-model <hf-dataset-link> [--out-repo <user/repo>]   trains the building segmenter's decoder (train_worker.py, the v0.4.1-lr-wide recipe unless flags change it, see hot_worker/config.py) on a dataset in the pipeline.layout format on a RunPod GPU pod and always deletes the pod
 # stdlib only: the pod is created over RunPod's REST API (key in $RUNPOD_API_KEY or ~/.config/runpod/api_key) and the job runs over ssh with a key made for the run
 # flow: preflight (cheap, before any billing) -> pod -> ship train_worker.py + the HF token -> run it, stream the log with a running cost, copy the results after every epoch -> pull results -> delete the pod. the worker pushes the checkpoints to --out-repo itself
 # what stops a forgotten pod, outermost last:
 #   1. try/finally here, with SIGTERM/SIGHUP turned into exceptions so a kill and a closed terminal still tear down; ^C is ignored while tearing down
 #   2. a detached watchdog process (own session) that tears the run down if this process dies without cleaning up (kill -9) or MAX_HOURS (+ grace) passes. it does not survive the laptop being off
 #   3. a timer on the pod itself (runpodctl remove pod) that fires after MAX_HOURS (+ grace), for the case that this process and its watchdog are both gone
-#   4. `uv run train-hot --reap` lists / deletes leftover pods by name; every run also warns at start if there are any
+#   4. `uv run train-model --reap` lists / deletes leftover pods by name; every run also warns at start if there are any
 # every pod of a run is named <run> (run = trn-YYYYmmdd-HHMMSS-xxx) so teardown / reaping is a name match
 import argparse
 import atexit
@@ -134,7 +134,7 @@ def watchdog(run: str, parent: int, deadline: float) -> None:
         why = "parent died without cleaning up" if not pid_alive(parent) else "deadline passed" if time.time() > deadline else None
         if why:
             log(f"watchdog: {why}, tearing down {run}")
-            ok = rp_teardown(run); state.write_text("clean" if ok else "FAILED"); log("watchdog: " + ("done" if ok else f"COULD NOT DELETE {run}, run: uv run train-hot --reap")); return
+            ok = rp_teardown(run); state.write_text("clean" if ok else "FAILED"); log("watchdog: " + ("done" if ok else f"COULD NOT DELETE {run}, run: uv run train-model --reap")); return
         time.sleep(30)
 
 # ---- reaping ----
@@ -156,7 +156,7 @@ def rp(method: str, path: str, body: Mapping[str, JSON] | None = None, timeout: 
     about 5 min and then returned as status 0, so a network blip on this machine does not end a run (one once took down two runs);
     a POST is not tried again, as its first try may have created a pod whose answer was lost"""
     r = urllib.request.Request(RP + path, method=method, data=json.dumps(body).encode() if body is not None else None,
-                               headers={"Authorization": f"Bearer {rp_key()}", "Content-Type": "application/json", "User-Agent": "train-hot"})  # cloudflare in front of the API refuses the default python agent
+                               headers={"Authorization": f"Bearer {rp_key()}", "Content-Type": "application/json", "User-Agent": "train-model"})  # cloudflare in front of the API refuses the default python agent
     raw, code = b"", 0
     for attempt in range(8):
         try:
@@ -205,7 +205,7 @@ def rp_teardown(run: str) -> bool:
     return False
 
 def rp_gql(query: str) -> JSON:
-    r = urllib.request.Request("https://api.runpod.io/graphql", data=json.dumps({"query": query}).encode(), headers={"Authorization": f"Bearer {rp_key()}", "Content-Type": "application/json", "User-Agent": "train-hot"})
+    r = urllib.request.Request("https://api.runpod.io/graphql", data=json.dumps({"query": query}).encode(), headers={"Authorization": f"Bearer {rp_key()}", "Content-Type": "application/json", "User-Agent": "train-model"})
     with urllib.request.urlopen(r, timeout=30) as f: return json.loads(f.read())["data"]
 
 # ---- ssh ----
@@ -410,7 +410,7 @@ def run_runpod(run: str, wargs_for: Callable[[float], list[str]], tok: str, outd
     except Exception as e: log(f"RunPod: couldn't look up the price ({type(e).__name__})")
     if not A.dry_run:
         old = [p["name"] for p in rp_pods() if p["name"].startswith(PREFIX)]
-        if old: log(f"WARNING: pods already running: {old}  (billing! `uv run train-hot --reap` deletes them)")
+        if old: log(f"WARNING: pods already running: {old}  (billing! `uv run train-model --reap` deletes them)")
     hours = hours_for(price)
     log(f"run {run}: pod {GPUS[0]} x1 (>= {MIN_VCPU} vCPU if available), limit {hours:.1f} h = at most ~${hours * (price or 0):.0f} of the ${BUDGET:.0f} budget")
     log(f"worker: train_worker.py {shlex.join(wargs_for(hours))}")
@@ -451,7 +451,7 @@ def run_runpod(run: str, wargs_for: Callable[[float], list[str]], tok: str, outd
             log("tearing down"); ok = rp_teardown(run); mark("torn_down", ok=ok)
             (outdir / "timeline.json").write_text(json.dumps({"run": run, "gpu_requested": ",".join(GPUS), "cloud": CLOUD, "price_per_hr": A.price, "events": EVENTS}, indent=1))
             (outdir / "state").write_text("clean" if ok else "FAILED")
-            if not ok: log(f"!!! COULD NOT CONFIRM DELETION of {run}. Billing continues until it is gone. Run: uv run train-hot --reap  (or open the RunPod console) !!!"); code = code or 2
+            if not ok: log(f"!!! COULD NOT CONFIRM DELETION of {run}. Billing continues until it is gone. Run: uv run train-model --reap  (or open the RunPod console) !!!"); code = code or 2
             else: log(f"pod {run} deleted")
         if t0: log(f"estimated cost {fmt_cost(t0)}  (${A.price}/h; actual billing may differ)")
         log(f"outputs: {outdir}")

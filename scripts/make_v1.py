@@ -1,6 +1,6 @@
 """Make version 1.0 from a cleaned version and the fAIr set.
 
-Every tile of the cleaned version (a folder written by `run-pipeline`, whatever split it came from) becomes training data, except the
+Every tile of the cleaned version (a folder written by `generate-dataset`, whatever split it came from) becomes training data, except the
 projects of `LEFT_OUT` and the ones that overlap the fAIr project `TRAIN_FROM_FAIR` takes into training (`OVERLAPS`: the same ground,
 nearly the same imagery and labels). The tiles of [hotosm/fAIr-guru-td-buildings](https://huggingface.co/datasets/hotosm/fAIr-guru-td-buildings)
 (all three of its splits) are converted to the layout of `pipeline.layout`: the project of `TRAIN_FROM_FAIR` joins the training data and

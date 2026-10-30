@@ -79,7 +79,7 @@ export interface InferenceConfig {
   readonly runtime: Runtime;
   // WASM threads; WebGPU also runs a few ops on the CPU, but its timing is about the GPU, so the count is not part of its identity there
   readonly threads: number;
-  // the postprocessing is the pipeline's own, in Rust/wasm (rust/): regular outlines as make-predictions writes them, or else the model's
+  // the postprocessing is the pipeline's own, in Rust/wasm (rust/): regular outlines as generate-predictions writes them, or else the model's
   // instances as exact pixel-edge polygons (= rasterio shapes)
   readonly regularise: boolean;
   // px between the model's 256 px windows (see windowOrigin); 256 = one window per z19 tile, no overlap

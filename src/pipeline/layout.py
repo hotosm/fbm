@@ -37,7 +37,7 @@ from pipeline.base import Building, TileMeta
 from pipeline.tile import tile_bounds
 
 # The dataset the pipeline reads. Versions are named v0.0, v0.1, v0.2, ... and each is that tag of this repo
-# (scripts/upload_hf.py), so switching versions only means changing DATASET_REVISION.
+# (`upload-dataset`), so switching versions only means changing DATASET_REVISION.
 DATASET_REPO = "LundAISociety/hot-building-segmentation"
 DATASET_REVISION = "v0.0"  # the original hotosm/vhr-building-segmentation data
 
