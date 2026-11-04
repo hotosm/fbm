@@ -1,14 +1,15 @@
 import "maplibre-gl/dist/maplibre-gl.css";
 
-import { Map as MapLibre, type RasterSourceSpecification, setWorkerUrl } from "maplibre-gl";
+import { type LngLat, Map as MapLibre, Popup, type RasterSourceSpecification, setWorkerUrl } from "maplibre-gl";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { useEffect, useRef } from "react";
 
-import { MAX_VECTOR_ZOOM, MIN_ZOOM, ZOOM } from "@/core/tile";
+import { idsAt } from "@/core/pick";
+import { MAX_VECTOR_ZOOM, MIN_ZOOM, TILE_PX, toTile, ZOOM } from "@/core/tile";
 import { isVector, layerKey, type LayerSpec, type PaneLayer } from "@/state/layers";
 import { type Camera } from "@/state/session";
 
-import { installTileProtocol, tileUrl } from "./protocol";
+import { installTileProtocol, registeredSource, tileUrl } from "./protocol";
 
 // Vite prebundles maplibre-gl, which breaks its default worker lookup; naming the worker file lets Vite emit and serve it
 setWorkerUrl(workerUrl);
@@ -66,6 +67,41 @@ function sourceFor(
   }
 }
 
+// the ids of the labels (the ground-truth layers that are shown) under a click, as a popup; clicking an id copies it. Search mode has its
+// own clicks on the map, so there is none here then
+async function showLabelIds(
+  m: MapLibre,
+  at: LngLat,
+  props: MapViewProps,
+  popup: { current: Popup | null },
+): Promise<void> {
+  popup.current?.remove();
+  if (props.projectId === null || m.getStyle().layers.some((l) => l.id.startsWith("overlay:"))) return;
+  const { x, y } = toTile(at.lat, at.lng);
+  const key = { projectId: props.projectId, x: Math.floor(x), y: Math.floor(y) };
+  const rows: { label: string; id: number }[] = [];
+  for (const layer of props.layers) {
+    if (!layer.visible || layer.spec.kind !== "gt") continue;
+    const source = registeredSource(layerKey(layer.spec));
+    const tile = source ? await source.getTile(key) : null;
+    if (source && tile?.kind === "vector") {
+      for (const id of idsAt(tile, (x - key.x) * TILE_PX, (y - key.y) * TILE_PX))
+        rows.push({ label: source.label, id });
+    }
+  }
+  if (rows.length === 0) return;
+  const box = document.createElement("div");
+  box.style.cssText = "font: 12px/1.5 ui-monospace, monospace; color: #111; cursor: pointer;";
+  for (const { label, id } of rows) {
+    const line = document.createElement("div");
+    line.textContent = `${label}: ${id}`;
+    line.title = "Click to copy the id";
+    line.onclick = () => void navigator.clipboard.writeText(String(id));
+    box.appendChild(line);
+  }
+  popup.current = new Popup({ closeButton: false, maxWidth: "360px" }).setLngLat(at).setDOMContent(box).addTo(m);
+}
+
 interface Part {
   readonly layer: PaneLayer;
   readonly key: string; // also the id the map knows this part by
@@ -96,6 +132,7 @@ export function MapView(props: MapViewProps): React.JSX.Element {
   // layer key -> the source it was added with; a layer is rebuilt only when its source changes
   const mounted = useRef(new Map<string, string>());
   const ready = useRef(false);
+  const popup = useRef<Popup | null>(null);
   const latest = useRef(props);
   useEffect(() => {
     latest.current = props;
@@ -123,6 +160,7 @@ export function MapView(props: MapViewProps): React.JSX.Element {
       ready.current = true;
       latest.current.onMap?.(m);
     });
+    m.on("click", (e) => void showLabelIds(m, e.lngLat, latest.current, popup));
     m.on("move", (e) => {
       // only user gestures drive the shared camera; programmatic jumps from other panes carry no originalEvent
       if ((e as { originalEvent?: unknown }).originalEvent === undefined) return;

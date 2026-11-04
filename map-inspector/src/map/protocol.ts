@@ -54,6 +54,9 @@ function resolve(layerId: string): Registered | undefined {
   };
 }
 
+// the source a registered layer draws from, for what has to read its geometry (picking a label under a click)
+export const registeredSource = (layerId: string): TileSource | undefined => resolve(layerId)?.source;
+
 export const tileUrl = (layerId: string, projectId: number): string =>
   `${SCHEME}://${encodeURIComponent(layerId)}/${projectId}/{z}/{x}/{y}`;
 
