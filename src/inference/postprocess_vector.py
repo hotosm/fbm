@@ -46,8 +46,6 @@ class Settings:
 
 DEFAULT = Settings()
 TUNABLE = ("footprint_interior", "footprint_border", "flow_steps", "flow_min_px", "min_instance_area")  # what the training's sweep moves
-# settings the sweep tries from a list instead of by small steps: the min area (with the gate under it) goes from 25 to 300 for v1.0
-SWEEP_VALUES: dict[str, tuple[int, ...]] = {"min_instance_area": (25, 50, 100, 150, 200, 300, 400, 500)}
 
 
 def instance_map(interior: np.ndarray, boundary: np.ndarray, vectors: np.ndarray, settings: Settings = DEFAULT) -> np.ndarray:

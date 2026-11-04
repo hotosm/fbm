@@ -9,7 +9,7 @@ from multiprocessing.pool import AsyncResult
 import numpy as np
 import torch
 from numpy.typing import NDArray
-from postprocess_vector import DEFAULT, SWEEP_VALUES, TUNABLE
+from postprocess_vector import DEFAULT, TUNABLE
 from torch import Tensor
 
 from .config import Config
@@ -36,6 +36,9 @@ type Trial = dict[str, float | Thresholds]  # a setting tried in a sweep (th) an
 SWEEP_ROUNDS = 2
 SWEEP_STEPS = (-0.2, -0.1, -0.05, 0.05, 0.1, 0.2)
 MIN_GAIN = 1e-4  # panoptic quality that a change has to add to be kept
+# settings searched over a range instead of moved by SWEEP_STEPS: the min area (with the gate under it) is 25 by default and was 300 for v1.0
+SEARCHED: dict[str, tuple[int, int]] = {"min_instance_area": (1, 2000)}
+SEARCH_RATIO = 1.1  # the search stops when the best value's neighbours tried are within this factor of each other
 
 
 def moved(value: float, step: float) -> float:
@@ -45,11 +48,58 @@ def moved(value: float, step: float) -> float:
     return round(min(max(value + step, 0.01), 0.95), 3)  # the sweeps of the v0.3 models all ended at the old floor of .05 for the border
 
 
+def search(score: Callable[[int], float], start: int, lo: int, hi: int, start_score: float | None = None) -> int:
+    """The integer in [lo, hi] with the best score, for a score with one peak: from `start` it doubles (or halves) while the score
+    gains more than MIN_GAIN, then narrows the bracket around the best value on a log scale until it is within SEARCH_RATIO.
+    `start_score`, when known, saves scoring the start again."""
+    seen: dict[int, float] = {} if start_score is None else {start: start_score}
+
+    def at(value: int) -> float:
+        if value not in seen:
+            seen[value] = score(value)
+        return seen[value]
+
+    best = start
+    for factor in (2.0, 0.5):  # down only when up gained nothing
+        moved_away = False
+        while lo <= (step := round(best * factor)) <= hi and step != best and at(step) > at(best) + MIN_GAIN:
+            best, moved_away = step, True
+        if moved_away:
+            break
+    low, high = max(lo, best // 2), min(hi, best * 2)  # the values either side, tried or out of range
+    while high > low * SEARCH_RATIO and high - low > 2:
+        left, right = round((low * best) ** 0.5), round((best * high) ** 0.5)  # midway on a log scale
+        if low < left < best and at(left) > at(best) + MIN_GAIN:
+            best, high = left, best
+        elif best < right < high and at(right) > at(best) + MIN_GAIN:
+            best, low = right, best
+        elif (left, right) == (low, high):  # too close to split further
+            break
+        else:
+            low, high = max(low, left), min(high, right)
+    return best
+
+
+def search_setting(
+    score: Callable[[Thresholds], Score], current: Thresholds, now: Score, name: str, trail: list[Trial]
+) -> tuple[int, Score]:
+    """`search` for the setting `name` of SEARCHED from `current` (scored `now`): the value found and its score. Every try goes on `trail`."""
+    tried: dict[int, Score] = {int(current[name]): now}
+
+    def scored(value: int) -> float:
+        tried[value] = score({**current, name: value})
+        trail.append({"th": {**current, name: value}, **tried[value]})
+        return tried[value]["pq"]
+
+    found = search(scored, int(current[name]), *SEARCHED[name], start_score=now["pq"])
+    return found, tried[found]
+
+
 def tune(
     score: Callable[[Thresholds], Score], start: Thresholds, log: RunLog, rounds: int = SWEEP_ROUNDS
 ) -> tuple[Thresholds, Score, list[Trial]]:
     """Coordinate descent: move one setting at a time and keep the move if the panoptic quality gains more than MIN_GAIN. A setting
-    in SWEEP_VALUES tries each of its listed values, the others are `moved` by SWEEP_STEPS.
+    in SEARCHED is found by `search` over its range, the others are `moved` by SWEEP_STEPS.
     It stops after `rounds` rounds over the settings, or sooner when a round changes nothing.
 
     Returns the best settings and their score, and every setting tried with its score.
@@ -61,8 +111,13 @@ def tune(
     for _ in range(rounds):
         changed = False
         for name in start:  # in the order of the start, which is the order of TUNABLE
-            values = SWEEP_VALUES.get(name) or [moved(current[name], step) for step in SWEEP_STEPS]
-            for value in values:
+            if name in SEARCHED:
+                found, result = search_setting(score, current, best, name, trail)
+                if found != current[name]:
+                    best, current, changed = result, {**current, name: found}, True
+                    log(f"sweep: {name}={found} -> PQ {result['pq']:.4f}")
+                continue
+            for value in (moved(current[name], step) for step in SWEEP_STEPS):
                 if value == current[name]:
                     continue
                 result = score({**current, name: value})

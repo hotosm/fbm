@@ -1,8 +1,8 @@
 from pathlib import Path
 
 from hot_worker.runlog import RunLog
-from hot_worker.validate import Score, Thresholds, moved, tune
-from postprocess_vector import SWEEP_VALUES, TUNABLE, Settings
+from hot_worker.validate import SEARCHED, Score, Thresholds, moved, search, tune
+from postprocess_vector import TUNABLE, Settings
 
 
 def quiet_log(tmp_path: Path) -> RunLog:
@@ -37,14 +37,28 @@ def test_tune_keeps_the_start_when_nothing_gains(tmp_path: Path) -> None:
     start: Thresholds = {name: getattr(Settings(), name) for name in TUNABLE}
     best, result, trail = tune(lambda _: {"pq": 0.5}, start, quiet_log(tmp_path))
     assert best == start and result["pq"] == 0.5
-    listed = sum(len(SWEEP_VALUES[name]) - 1 for name in TUNABLE if name in SWEEP_VALUES)  # every listed value but the start
-    assert len(trail) == 1 + (len(TUNABLE) - len(SWEEP_VALUES)) * 6 + listed  # one round: every setting moved, nothing gained
+    searched = [t for t in trail[1:] if any(t["th"][name] != start[name] for name in SEARCHED)]  # pyright: ignore[reportIndexIssue]
+    assert len(trail) - 1 - len(searched) == (len(TUNABLE) - len(SEARCHED)) * 6  # one round: every other setting moved six ways
+    assert len(searched) <= 12 * len(SEARCHED)  # the search narrows around the start, then stops
 
 
 def test_tune_finds_a_min_area_far_from_the_default(tmp_path: Path) -> None:
-    def score(thresholds: Thresholds) -> Score:  # best at min_instance_area 300
-        return {"pq": 1 - abs(thresholds["min_instance_area"] - 300) / 1000}
+    def score(thresholds: Thresholds) -> Score:  # best at min_instance_area 277
+        return {"pq": 1 - abs(thresholds["min_instance_area"] - 277) / 1000}
 
     start: Thresholds = {name: getattr(Settings(), name) for name in TUNABLE}
     best, _, _ = tune(score, start, quiet_log(tmp_path))
-    assert start["min_instance_area"] == 25 and best["min_instance_area"] == 300
+    assert start["min_instance_area"] == 25 and abs(best["min_instance_area"] - 277) <= 277 * 0.1
+
+
+def test_search_finds_a_peak_up_down_or_at_the_start_in_few_tries() -> None:
+    for peak in (3, 25, 140, 277, 1500):
+        tried: list[int] = []
+
+        def score(value: int, peak: int = peak, tried: list[int] = tried) -> float:
+            tried.append(value)
+            return -abs(value - peak) / 1000
+
+        found = search(score, 25, 1, 2000)
+        assert abs(found - peak) <= max(2, peak * 0.1), (peak, found)
+        assert len(tried) <= 20, (peak, len(tried))
