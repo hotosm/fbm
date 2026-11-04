@@ -2,9 +2,9 @@
 
 Reads `SOURCE`, a dataset version in the layout of `pipeline.layout` that has to be downloaded from Hugging Face first. Only the
 tiles of the projects of `SHIFTS` change (`pipeline.steps.global_shift`); every tile file without a tile of those projects is copied
-as it is, and the images are never decoded. The output in `build/v<version>` is a dataset version in the layout of `pipeline.layout`,
+as it is, and the images are never decoded. The output in `build/_work/v<version>` is a dataset version in the layout of `pipeline.layout`,
 ready for `upload-dataset`: manifest.json, README.md, tiles/<split>-<n>.parquet (the same files as in the version that was read)
-and the ignore.parquet of that version, as it was. `audit-dataset` makes the next version from this one.
+and the ignore.parquet of that version, as it was. `compile-dataset` makes the next versions from it.
 
     uv run generate-dataset
 """
@@ -24,13 +24,13 @@ from pipeline.export import finish_version
 from pipeline.layout import Manifest, Piece, write_part
 from pipeline.steps.global_shift import SHIFTS, shift_project
 
-SOURCE = Path("build/cleaned")
-BUILD = Path("build")
+SOURCE = Path("build/_work/cleaned")  # what the hot map lists is the folders of build/, so the steps in between are kept out of it
+BUILD = Path("build/_work")
 VERSION = 1.0
 
 
 def run(source: Path = SOURCE, build: Path = BUILD, version: float = VERSION) -> Manifest:
-    """Write version `version` to `build/v<version>`: the cleaned version in `source`, with the labels of the projects of `SHIFTS` moved. Its
+    """Write version `version` to `build/_work/v<version>`: the cleaned version in `source`, with the labels of the projects of `SHIFTS` moved. Its
     manifest says it comes from the version the cleaned one came from, by the steps of the cleaned one and the shift. Returns the manifest."""
     if not (source / "manifest.json").is_file():
         raise SystemExit(f"{source} not found: download that dataset version from Hugging Face first")

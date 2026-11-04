@@ -262,8 +262,10 @@ def write_manifest(
     repo: str,
     commit: str | None = None,
     derived_from: DerivedFrom | None = None,
+    tag: str | None = None,
 ) -> Manifest:
-    """Write `out/manifest.json` for the tile files in `out/tiles` (named `<split>-<n>.parquet`); returns the manifest."""
+    """Write `out/manifest.json` for the tile files in `out/tiles` (named `<split>-<n>.parquet`); returns the manifest. `tag` is the hub tag of the
+    version when it is not `v<version>` (a patch of a version has the number of the version, and a tag of its own)."""
     files: list[TileFileInfo] = []
     for split in SPLITS:
         for path in sorted((out / "tiles").glob(f"{split}-*.parquet")):
@@ -274,7 +276,7 @@ def write_manifest(
         "version": version,
         "label": label,
         "repo": repo,
-        "revision": f"v{version}",
+        "revision": tag or f"v{version}",
         "commit": commit,
         "tiles": sum(f["rows"] for f in files),
     }

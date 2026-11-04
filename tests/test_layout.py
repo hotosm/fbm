@@ -278,22 +278,3 @@ def replace_geometry(b: Building, x: int, y: int) -> Building:
     return Building(b.osm_id, shapely.affinity.translate(b.geometry, west2 - west, north2 - north))
 
 
-def test_the_audit_makes_the_next_version_with_the_ignore_file_it_writes(tmp_path: Path) -> None:
-    from pipeline.audit import run
-
-    projects = {1: project_entry("Project 1", "Colombia", "HOT", "https://tiles.example/{z}/{x}/{y}")}
-    add_tile_to_project(projects[1], X, Y)
-    rows: list[TileInput] = [{"project_id": 1, "tile_x": X, "tile_y": Y, "image": jpeg(0, 32), "labels": to_pieces([], X, Y)}]
-    src = tmp_path / "v1.0"
-    write_version({"train": build_table(rows)}, projects, src, version=1.0, label="v1.0", repo="x/y")
-    audited: list[Path] = []
-
-    def audit(version_dir: Path) -> None:
-        audited.append(version_dir)
-        (version_dir / "ignore.parquet").write_bytes(b"areas")
-
-    manifest = run(src, tmp_path / "build", 1.1, audit)
-    out = tmp_path / "build" / "v1.1"
-    assert audited == [out] and check_version(out) == [] and (out / "ignore.parquet").read_bytes() == b"areas"
-    assert manifest["dataset"]["version"] == 1.1 and manifest["dataset"].get("derived_from") == {"version": 1.0, "steps": ["audit"]}
-    assert "ignore.parquet" in (out / "README.md").read_text()  # the card is written again after the audit

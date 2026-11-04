@@ -27,9 +27,11 @@ from pipeline.layout import (
 )
 
 
-def finish_version(out_dir: Path, src: Dataset, steps: Sequence[str], version: float | None = None, parent: float | None = None) -> Manifest:
+def finish_version(
+    out_dir: Path, src: Dataset, steps: Sequence[str], version: float | None = None, parent: float | None = None, tag: str | None = None
+) -> Manifest:
     """Write the manifest and card of the tile files in `out_dir`, made from `src` by `steps`, as `version` (default: one
-    above `src`'s); `parent` is the version it is said to come from (default: `src`'s). Returns the manifest."""
+    above `src`'s); `parent` is the version it is said to come from (default: `src`'s); `tag` the hub tag if it is not `v<version>`. Returns the manifest."""
     projects: dict[int, ProjectEntry] = {}
     for split in SPLITS:
         for path in sorted((out_dir / "tiles").glob(f"{split}-*.parquet")):
@@ -43,9 +45,10 @@ def finish_version(out_dir: Path, src: Dataset, steps: Sequence[str], version: f
         out_dir,
         projects,
         version=version,
-        label=f"v{version} (cleaned: {', '.join(steps)})",
+        label=tag or f"v{version}",
         repo=DATASET_REPO,
         derived_from={"version": src.version if parent is None else parent, "steps": list(steps)},
+        tag=tag,
     )
     if problems := check_version(out_dir):
         raise RuntimeError("the written version is not valid: " + "; ".join(problems))

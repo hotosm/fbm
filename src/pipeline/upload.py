@@ -8,11 +8,18 @@ Usage: uv run upload-dataset <folder> <message> [--replace-tag] [--squash]
 
 import argparse
 import json
+from collections.abc import Collection, Iterable
 from pathlib import Path
 
 from huggingface_hub import CommitOperationAdd, CommitOperationDelete, HfApi
 
 from pipeline.layout import DATASET_REPO
+
+
+def replaced(existing: Iterable[str], added: Collection[str]) -> list[str]:
+    """The files of the repo that a version replaces: all that are not in it, but the .gitattributes that makes the hub store the shards, and the reviews
+    (`review/`: the votes and findings that `hot-review` keeps in the same repo)."""
+    return sorted(f for f in existing if f not in added and f != ".gitattributes" and not f.startswith("review/"))
 
 
 def main() -> None:
@@ -34,10 +41,10 @@ def main() -> None:
     if tag in tags and not args.replace_tag:
         parser.error(f"tag {tag} already exists; pass --replace-tag to move it")
 
-    extras = [f for f in ("ignore.parquet",) if (args.folder / f).exists()]  # the areas training leaves out (pipeline.steps.audit)
+    extras = [f for f in ("ignore.parquet",) if (args.folder / f).exists()]  # the areas training leaves out 
     added = sorted([*tile_files, "manifest.json", "README.md", *extras])
     # everything else in the repo goes in the same commit (the .gitattributes that makes the hub store the shards stays)
-    removed = sorted(f for f in api.list_repo_files(DATASET_REPO, repo_type="dataset") if f not in added and f != ".gitattributes")
+    removed = replaced(api.list_repo_files(DATASET_REPO, repo_type="dataset"), added)
     print(f"target: {DATASET_REPO} (dataset), tag {tag}")
     print(f"adding {len(added)} files, removing {len(removed)}: {removed[:8]}{' ...' if len(removed) > 8 else ''}")
     commit = api.create_commit(

@@ -4,7 +4,6 @@ version = "0.1.0"
 description = "Filter the HOT VHR building dataset to clean up label errors and improve training data quality"
 requires-python = ">=3.13"
 dependencies = [
-    "flask>=3.1",
     "huggingface-hub>=0.30",
     "numpy>=2.0",
     "opencv-python-headless>=4.10",
@@ -15,6 +14,7 @@ dependencies = [
     "shapely>=2.2.0",
     "polymetrics>=0.2.2",
     "hotpost",  # rust/: the postprocessing after the model, built from source by uv sync (needs cargo)
+    "pydantic>=2.14.1",
 ]
 
 [project.scripts]
@@ -24,7 +24,7 @@ build-context = "training.context:main"
 generate-predictions = "predictions.cli:main"
 generate-dataset = "pipeline.run:main"
 upload-dataset = "pipeline.upload:main"
-audit-dataset = "pipeline.audit:main"
+compile-dataset = "pipeline.review.compile:main"
 score-predictions = "predictions.cli:score_main"
 train-model = "training.train:main"
 
