@@ -2,7 +2,7 @@ from pathlib import Path
 
 from hot_worker.runlog import RunLog
 from hot_worker.validate import Score, Thresholds, moved, tune
-from postprocess_vector import TUNABLE, Settings
+from postprocess_vector import SWEEP_VALUES, TUNABLE, Settings
 
 
 def quiet_log(tmp_path: Path) -> RunLog:
@@ -37,4 +37,14 @@ def test_tune_keeps_the_start_when_nothing_gains(tmp_path: Path) -> None:
     start: Thresholds = {name: getattr(Settings(), name) for name in TUNABLE}
     best, result, trail = tune(lambda _: {"pq": 0.5}, start, quiet_log(tmp_path))
     assert best == start and result["pq"] == 0.5
-    assert len(trail) == 1 + len(TUNABLE) * 6  # one round: every setting moved six ways, nothing gained
+    listed = sum(len(SWEEP_VALUES[name]) - 1 for name in TUNABLE if name in SWEEP_VALUES)  # every listed value but the start
+    assert len(trail) == 1 + (len(TUNABLE) - len(SWEEP_VALUES)) * 6 + listed  # one round: every setting moved, nothing gained
+
+
+def test_tune_finds_a_min_area_far_from_the_default(tmp_path: Path) -> None:
+    def score(thresholds: Thresholds) -> Score:  # best at min_instance_area 300
+        return {"pq": 1 - abs(thresholds["min_instance_area"] - 300) / 1000}
+
+    start: Thresholds = {name: getattr(Settings(), name) for name in TUNABLE}
+    best, _, _ = tune(score, start, quiet_log(tmp_path))
+    assert start["min_instance_area"] == 25 and best["min_instance_area"] == 300

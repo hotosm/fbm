@@ -1,6 +1,6 @@
 """The sweep over the watershed settings on a sample of the training tiles, each counted by the weight of its project.
 
-The sweep of `Validator.sweep` runs on the validation tiles and counts every tile alike. This one runs on a random sample of the
+The sweep of `Validator.sweep` runs on the tiles validated on during training (also training tiles) and counts every tile alike. This one runs on a random sample of the
 tiles the model was trained on, where a project that counts for less in the loss counts for less in the panoptic quality too,
 and it checks the settings it found on a second sample that it did not see. It works on plain arrays, so a run on a rented
 machine and a model that was trained earlier go through the same code.

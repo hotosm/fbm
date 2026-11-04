@@ -1,4 +1,5 @@
-"""The validation pass, and the sweep over the watershed settings after training."""
+"""The validation pass, and the sweep over the watershed settings after training. Both run on training tiles only (a sample of the train
+split, see cli.py): the validation and test splits are never loaded by the training, so nothing is tuned on them."""
 
 import time
 from collections.abc import Callable, Iterator
@@ -8,7 +9,7 @@ from multiprocessing.pool import AsyncResult
 import numpy as np
 import torch
 from numpy.typing import NDArray
-from postprocess_vector import DEFAULT, TUNABLE
+from postprocess_vector import DEFAULT, SWEEP_VALUES, TUNABLE
 from torch import Tensor
 
 from .config import Config
@@ -47,7 +48,8 @@ def moved(value: float, step: float) -> float:
 def tune(
     score: Callable[[Thresholds], Score], start: Thresholds, log: RunLog, rounds: int = SWEEP_ROUNDS
 ) -> tuple[Thresholds, Score, list[Trial]]:
-    """Coordinate descent: move one setting at a time and keep the move if the panoptic quality gains more than MIN_GAIN.
+    """Coordinate descent: move one setting at a time and keep the move if the panoptic quality gains more than MIN_GAIN. A setting
+    in SWEEP_VALUES tries each of its listed values, the others are `moved` by SWEEP_STEPS.
     It stops after `rounds` rounds over the settings, or sooner when a round changes nothing.
 
     Returns the best settings and their score, and every setting tried with its score.
@@ -59,8 +61,8 @@ def tune(
     for _ in range(rounds):
         changed = False
         for name in start:  # in the order of the start, which is the order of TUNABLE
-            for step in SWEEP_STEPS:
-                value = moved(current[name], step)
+            values = SWEEP_VALUES.get(name) or [moved(current[name], step) for step in SWEEP_STEPS]
+            for value in values:
                 if value == current[name]:
                     continue
                 result = score({**current, name: value})
@@ -146,7 +148,8 @@ class Validator:
 
     @torch.no_grad()
     def sweep(self, tiles: Tiles) -> tuple[Thresholds, Score, list[Trial]]:
-        """Tune the watershed settings on the tiles validated on, to see how much panoptic quality the defaults cost.
+        """Tune the watershed settings on the tiles validated on (a sample of the training tiles), to see how much panoptic quality
+        the defaults cost.
 
         The maps of the model are kept as uint8. The winner is optimistic: it is picked on the tiles it is scored on.
         """

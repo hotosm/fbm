@@ -342,3 +342,10 @@ def test_the_reader_takes_the_file_the_pipeline_writes_and_skips_channels_it_doe
     write_ignore(tmp_path / "data" / "ignore.parquet", {(1, *TILE): [Area(area, "ghost", 0.9, (0.25, 1.0, 0.5, 0.1))]}, ["ghost"], ["interior", "border", "vector", "colour"])
     sample = load_windowed(make_config(tmp_path, ignore=True, **PLAIN), "train").render(1, tile_window(TILE), sharp=False)
     assert np.allclose(sample.valid[:, 8:24, 40:56].reshape(3, -1).T, [0.25, 1.0, 0.5], atol=1 / 255)  # the fourth channel is not a loss of this reader
+
+
+def test_only_the_train_split_is_loaded_for_training(tmp_path: Path) -> None:
+    """The training, its validation pass and both watershed sweeps work on these tiles: the held-out splits must never get in."""
+    for split in ("validation", "test"):
+        with pytest.raises(ValueError, match="only the 'train' split"):
+            load_windowed(make_config(tmp_path), split)
