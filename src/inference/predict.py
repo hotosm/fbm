@@ -24,13 +24,13 @@ import rasterio
 import shapely
 import shapely.affinity
 import shapely.wkb
-from shapely.geometry.base import BaseGeometry
 from numpy.typing import NDArray
 from PIL import Image
 from rasterio.crs import CRS
 from rasterio.errors import NotGeoreferencedWarning
 from rasterio.warp import transform as warp_points
 from rasterio.warp import transform_geom
+from shapely.geometry.base import BaseGeometry
 
 from inference import postprocess_vector
 from pipeline.tile import SIZE, Z

@@ -3,20 +3,23 @@
     uv run --with torch --with transformers generate-predictions \\
         --weights hub:LundAISociety/dinov3-building-segmenter-by-dataset/v2/dinov3_decoder.pt --id dataset-v2 --label "Dataset v2" --trained-on v2
 
+A model other than the by-dataset decoders is named first (`generate-predictions asymmetric --id ...`, `generate-predictions unet ...`; the keys are those of `predictions.models`).
 The dataset defaults to LundAISociety/hot-building-segmentation at v0.0 (`hub:<repo>@<revision>`, or a local folder in the layout of pipeline.layout). The files go to
 `<out>/predictions/<id>/` and the entries to `<out>/manifest.json`, to be copied into a clone of LundAISociety/hot-building-predictions (run its check_manifest.py there).
 The models need torch and friends, which this project does not depend on: add them with `uv run --with`, or run inside the environment the model comes with.
 """
 
 import argparse
+import sys
 from pathlib import Path
 
 from huggingface_hub import HfApi
 
 from pipeline.layout import Dataset, open_dataset
+from predictions import models as models  # noqa: PLC0414  (importing it registers the models)
 from predictions import regular
 from predictions.manifest import DatasetEntry, add_metrics, add_prediction
-from predictions.models.by_dataset import ByDataset
+from predictions.model import REGISTRY, PredictionModel
 from predictions.run import run, worker_pool
 from predictions.score import Labels, describe, label_dataset, label_source, score_set
 from predictions.tiles import TileStream
@@ -26,7 +29,7 @@ from predictions.verify import verify
 DEFAULT_DATASET = "hub:LundAISociety/hot-building-segmentation@v0.0"
 
 
-def _parser() -> argparse.ArgumentParser:
+def _parser(model_class: type[PredictionModel]) -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--id", required=True, help="id of the prediction set: its folder under predictions/ and its key in the manifest")
     common.add_argument("--label", help="the name the viewer shows (default: the id)")
@@ -42,7 +45,7 @@ def _parser() -> argparse.ArgumentParser:
     common.add_argument("--regularise", action="store_true", help="regular polygons: sub-pixel walls snapped square to each building's axis, round huts kept round, no overlaps (predictions.regular); without it the outlines are the simplified pixel outlines")
     common.add_argument("--tta", type=int, choices=sorted(TRANSFORMS), default=1, help="average the maps over this many turned and mirrored copies of each tile (predictions.tta); costs that many times the model's time; 1 is a single plain pass (default: 1; 2, the tile and its mirror, costs twice the time for no PQ on the VHR benchmark, 4 gains about 0.01)")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, parents=[common])
-    ByDataset.add_arguments(parser)
+    model_class.add_arguments(parser)
     return parser
 
 
@@ -78,8 +81,10 @@ def score_main(argv: list[str] | None = None) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = _parser().parse_args(argv)
-    model = ByDataset.from_args(args)
+    given = sys.argv[1:] if argv is None else argv
+    key = given[0] if given and given[0] in REGISTRY else "by-dataset"
+    args = _parser(REGISTRY[key]).parse_args(given[1:] if given and given[0] == key else given)
+    model = REGISTRY[key].from_args(args)
     if args.regularise:
         model.regularise = regular.DEFAULT
     model.tta = args.tta

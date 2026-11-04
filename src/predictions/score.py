@@ -175,6 +175,8 @@ class Labels:
         """(split, WKB of the labels) of each tile; None for a tile the version does not have."""
         keys = list(keys)
         found = [i for k in keys if (i := self._row.get(k)) is not None]
+        if not found:  # a block of tiles that the version has none of: `take` of an empty list has no type
+            return [None] * len(keys)
         by_row = dict(zip(found, self._labels.take(found).to_pylist(), strict=True))
         return [None if (i := self._row.get(k)) is None else (self._split[i], [b["geometry"] for b in by_row[i]]) for k in keys]
 
