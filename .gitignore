@@ -219,10 +219,13 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Exported ONNX weights: kept local, pinned by sha256 in src/dataset_hot/model.py
+# Exported ONNX weights and other outputs: kept local
 models/
 !src/predictions/models/
 outputs/
 
 # Exploration notebooks: kept local
 notebooks/
+
+# macOS
+.DS_Store

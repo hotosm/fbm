@@ -6,6 +6,8 @@
 A model other than the by-dataset decoders is named first (`generate-predictions asymmetric --id ...`, `generate-predictions unet ...`; the keys are those of `predictions.models`).
 The dataset defaults to LundAISociety/hot-building-segmentation at v0.0 (`hub:<repo>@<revision>`, or a local folder in the layout of pipeline.layout). The files go to
 `<out>/predictions/<id>/` and the entries to `<out>/manifest.json`, to be copied into a clone of LundAISociety/hot-building-predictions (run its check_manifest.py there).
+
+The buildings of a single image (png/jpg, or a GeoTIFF) as GeoJSON, with the ONNX model, are `generate-predictions image <file>` (predictions.image).
 The models need torch and friends, which this project does not depend on: add them with `uv run --with`, or run inside the environment the model comes with.
 """
 
@@ -16,8 +18,8 @@ from pathlib import Path
 from huggingface_hub import HfApi
 
 from pipeline.layout import Dataset, open_dataset
+from predictions import image, regular
 from predictions import models as models  # noqa: PLC0414  (importing it registers the models)
-from predictions import regular
 from predictions.manifest import DatasetEntry, add_metrics, add_prediction
 from predictions.model import REGISTRY, PredictionModel
 from predictions.run import run, worker_pool
@@ -82,6 +84,9 @@ def score_main(argv: list[str] | None = None) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     given = sys.argv[1:] if argv is None else argv
+    if given and given[0] == "image":
+        image.main(given[1:])
+        return
     key = given[0] if given and given[0] in REGISTRY else "by-dataset"
     args = _parser(REGISTRY[key]).parse_args(given[1:] if given and given[0] == key else given)
     model = REGISTRY[key].from_args(args)

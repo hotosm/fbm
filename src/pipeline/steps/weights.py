@@ -2,7 +2,7 @@
 
 An issue says that the labels in its area are unreliable with probability p (the calibrated confidence, `calibrate`). What that costs
 the training depends on the kind of issue and on the loss: `LIFT` is how many times larger the loss of the model is around an issue
-of that kind than around a label with none (`scripts/loss_correlation.py`, 1,407 tiles, the interior, border and vector loss). Where the lift is
+of that kind than around a label with none (a one-off analysis, 1,407 tiles, the interior, border and vector loss). Where the lift is
 L, the loss there is mostly the label's fault if L is large, so the pixel's weight is (1 - p) + p / L: all of it where the label is
 right, 1 / L of it where it is wrong, the loss then being about that of an area with no issue. A loss with a lift of 1 or less
 is left alone. Areas that overlap multiply.

@@ -5,8 +5,8 @@ to that first, and a plain image (png/jpg) is too if `--gsd` says how many metre
 blended with a Gaussian. The model gives maps at twice the chip's resolution, so the buildings are found on a grid twice as fine as the
 resampled image. A GeoTIFF's buildings are in lon/lat; a plain image's are in its pixels (x right, y down), with no CRS.
 
-    uv run predict-hot image.tif                      # -> image.geojson
-    uv run predict-hot photo.jpg --gsd 0.1            # metres per pixel; without it, a png/jpg is used as it is
+    uv run generate-predictions image image.tif               # -> image.geojson
+    uv run generate-predictions image photo.jpg --gsd 0.1     # metres per pixel; without it, a png/jpg is used as it is
 """
 
 import argparse
@@ -89,12 +89,12 @@ def buildings(maps: NDArray[np.uint8]) -> list[tuple[BaseGeometry, float]]:
     return [(g, float(score[k])) for k, g in regular.regular_outlines(labels, regular.DEFAULT) if not g.is_empty]  # pyright: ignore[reportUnknownArgumentType]  # score, see above
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="The buildings in an RGB image (png/jpg, or a GeoTIFF) as GeoJSON")
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="generate-predictions image", description="The buildings in an RGB image (png/jpg, or a GeoTIFF) as GeoJSON")
     parser.add_argument("image", type=Path)
     parser.add_argument("--out", type=Path, default=None, help="GeoJSON (default: <image>.geojson)")
     parser.add_argument("--gsd", type=float, default=None, help="metres per pixel of a png/jpg, to resample it to what the model was trained on")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if not MODEL.exists():
         raise SystemExit(f"no model at {MODEL}: export one with\n  uv run --with torch --with transformers --with onnx --with onnxscript "
                          f"--with onnxconverter-common python scripts/export_web_onnx.py v0.4.1-lr-wide {MODEL.parent}")
@@ -136,6 +136,3 @@ def main() -> None:
     out.write_text(json.dumps({"type": "FeatureCollection", "features": features}))
     print(f"-> {out}" + ("" if a is not None else " (pixel coordinates)"))
 
-
-if __name__ == "__main__":
-    main()

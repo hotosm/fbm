@@ -2,7 +2,7 @@
 
 The dataset's tiles are z19, 256 px, about 0.3 m per pixel. Most projects were flown by drone at 3 to 10 cm per pixel, so
 their imagery shows more at z20 (0.15 m per pixel), which is the scale the model works at when a tile is scaled up to 512 px.
-`build-context` fetches that imagery from the projects' COGs through titiler (as `golden.tiles` does for the editor): for each
+`build-context` fetches that imagery from the projects' COGs through titiler: for each
 tile of the dataset its four z20 tiles, put together as one 512 px image. Projects whose imagery is no sharper than the dataset's
 tiles have nothing to add and are left out.
 
@@ -20,7 +20,9 @@ import argparse
 import http.client
 import json
 import logging
+import math
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -36,12 +38,17 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from golden.tiles import COG, OAM, TITILER, drone_zoom, metres_per_px, native_resolution
-from pipeline.base import TileMeta
+from pipeline.base import TileMeta, metres_per_px
 from pipeline.layout import Dataset, open_dataset
 from pipeline.tile import tile_x, tile_y
 
 log = logging.getLogger(__name__)
+
+# the project's COG, which tiles.openaerialmap.org redirects to
+OAM = re.compile(r"^https://tiles\.openaerialmap\.org/(.+)/\{z\}/\{x\}/\{y\}$")
+COG = "https://oin-hotosm-temp.s3.us-east-1.amazonaws.com/{}.tif"
+TITILER = "https://titiler.hotosm.org/cog"
+MAX_DRONE_ZOOM = 22  # 3.7 cm/px at the equator
 
 ZOOM = 20  # the sharpest zoom that is fetched
 WORKERS = 8  # requests at a time
@@ -54,6 +61,22 @@ IMAGE = pa.struct([("bytes", pa.binary()), ("path", pa.string())])
 SCHEMA = pa.schema([("project_id", pa.int32()), ("tile_x", pa.int32()), ("tile_y", pa.int32()), ("image", IMAGE)])
 
 type Fetch = Callable[[str], bytes | None]  # the bytes of the image at a URL, None where titiler has no tile (outside the imagery)
+
+
+def native_resolution(cog: str) -> float:
+    """The metres per pixel of a COG, as titiler reads it; raises OSError when titiler can't be reached."""
+    with urllib.request.urlopen(f"{TITILER}/info?url={cog}", timeout=30) as res:
+        info = json.load(res)
+    west, south, east, north = info["bounds"]
+    native: float = (east - west) / info["width"]
+    if "4326" in str(info.get("crs")):  # degrees
+        native *= 111_320 * math.cos(math.radians((south + north) / 2))
+    return native
+
+
+def drone_zoom(native: float, metres_per_px_z19: float) -> int:
+    """The zoom (19..22) whose tiles match imagery of `native` m/px: 19 when it is no sharper than the dataset's tiles."""
+    return 19 + max(0, min(MAX_DRONE_ZOOM - 19, round(math.log2(metres_per_px_z19 / native))))
 
 
 def fetch_url(url: str) -> bytes | None:

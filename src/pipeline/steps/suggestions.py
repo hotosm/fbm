@@ -22,8 +22,7 @@ import shapely.affinity
 from pydantic import JsonValue
 from shapely.geometry.base import BaseGeometry
 
-from golden.tiles import metres_per_px
-from pipeline.base import Key, TileMeta
+from pipeline.base import Key, TileMeta, metres_per_px
 from pipeline.review.suggest import AROUND, Step, Suggestion, wholes, world
 from pipeline.steps import geometry, ghost, merging, shedding, shift
 from pipeline.steps.add_labels import missing_squares, replacements

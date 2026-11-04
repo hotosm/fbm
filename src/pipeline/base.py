@@ -1,5 +1,6 @@
 """Types shared by the pipeline and its steps."""
 
+import math
 from dataclasses import dataclass
 
 import rasterio
@@ -60,3 +61,10 @@ class TileMeta:
 
 
 type Key = tuple[int, int, int]  # project_id, tile_x, tile_y
+
+
+def metres_per_px(m: TileMeta) -> tuple[float, float]:
+    """The ground size of a pixel of the tile, (x, y) in metres."""
+    t = m.transform
+    lat_deg = (m.south + m.north) / 2
+    return t.a * 111_320 * math.cos(math.radians(lat_deg)), -t.e * 110_540
