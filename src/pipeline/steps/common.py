@@ -2,7 +2,7 @@
 
 A tile is its labels and the buildings that each of a few models predicts for it (`Predictions`, from `LundAISociety/hot-building-predictions`;
 only `polygons.parquet` is read). Everything is in pixels of the tile, y down, so a threshold in pixels means the same on every tile. A
-detector (one module each: ghost, hallucination, shift, shedding, merging, geometry) is a function `detect(tile) -> list[Issue]`.
+detector (one module each: ghost, shift, shedding, merging, geometry) is a function `detect(tile) -> list[Issue]`.
 Each issue has an area in the tile and a confidence in [0, 1].
 """
 
@@ -29,7 +29,6 @@ from shapely.strtree import STRtree
 from pipeline.base import Key
 from pipeline.layout import Dataset, Piece
 from pipeline.tile import SIZE, tile_bounds
-from predictions.format import LEVELS, unpack
 
 PREDICTIONS_REPO = "LundAISociety/hot-building-predictions"
 PREDICTIONS_REVISION = "1c8f8e1484f799dfbe9410955855daf48aca63ef"  # the commit of the prediction sets (2026-10-22): the audit of a version must not change with them
@@ -63,12 +62,11 @@ class AuditTile:
     labels: list[Shape]
     models: list[list[Shape]]  # the buildings each model predicts
     image: np.ndarray | None = None  # the tile's RGB image (uint8, 256 x 256 x 3), for what the models cannot tell: trees, shade, seams
-    masks: list[np.ndarray] = field(default_factory=list[np.ndarray])  # the building probability of each model (float32, 256 x 256), when loaded
 
 
 @dataclass(frozen=True)
 class Issue:
-    kind: str  # shift, ghost, hallucination, shedding, merging or geometry
+    kind: str  # shift, ghost, shedding, merging or geometry
     key: Key
     area: BaseGeometry  # where in the tile (px)
     confidence: float
@@ -79,7 +77,6 @@ class Detector(Protocol):
     def __call__(self, tile: AuditTile) -> list[Issue]: ...
 
 
-KINDS = ("shift", "ghost", "hallucination", "shedding", "merging", "geometry")
 
 
 # ---------------------------------------------------------------- loading
@@ -126,6 +123,7 @@ class Predictions:
     """The buildings one model found on every tile of the dataset, from the polygons of a prediction set, looked up by tile key."""
 
     def __init__(self, name: str, revision: str = PREDICTIONS_REVISION) -> None:
+        """The set `name` of the hub's prediction sets."""
         path = hf_hub_download(PREDICTIONS_REPO, f"predictions/{name}/polygons.parquet", repo_type="dataset", revision=revision)
         table = pq.read_table(path, columns=["project_id", "tile_x", "tile_y", "instances"])
         keys = zip(*(table[c].to_pylist() for c in ("project_id", "tile_x", "tile_y")), strict=True)
@@ -152,40 +150,8 @@ class Predictions:
         return out
 
 
-class MaskSource(Protocol):
-    def __contains__(self, key: Key) -> bool: ...
-    def mask(self, key: Key) -> np.ndarray: ...
 
 
-class Masks:
-    """The building channel (`mask`) of one prediction set: the probability that each pixel of a tile is a building, 32 levels, before the
-    model's buildings are cut out of it. Read a row group at a time (the tiles of a project are next to each other), the last one is kept."""
-
-    def __init__(self, name: str, revision: str = PREDICTIONS_REVISION) -> None:
-        path = hf_hub_download(PREDICTIONS_REPO, f"predictions/{name}/channels.parquet", repo_type="dataset", revision=revision)
-        self._file = pq.ParquetFile(path)
-        keys = self._file.read(columns=["project_id", "tile_id"])
-        self._row: dict[Key, tuple[int, int]] = {}
-        row = 0
-        for group in range(self._file.metadata.num_row_groups):
-            for offset in range(self._file.metadata.row_group(group).num_rows):
-                project, tile_id = keys["project_id"][row].as_py(), keys["tile_id"][row].as_py()
-                _, x, y, _ = tile_id.split("-")
-                self._row[(project, int(x), int(y))] = (group, offset)
-                row += 1
-        self._group = -1
-        self._cells: list[bytes] = []
-
-    def __contains__(self, key: Key) -> bool:
-        return key in self._row
-
-    def mask(self, key: Key) -> np.ndarray:
-        group, offset = self._row[key]
-        if group != self._group:
-            self._cells = self._file.read_row_group(group, columns=["mask"])["mask"].to_pylist()
-            self._group = group
-        levels = unpack(self._cells[offset]).reshape(SIZE, SIZE)
-        return levels.astype(np.float32) / (LEVELS - 1)
 
 
 def sharp_projects() -> set[int]:
@@ -200,14 +166,13 @@ def project_rows(ds: Dataset, project: int) -> list[int]:
     return [i for i, p in enumerate(ds.keys.column("project_id").to_pylist()) if p == project]
 
 
-def load_tiles(ds: Dataset, models: Sequence[Predictions], rows: Iterable[int], masks: Sequence[MaskSource] = ()) -> Iterator[AuditTile]:
-    """The tiles at `rows` (ascending reads each row group once) that every model has predictions for; with `masks`, their building channels."""
+def load_tiles(ds: Dataset, models: Sequence[Predictions], rows: Iterable[int]) -> Iterator[AuditTile]:
+    """The tiles at `rows` (ascending reads each row group once) that every model has predictions for."""
     for row in ds.rows(rows):
         key = (row["project_id"], row["tile_x"], row["tile_y"])
         if all(key in m for m in models):
             image = np.asarray(Image.open(io.BytesIO(row["image"])).convert("RGB"))
-            if all(key in m for m in masks):
-                yield AuditTile(key, label_shapes(row["labels"], key), [m.shapes(key) for m in models], image, [m.mask(key) for m in masks])
+            yield AuditTile(key, label_shapes(row["labels"], key), [m.shapes(key) for m in models], image)
 
 
 # ---------------------------------------------------------------- geometry
@@ -272,5 +237,3 @@ def border_factor(area: BaseGeometry) -> float:
     return near * sliver
 
 
-def centroid_distance(a: BaseGeometry, b: BaseGeometry) -> float:
-    return float(np.hypot(a.centroid.x - b.centroid.x, a.centroid.y - b.centroid.y))

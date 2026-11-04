@@ -32,9 +32,8 @@ from PIL import Image
 from shapely.geometry.base import BaseGeometry
 
 from pipeline.layout import StoredRow, open_dataset
-from pipeline.steps.audit.common import (
+from pipeline.steps.common import (
     A_MIN,
-    KINDS,
     label_shapes,
     project_rows,
     raster,
@@ -44,6 +43,7 @@ from predictions.models._common import fetch
 from training.hot_worker import model as net
 from training.hot_worker.preprocess import tile_targets
 
+KINDS = ("shift", "ghost", "hallucination", "shedding", "merging", "geometry")  # the kinds of the issues in the CSV (`build/audit/all.csv`, written by the old audit run)
 WEIGHTS = "hub:LundAISociety/dinov3-building-segmenter-by-dataset/v0.4.1-lr-wide/dinov3_decoder.pt"
 SIZE = 512  # px the decoder works at
 SCALE = SIZE / 256

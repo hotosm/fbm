@@ -5,7 +5,6 @@ one finding. The confidence grows with how many of the models see it, how sure t
 the labels leave out and how large it is (a speck is as likely noise); it is lower at the tile border, where only a part is seen.
 The area is what the labels leave of the buildings.
 
-    uv run python scripts/ghost.py --dataset build/v1.1 --project 18516
 """
 
 from .appearance import green_share, vegetation_factor

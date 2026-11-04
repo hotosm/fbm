@@ -30,14 +30,13 @@ from .common import Issue, raster, to_lonlat
 
 LIFT: dict[str, tuple[float, ...]] = {  # interior, border, vector; measured on the tiles of v1.0 with the v0.4.1 model, areas widened by 8 px
     "ghost": (5.54, 0.97, 0.93),
-    "hallucination": (3.53, 1.56, 1.84),
     "shift": (3.12, 1.80, 2.04),
     "shedding": (1.02, 0.83, 1.64),
     "merging": (0.90, 0.82, 1.63),
     "geometry": (1.46, 0.95, 1.49),
 }
 assert all(len(lift) == len(CHANNELS) for lift in LIFT.values())
-KINDS = tuple(LIFT)
+UNMEASURED = (1.0,) * len(CHANNELS)  # a kind whose lift is not measured (the review's square, far, replace, rotate, ...) is not down-weighted
 MIN_RAW = 0.5
 FLOOR = 0.2
 TILE_CAP = 0.5
@@ -47,7 +46,7 @@ TILE = box(0, 0, SIZE, SIZE)
 
 def channel_weights(kind: str, p: float) -> tuple[float, ...]:
     """The share of a pixel's loss, in each loss, that counts in an area of this kind that is unreliable with probability p."""
-    return tuple(max(FLOOR, (1 - p) + p / max(lift, 1.0)) for lift in LIFT[kind])
+    return tuple(max(FLOOR, (1 - p) + p / max(lift, 1.0)) for lift in LIFT.get(kind, UNMEASURED))
 
 
 @dataclass(frozen=True)

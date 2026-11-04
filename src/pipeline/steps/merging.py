@@ -4,7 +4,6 @@ A label is a candidate when two or more of a model's buildings lie mostly inside
 it, and no building alone matches it (IoU `MATCH`). The confidence grows with how many models split it, with how much of the label the parts
 cover and with how far apart the parts are (parts that touch may be one building with a ridge); it is lower at the tile border. The area is the label.
 
-    uv run python scripts/merging.py --dataset build/v1.1 --project 18516
 """
 
 from .appearance import seam_edge, solidity

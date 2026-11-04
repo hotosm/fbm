@@ -6,7 +6,6 @@ It is partial when it lies inside the building and has at most `PART` of its are
 would be `merging`). The confidence grows with how far the area ratio is from 1 and with how many models agree on the kind; it is lower at
 the tile border. The area is where the label and the building differ.
 
-    uv run python scripts/geometry.py --dataset build/v1.1 --project 18516
 """
 
 import shapely.affinity

@@ -203,10 +203,19 @@ def drone_zoom(native: float, metres_per_px_z19: float) -> int:
     return 19 + max(0, min(MAX_DRONE_ZOOM - 19, round(math.log2(metres_per_px_z19 / native))))
 
 
+def titiler_tiles(imagery_url: str) -> str | None:
+    """The titiler tile URL template ({z}/{x}/{y}) of the project's OAM imagery, which shows the imagery at its own resolution; None if it is not on OAM."""
+    m = OAM.match(imagery_url)
+    return None if m is None else f"{TITILER}/tiles/WebMercatorQuad/{{z}}/{{x}}/{{y}}@1x?url={COG.format(m.group(1))}"
+
+
+
+
 def drone_imagery(imagery_url: str, metres_per_px_z19: float) -> Drone | None:
     """The project's imagery as titiler tiles: their URL template and the zoom (19..22) matching its native resolution."""
     m = OAM.match(imagery_url)
-    if m is None:
+    url = titiler_tiles(imagery_url)
+    if m is None or url is None:
         return None
     cog = COG.format(m.group(1))
     try:
@@ -214,8 +223,7 @@ def drone_imagery(imagery_url: str, metres_per_px_z19: float) -> Drone | None:
     except OSError as e:
         log.warning("no drone imagery info for %s: %s", cog, e)
         return None
-    zoom = drone_zoom(native, metres_per_px_z19)
-    return {"url": f"{TITILER}/tiles/WebMercatorQuad/{{z}}/{{x}}/{{y}}@1x?url={cog}", "zoom": zoom, "metres_per_px": native}
+    return {"url": url, "zoom": drone_zoom(native, metres_per_px_z19), "metres_per_px": native}
 
 
 def drone_projects(ds: Dataset) -> dict[int, float | None]:

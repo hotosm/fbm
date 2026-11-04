@@ -8,8 +8,8 @@ from shapely.geometry import box
 from shapely.geometry.base import BaseGeometry
 
 from pipeline.ignore import Area, read_ignore, write_ignore
-from pipeline.steps.audit.common import Issue
-from pipeline.steps.audit.weights import (
+from pipeline.steps.common import Issue
+from pipeline.steps.weights import (
     FLOOR,
     LIFT,
     MIN_RAW,

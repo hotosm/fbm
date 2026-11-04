@@ -5,7 +5,6 @@ no label alone matches it (IoU `MATCH`). The models that see the same labels in 
 where this goes wrong: a model may merge what is two buildings, so the confidence grows with how many models merge them, not
 just one, and with how much of the building the labels cover. The area is the building.
 
-    uv run python scripts/shedding.py --dataset build/v1.1 --project 18516
 """
 
 from .appearance import seam_edge
