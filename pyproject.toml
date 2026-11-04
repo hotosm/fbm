@@ -76,3 +76,6 @@ venv = ".venv"
 
 [tool.pytest.ini_options]
 pythonpath = ["src/training", "src/inference"]  # as on the pod, see tool.pyright
+
+[tool.ruff]
+line-length = 140
