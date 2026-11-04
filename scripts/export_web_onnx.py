@@ -1,11 +1,11 @@
-"""Export a by-dataset model (frozen DINOv3 ViT-S/16 + decoder) as one ONNX graph for in-browser inference (map-inspector's Inference mode).
+"""Export a by-dataset model (frozen DINOv3 ViT-S/16 + decoder) as one ONNX graph for in-browser inference (hot-map's map-inspector Inference mode).
 
 Input `image` uint8 [1, H, W, 3] RGB (any H, W; the benchmark chips are 256). The graph does what ByDataset.predict does: /255, bilinear
 to 512, ImageNet normalisation, ViT, decoder, sigmoid, round(p * 255) -> output `maps` uint8 [1, 4, 512, 512] (interior, perimeter, vx, vy),
 the `work` array the watershed reads. fp16 traces the attention scores in fp32 (`eager32`): in fp16, q.k of DINOv3's layer 0 overflows.
 int8 quantises only MatMul/Gemm weights (dynamic); int8conv also the convolutions, which costs accuracy (strict PQ 0.439 against 0.454).
 
-    uv run --with onnx --with onnxscript --with onnxconverter-common python scripts/export_web_onnx.py v0.4.1-lr-wide map-inspector/public/models
+    uv run --with onnx --with onnxscript --with onnxconverter-common python scripts/export_web_onnx.py v0.4.1-lr-wide ../hot-map/map-inspector/public/models
     ... export_web_onnx.py --weights outputs/runpod/<run>/out/dinov3_decoder_best.pt <empty folder>   (a local decoder, its config.json next to it)
 
 Existing model_*.onnx in the folder are kept, not overwritten: export into an empty folder.
@@ -99,7 +99,7 @@ class Full(nn.Module):
         hidden = self.vit(pixel_values=xs, output_hidden_states=True).hidden_states  # a truncated ViT (load_vit) has only the blocks up to the last tap
         feats = Layers(self.vit.norm(hidden[i + 1])[:, 1 + net.REGISTERS :].reshape(1, g, g, self.dim).permute(0, 3, 1, 2) for i in self.taps)
         p = torch.sigmoid(self.decoder(feats, (n, n), xn))
-        if n != 512:  # map-inspector's watershed reads 512 px maps
+        if n != 512:  # hot-map's map-inspector watershed reads 512 px maps
             p = F.interpolate(p, size=(512, 512), mode="bilinear", align_corners=False)
         return torch.round(p * 255).to(torch.uint8)
 

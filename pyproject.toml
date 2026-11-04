@@ -43,15 +43,6 @@ dev = [
     "vulture>=2.16",
     {include-group = "train"},
 ]
-# the vector search service (src/vector_search): `uv run --group search python -m vector_search.server --index <dir>`; it also needs torch and
-# transformers (the `train` group) to build an index
-search = [
-    "fastapi>=0.115",
-    "uvicorn>=0.34",
-    "scikit-learn>=1.5",
-    "httpx>=0.28",
-    {include-group = "train"},
-]
 # what src/training/hot_worker imports; the pod installs its own copy (the PEP 723 header of train_worker.py)
 train = [
     "datasets>=4.0",
@@ -60,7 +51,7 @@ train = [
 ]
 
 [tool.pyright]
-include = ["src", "tests", "scripts", "map-inspector/tools"]
+include = ["src", "tests", "scripts"]
 typeCheckingMode = "strict"
 reportMissingTypeStubs = false  # untyped third-party packages: nothing here to fix
 reportUnnecessaryTypeIgnoreComment = true  # an ignore that no longer silences anything is a leftover

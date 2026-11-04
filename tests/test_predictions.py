@@ -49,7 +49,7 @@ def test_a_packed_cell_has_the_size_the_viewer_expects_and_decodes_with_the_view
     cells = pack(levels)
     assert cells.shape == (3, CELL) and CELL == 40960
 
-    def viewer_unpack(b: bytes, bits: int = 5) -> NDArray[np.uint8]:  # port of map-inspector/src/core/quant.ts
+    def viewer_unpack(b: bytes, bits: int = 5) -> NDArray[np.uint8]:  # port of hot-map/map-inspector/src/core/quant.ts
         out, mask = np.zeros(SIZE * SIZE, np.uint8), (1 << bits) - 1
         for i in range(SIZE * SIZE):
             bit = i * bits

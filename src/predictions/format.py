@@ -1,12 +1,12 @@
 """The file formats of LundAISociety/hot-building-predictions and how they are written.
 
 `channels.parquet` has one row per tile (`project_id`, `tile_id`, `split`) and one fixed-size-binary column per channel. A channel is SIZE x SIZE values of LEVELS levels,
-BITS bits each, row by row, most significant bit first, so a cell is CELL bytes; the schema metadata says `size` and `levels`, which is what map-inspector's `unpack` reads.
+BITS bits each, row by row, most significant bit first, so a cell is CELL bytes; the schema metadata says `size` and `levels`, which is what hot-map's map-inspector `unpack` reads.
 
 `polygons.parquet` has the same tiles in the same order plus `tile_x`, `tile_y` and `instances`, the buildings found on the tile as WKB polygons in lon/lat.
 
 Both are written in parts of PART rows as the run goes, so an interrupted run resumes, and merged into the final file with row groups of ROW_GROUP rows and a page index, the
-layout map-inspector's range requests need (see map-inspector/tools/repack_predictions.py).
+layout hot-map's map-inspector range requests need (see hot-map/map-inspector/tools/repack_predictions.py).
 """
 
 from __future__ import (
@@ -60,7 +60,7 @@ def pack(levels: NDArray[np.uint8]) -> NDArray[np.uint8]:
 
 
 def unpack(cell: bytes) -> NDArray[np.uint8]:
-    """The levels (SIZE*SIZE) of one cell; the inverse of `pack`, and of map-inspector's `unpack`."""
+    """The levels (SIZE*SIZE) of one cell; the inverse of `pack`, and of hot-map's map-inspector `unpack`."""
     bits = np.unpackbits(np.frombuffer(cell, np.uint8))[: SIZE * SIZE * BITS].reshape(-1, BITS)
     return (bits @ _WEIGHTS).astype(np.uint8)
 
