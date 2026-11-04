@@ -4,7 +4,8 @@ The third and fourth maps are the x and y of a unit vector from each building pi
 point farthest from the outline), stored as (v + 1) / 2. Every building pixel follows the vectors for `flow_steps` steps,
 as in Cellpose; where at least `flow_min_px` pixels end close together is a building, and each pixel belongs to the
 building its path ends in. Self-contained (numpy and opencv), because the training worker is copied to the pod next to it. On 8-bit
-maps (value / 255) the instances are bit-identical to rust/src/instances.rs, which the browser runs (200/200 validation tiles).
+maps (value / 255) the instances are bit-identical to rust/src/instances.rs, which the browser runs (200/200 validation tiles),
+as long as the small-piece gate does nothing (`min_instance_area` <= `small_min_area`, as by default): the Rust has no gate.
 """
 
 from collections.abc import Iterable
@@ -24,7 +25,14 @@ class Settings:
     footprint_border: float = 0.05  # perimeter probability that counts as building when it touches the interior
     flow_steps: int = 130  # px a pixel may travel along the vectors (one per step)
     flow_min_px: int = 12  # pixels whose paths end in the same place that make a building
-    min_instance_area: int = 25  # px, smaller instances are dropped
+    min_instance_area: int = 25  # px, smaller instances must pass the gate below (which nothing under small_min_area passes)
+    # the small-piece gate (fAIr-models' outlines.gate; chosen for v1.0 on train tiles, with min_instance_area 300 it gave held-out val
+    # PQ 0.545 against 0.538 for a plain min area): an instance under min_instance_area is kept only if it has at least small_min_area
+    # px, its highest interior probability reaches small_max_interior and the mean interior probability of its 1 px ring is at most
+    # small_ring_interior. small_max_interior above 1 turns it off
+    small_min_area: int = 50
+    small_max_interior: float = 0.98
+    small_ring_interior: float = 0.2
 
     @classmethod
     def from_pairs(cls, pairs: Iterable[str], base: Self | None = None) -> Self:
@@ -83,10 +91,40 @@ def instance_map(interior: np.ndarray, boundary: np.ndarray, vectors: np.ndarray
     cross = cv2.dilate(markers.astype(np.float32), cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3)))
     markers = np.where(markers == -1, cross.astype(np.int32), markers)  # the watershed lines join their neighbour
     out = np.where((markers >= 2) & footprint, markers - 1, 0)
-    # instances of at least min_instance_area px, numbered from 1
+    # instances of at least min_instance_area px, and the smaller ones that pass the gate, numbered from 1
     counts = np.bincount(out.ravel())
     keep = counts >= max(settings.min_instance_area, 1)
     keep[0] = False
+    if settings.small_max_interior <= 1:
+        gate(out, interior, counts, keep, settings)
     renumber = np.zeros(len(counts), np.int32)
     renumber[keep] = np.arange(1, int(keep.sum()) + 1)
     return renumber[out]
+
+
+def gate(labels: np.ndarray, interior: np.ndarray, counts: np.ndarray, keep: np.ndarray, settings: Settings) -> None:
+    """Sets `keep` for the instances under `min_instance_area` that pass the small-piece gate: at least `small_min_area` px, a
+    highest interior probability of at least `small_max_interior`, and an 8-connected 1 px outer ring (clipped to the map, other
+    instances included) whose mean interior probability is at most `small_ring_interior`. All features come from the unfiltered
+    `labels`, so the order doesn't matter."""
+    h, w = labels.shape
+    todo = np.nonzero(~keep & (counts >= max(settings.small_min_area, 1)))[0]
+    todo = todo[todo > 0]
+    if not len(todo):
+        return
+    ys, xs = np.nonzero(labels)  # the bounding box of each instance
+    of = labels[ys, xs]
+    y0, x0 = np.full(len(counts), h), np.full(len(counts), w)
+    y1, x1 = np.zeros(len(counts), np.intp), np.zeros(len(counts), np.intp)
+    np.minimum.at(y0, of, ys)
+    np.maximum.at(y1, of, ys)
+    np.minimum.at(x0, of, xs)
+    np.maximum.at(x1, of, xs)
+    square = np.ones((3, 3), np.uint8)
+    for i in todo:
+        a, b, c, d = max(y0[i] - 1, 0), min(y1[i] + 2, h), max(x0[i] - 1, 0), min(x1[i] + 2, w)  # grown by 1 px
+        me = labels[a:b, c:d] == i
+        around = (cv2.dilate(me.astype(np.uint8), square) > 0) & ~me
+        p = interior[a:b, c:d]
+        ring = float(p[around].mean()) if around.any() else 0.0
+        keep[i] = bool(p[me].max() >= settings.small_max_interior and ring <= settings.small_ring_interior)

@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from inference.postprocess_vector import DEFAULT, Settings, instance_map
+from inference.postprocess_vector import DEFAULT, Settings, gate, instance_map
 
 
 def two_touching_discs(size: int = 96, radius: int = 20) -> tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]]:
@@ -39,3 +39,27 @@ def test_settings_from_pairs_casts_to_the_type_of_each_setting() -> None:
 def test_settings_from_pairs_rejects_an_unknown_name() -> None:
     with pytest.raises(ValueError, match="unknown settings"):
         Settings.from_pairs(["nope=1"])
+
+
+def test_small_piece_gate() -> None:
+    labels = np.zeros((64, 64), np.int32)
+    interior = np.zeros((64, 64), np.float32)
+    labels[2:22, 2:22] = 1  # 400 px: kept whatever its probabilities
+    labels[30:40, 2:12] = 2  # 100 px, sure and standing out: kept
+    labels[30:40, 20:30] = 3  # 100 px, never sure: dropped
+    labels[50:55, 2:8] = 4  # 30 px: too small
+    labels[30:40, 40:50] = 5  # 100 px, but its surroundings look like building: dropped
+    interior[labels > 0] = 0.99
+    interior[30:40, 20:30] = 0.9
+    interior[29:41, 39:51] = np.where(labels[29:41, 39:51] == 5, 0.99, 0.5)
+    counts = np.bincount(labels.ravel())
+    keep = counts >= 300
+    keep[0] = False
+    gate(labels, interior, counts, keep, Settings(min_instance_area=300))
+    assert keep.tolist() == [False, True, True, False, False, False]
+
+
+def test_the_gate_changes_nothing_at_the_default_min_area() -> None:
+    interior, boundary, vectors = two_touching_discs()
+    off = Settings(small_max_interior=2.0)
+    assert (instance_map(interior, boundary, vectors) == instance_map(interior, boundary, vectors, off)).all()
