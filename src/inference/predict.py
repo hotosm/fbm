@@ -1,4 +1,4 @@
-"""An image -> its buildings as GeoJSON: the by-dataset model as ONNX (scripts/export_web_onnx.py), then the postprocessing (`hotpost`: rust/).
+"""An image -> its buildings as GeoJSON: the by-dataset model as ONNX (scripts/export_web_onnx.py), then the postprocessing (`postprocess_vector.instance_map`, `predictions.regular`).
 
 The model was trained on 256 px tiles at zoom 19 (about 0.3 m per pixel at the equator), so a georeferenced image (a GeoTIFF) is resampled
 to that first, and a plain image (png/jpg) is too if `--gsd` says how many metres its pixels are. It runs in 256 px chips that overlap,
@@ -14,16 +14,13 @@ import json
 import math
 import time
 import warnings
-from dataclasses import asdict
 from pathlib import Path
 
-import hotpost
 import numpy as np
 import onnxruntime as ort
 import rasterio
 import shapely
 import shapely.affinity
-import shapely.wkb
 from numpy.typing import NDArray
 from PIL import Image
 from rasterio.crs import CRS
@@ -34,6 +31,7 @@ from shapely.geometry.base import BaseGeometry
 
 from inference import postprocess_vector
 from pipeline.tile import SIZE, Z
+from predictions import regular
 
 ROOT = Path(__file__).resolve().parents[2]
 MODEL = ROOT / "map-inspector" / "public" / "models" / "model_fp32.onnx"  # v0.4.1-lr-wide, where export_web_onnx.py writes it
@@ -83,17 +81,12 @@ def predict_maps(session: ort.InferenceSession, rgb: NDArray[np.uint8], stride: 
 
 
 def buildings(maps: NDArray[np.uint8]) -> list[tuple[BaseGeometry, float]]:
-    """(regular outline in the maps' pixels, mean interior probability) of each building, found and outlined by `hotpost`."""
-    _, h, w = maps.shape
-    square = np.zeros((4, max(h, w), max(h, w)), np.uint8)  # hotpost takes square maps
-    square[:, :h, :w] = maps
-    labels = hotpost.instance_map(square, asdict(postprocess_vector.DEFAULT))
-    score = np.bincount(labels.ravel(), square[0].ravel() / 255) / np.maximum(np.bincount(labels.ravel()), 1)  # pyright: ignore[reportUnknownVariableType]  # numpy's bincount stub with weights
-    # the regular settings are px of a 512 px tile's maps, and hotpost scales them to the grid as if it were one tile: undone, since every
-    # pixel of these maps is the size of a pixel of a tile's maps however large the image is
-    f, regular = 512 / len(labels), hotpost.regular_defaults()
-    regular |= {k: regular[k] * f for k in ("sigma", "tolerance", "chamfer", "max_move")} | {"min_area": regular["min_area"] * f * f}
-    return [(g, float(score[k])) for k, wkb in hotpost.outlines(labels, regular) if not (g := shapely.wkb.loads(wkb)).is_empty]  # pyright: ignore[reportUnknownArgumentType]  # score, see above
+    """(regular outline in the maps' pixels, mean interior probability) of each building."""
+    p = maps.astype(np.float32) / np.float32(255)
+    labels = postprocess_vector.instance_map(p[0], p[1], p[2:4], postprocess_vector.DEFAULT)
+    score = np.bincount(labels.ravel(), p[0].ravel()) / np.maximum(np.bincount(labels.ravel()), 1)  # pyright: ignore[reportUnknownVariableType]  # numpy's bincount stub with weights
+    # the regular settings are px of a tile's maps, and every pixel of these maps is the size of one however large the image is: not scaled
+    return [(g, float(score[k])) for k, g in regular.regular_outlines(labels, regular.DEFAULT) if not g.is_empty]  # pyright: ignore[reportUnknownArgumentType]  # score, see above
 
 
 def main() -> None:

@@ -7,7 +7,7 @@ A prediction set is two files per model, `predictions/<id>/channels.parquet` (th
     geo         label map -> polygons in lon/lat
     tiles       the tiles of a dataset version in the order of the files, decoded ahead of the model
     model       `PredictionModel`, the class an architecture or model type implements, and its registry
-    models/     the models we have: by-dataset (our DINOv3 decoders, buildings found in Rust) and unet
+    models/     the models we have: by-dataset (our DINOv3 decoders) and unet
     run         one pass over the tiles: batches to the model, polygons in worker processes, parts, final files
     verify      reads the finished files back and checks them against the dataset
     manifest    adds the entries to a hub-format `manifest.json`

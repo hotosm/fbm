@@ -69,7 +69,7 @@ class Watershed(ABC):
         simplify_px: float,
         regularise: "RegularSettings | None",
     ) -> "Vectorised":
-        """One tile's polygons in lon/lat: `instances`, then the Rust vectoriser. A watershed that Rust can run whole overrides this."""
+        """One tile's polygons in lon/lat: `instances`, then `geo.vectorise`."""
         from predictions.geo import vectorise
 
         maps = work.astype(np.float32) / np.float32(255)
@@ -166,7 +166,7 @@ class Vector(Watershed):
             self.flow,
             simplify_px,
             regularise,
-        )  # instances and polygons in one go in Rust
+        )
 
     def settings(self) -> dict[str, float]:
         return asdict(self.flow)

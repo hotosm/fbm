@@ -40,7 +40,7 @@ model trained on them learns those mistakes, and it cannot be fairly measured ag
 | `scripts` | one-off helpers (the web ONNX export, a loss analysis) |
 | `src/golden`, `create-golden-set` | a validation set whose labels a human corrected, and the editor for it |
 | `map-inspector` | the web app behind the visualization |
-| `rust` | the postprocessing that turns model output into building polygons |
+| `rust` | the browser's port (wasm) of the postprocessing that turns model output into building polygons, which is Python (`src/inference/postprocess_vector.py`, `src/predictions/regular.py`) |
 
 ## Try it
 

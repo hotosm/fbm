@@ -3,25 +3,17 @@
 The third and fourth maps are the x and y of a unit vector from each building pixel towards its building's centre (the
 point farthest from the outline), stored as (v + 1) / 2. Every building pixel follows the vectors for `flow_steps` steps,
 as in Cellpose; where at least `flow_min_px` pixels end close together is a building, and each pixel belongs to the
-building its path ends in. Self-contained (numpy and opencv), because the training worker is copied to the pod next to it. Where
-`hotpost` (the postprocessing, rust/) is there, `instance_map` runs that instead, for the maps
-that are 8-bit (value / 255), as the pipeline's and the benchmark's are: the Rust gives the same instances on those (400/400 benchmark
-tiles), about 4x faster.
+building its path ends in. Self-contained (numpy and opencv), because the training worker is copied to the pod next to it. On 8-bit
+maps (value / 255) the instances are bit-identical to rust/src/instances.rs, which the browser runs (200/200 validation tiles).
 """
 
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass, fields, replace
+from dataclasses import dataclass, fields, replace
 from typing import Self
 
 import cv2
 import numpy as np
-
-try:
-    import hotpost  # rust/; not on the training pod, which has only this file
-except ImportError:
-    hotpost = None
-
-_K3 = np.ones((3, 3), np.uint8)
+from numpy.typing import NDArray
 
 
 @dataclass(frozen=True)
@@ -48,64 +40,53 @@ DEFAULT = Settings()
 TUNABLE = ("footprint_interior", "footprint_border", "flow_steps", "flow_min_px")  # what the training's sweep moves
 
 
-def instance_map(interior: np.ndarray, boundary: np.ndarray, vectors: np.ndarray, settings: Settings = Settings()) -> np.ndarray:
-    """Instance ids (1..N, 0 = background) of the buildings in a tile's probability maps, [H, W] int32. `vectors` is [2, H, W].
-    In `hotpost` where it can be (hotpost importable, square 8-bit maps), else `python_instance_map`."""
-    if hotpost is not None and (maps := as_uint8(interior, boundary, vectors)) is not None:
-        return hotpost.instance_map(maps, asdict(settings))
-    return python_instance_map(interior, boundary, vectors, settings)
-
-
-def as_uint8(interior: np.ndarray, boundary: np.ndarray, vectors: np.ndarray) -> np.ndarray | None:
-    """The maps as uint8 [4, H, W] if that loses nothing (each value is exactly some v / 255 in float32) and they are square, else None."""
-    if interior.shape[0] != interior.shape[1]:
-        return None
-    maps = np.concatenate([interior[None], boundary[None], vectors]).astype(np.float32, copy=False)
-    q = np.rint(np.clip(maps, 0, 1) * 255).astype(np.uint8)
-    return q if np.array_equal(q.astype(np.float32) / np.float32(255), maps) else None
-
-
-def python_instance_map(interior: np.ndarray, boundary: np.ndarray, vectors: np.ndarray, settings: Settings = Settings()) -> np.ndarray:
-    """`instance_map` in numpy and opencv, for any float maps: the reference, and what the training pod runs."""
+def instance_map(interior: np.ndarray, boundary: np.ndarray, vectors: np.ndarray, settings: Settings = DEFAULT) -> np.ndarray:
+    """Instance ids (1..N, 0 = background) of the buildings in a tile's probability maps, [H, W] int32. `vectors` is [2, H, W]."""
+    interior = np.asarray(interior, np.float32)
+    h, w = interior.shape
+    out = np.zeros((h, w), np.int32)
     # the building domain: interior, and perimeter attached to it
-    footprint = interior > settings.footprint_interior
-    footprint |= (boundary > settings.footprint_border) & (cv2.dilate(footprint.astype(np.uint8), _K3, iterations=2) > 0)
+    core = interior > settings.footprint_interior
+    near = cv2.dilate(core.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    footprint = core | ((np.asarray(boundary, np.float32) > settings.footprint_border) & near)
     ys, xs = np.nonzero(footprint)
     if not len(ys):
-        return np.zeros(interior.shape, np.int32)
-    h, w = interior.shape
-    vx, vy = vectors[0] * 2 - 1, vectors[1] * 2 - 1
-    py, px = ys.astype(np.float32), xs.astype(np.float32)
+        return out
+    d = np.asarray(vectors, np.float32) * 2 - 1
+    d64 = d.astype(np.float64)
+    norm = np.maximum(np.sqrt(d64[0] ** 2 + d64[1] ** 2).astype(np.float32), np.float32(1e-6))
+    step_x, step_y = (d / norm).reshape(2, -1)
+    step = (step_x + 1j * step_y).astype(np.complex64)  # x + iy as float32 pairs: one gather per step instead of two
 
-    def at(y: np.ndarray, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:  # the pixel a position falls in
-        return np.clip(np.rint(y), 0, h - 1).astype(np.intp), np.clip(np.rint(x), 0, w - 1).astype(np.intp)
+    def at(z: NDArray[np.complex64]) -> NDArray[np.intp]:  # the pixel a position x + iy falls in, as a flat index
+        y, x = np.rint(np.imag(z)), np.rint(np.real(z))
+        return np.clip(y, 0, h - 1).astype(np.intp) * w + np.clip(x, 0, w - 1).astype(np.intp)
 
+    p = (xs + 1j * ys).astype(np.complex64)
     for _ in range(settings.flow_steps):  # each pixel moves one pixel along the vector where it is
-        iy, ix = at(py, px)
-        dx, dy = vx[iy, ix], vy[iy, ix]
-        norm = np.maximum(np.hypot(dx, dy), 1e-6)
-        px, py = px + dx / norm, py + dy / norm
+        p += step.take(at(p))
     # the ends: where enough paths end close together (within a pixel or two) is the centre of a building. A path that ends
     # outside the domain got stuck (the straight line to the centre of an L-shaped or cut building leaves it): it is no evidence
-    ey, ex = at(py, px)
+    ey, ex = np.divmod(at(p), w)
     ended = footprint[ey, ex]
     ends = np.zeros((h, w), np.float32)
     np.add.at(ends, (ey[ended], ex[ended]), 1)
     density = cv2.boxFilter(ends, -1, (5, 5), normalize=False)
     n, centres = cv2.connectedComponents((density >= settings.flow_min_px).astype(np.uint8))
     if n <= 1:
-        return np.zeros(interior.shape, np.int32)
+        return out
     # each pixel takes the centre its path ended in; the stuck ones are flooded from their neighbours within the domain
-    markers = np.ones((h, w), np.int32)  # 1 = background
-    markers[ys, xs] = np.where(ended, centres[ey, ex] + 1, 0)  # 0 = unknown, 2.. = a centre
-    markers[(markers == 1) & footprint] = 0
-    cv2.watershed(cv2.cvtColor(((1.0 - np.clip(interior, 0.0, 1.0)) * 255).astype(np.uint8), cv2.COLOR_GRAY2BGR), markers)
-    markers[markers == -1] = cv2.dilate(markers.astype(np.float32), cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))).astype(np.int32)[markers == -1]
-    out = np.where(markers >= 2, markers - 1, 0).astype(np.int32)
-    out[~footprint] = 0
+    markers = np.ones((h, w), np.int32)  # 1 background, 0 unknown, 2.. a centre
+    markers[ys, xs] = np.where(ended & (centres[ey, ex] > 0), centres[ey, ex] + 1, 0)
+    gray = ((1 - np.clip(interior, 0, 1)) * 255).astype(np.uint8)
+    cv2.watershed(cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR), markers)
+    cross = cv2.dilate(markers.astype(np.float32), cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3)))
+    markers = np.where(markers == -1, cross.astype(np.int32), markers)  # the watershed lines join their neighbour
+    out = np.where((markers >= 2) & footprint, markers - 1, 0)
     # instances of at least min_instance_area px, numbered from 1
-    ids, counts = np.unique(out[out > 0], return_counts=True)
-    keep = ids[counts >= settings.min_instance_area]
-    renumber = np.zeros(out.max() + 1, np.int32)
-    renumber[keep] = np.arange(1, len(keep) + 1)
+    counts = np.bincount(out.ravel())
+    keep = counts >= max(settings.min_instance_area, 1)
+    keep[0] = False
+    renumber = np.zeros(len(counts), np.int32)
+    renumber[keep] = np.arange(1, int(keep.sum()) + 1)
     return renumber[out]

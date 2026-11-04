@@ -39,26 +39,3 @@ def test_settings_from_pairs_casts_to_the_type_of_each_setting() -> None:
 def test_settings_from_pairs_rejects_an_unknown_name() -> None:
     with pytest.raises(ValueError, match="unknown settings"):
         Settings.from_pairs(["nope=1"])
-
-
-def test_rust_gives_the_python_instances_on_8_bit_maps() -> None:
-    from inference import postprocess_vector
-
-    if postprocess_vector.hotpost is None:
-        pytest.skip("hotpost is not importable")
-    interior, boundary, vectors = two_touching_discs()
-    rng = np.random.default_rng(0)
-    noisy = [np.rint(np.clip(m + rng.normal(0, 0.05, m.shape), 0, 1) * 255).astype(np.float32) / 255 for m in (interior, boundary, vectors)]
-    noisy_interior, noisy_boundary, noisy_vectors = noisy
-    assert postprocess_vector.as_uint8(noisy_interior, noisy_boundary, noisy_vectors) is not None
-    assert np.array_equal(instance_map(noisy_interior, noisy_boundary, noisy_vectors),
-        postprocess_vector.python_instance_map(noisy_interior, noisy_boundary, noisy_vectors),
-    )
-
-
-def test_float_maps_that_are_not_8_bit_stay_in_python() -> None:
-    from inference import postprocess_vector
-
-    interior, boundary, vectors = two_touching_discs()
-    assert postprocess_vector.as_uint8(interior * 0.999, boundary, vectors) is None
-    assert postprocess_vector.as_uint8(interior[:, :-1], boundary[:, :-1], vectors[:, :, :-1]) is None

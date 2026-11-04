@@ -2,27 +2,23 @@
 name = "hotpost"
 version = "0.2.0"
 edition = "2021"
-description = "Building-footprint postprocessing after the model: instances, regular outlines, lon/lat polygons. Python (PyO3) and browser (wasm-bindgen) bindings."
+description = "Building-footprint postprocessing after the model: instances, regular outlines, lon/lat polygons. Browser (wasm-bindgen) bindings for map-inspector."
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [features]
 wasm = ["dep:wasm-bindgen"]
-python = ["dep:pyo3", "dep:numpy"]
 
 [dependencies]
 geo = { version = "0.33", default-features = false }
 wasm-bindgen = { version = "0.2", optional = true }
-pyo3 = { version = "0.30", features = ["abi3-py313"], optional = true }
-numpy = { version = "0.30", optional = true }
 
 [profile.release]
 opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"
-strip = false  # the stripped dylib does not load on macOS 27 (dyld: "mis-aligned LINKEDIT string pool")
 
 [package.metadata.wasm-pack.profile.release]
 wasm-opt = ["-O3"]

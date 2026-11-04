@@ -13,7 +13,6 @@ dependencies = [
     "rasterio>=1.5.2",
     "shapely>=2.2.0",
     "polymetrics>=0.2.2",
-    "hotpost",  # rust/: the postprocessing after the model, built from source by uv sync (needs cargo)
     "pydantic>=2.14.1",
 ]
 
@@ -61,9 +60,6 @@ train = [
     "torch>=2.8",
     "transformers>=4.56",
 ]
-
-[tool.uv.sources]
-hotpost = { path = "rust" }
 
 [tool.pyright]
 include = ["src", "tests", "scripts", "map-inspector/tools"]

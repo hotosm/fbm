@@ -3,7 +3,7 @@
 A model does three things, and the rest (reading tiles, batching, the worker processes, polygons, parts, the files, the manifest) is the same for all:
 
     predict    a batch of tiles -> its maps (what channels.parquet stores) and whatever the polygon step needs (`Prediction`)
-    instances  one tile's polygon input -> a label map and a score map (`Instances`); runs in worker processes (the polygons are then made in Rust, `polygons`)
+    instances  one tile's polygon input -> a label map and a score map (`Instances`); runs in worker processes (then `polygons` outlines them)
     provenance where the model comes from, for the manifest and the file metadata
 
 Add a model by subclassing `PredictionModel` in `predictions/models/`, filling in the class attributes, and decorating it with `@register`; `generate-predictions <key>` then runs it.
@@ -67,8 +67,7 @@ class PredictionModel(ABC):
         """One tile of `Prediction.work` -> its instances. Runs in a worker process: numpy, scipy, skimage or opencv only, nothing that touches the GPU."""
 
     def polygons(self, work: Work, x: int, y: int) -> "Vectorised":
-        """One tile of `Prediction.work` -> its polygons in lon/lat. Runs in a worker process. `instances`, then `geo.vectorise` (Rust); a model whose instances Rust can
-        find too does it all there."""
+        """One tile of `Prediction.work` -> its polygons in lon/lat. Runs in a worker process. `instances`, then `geo.vectorise`."""
         from predictions.geo import vectorise
 
         found = self.instances(work)

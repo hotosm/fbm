@@ -1,12 +1,11 @@
 //! Building-footprint postprocessing after the model: model maps -> instance ids -> regular outlines -> lon/lat polygons.
-//! Used by the prediction pipeline (`python` feature, PyO3: the `hotpost` Python module) and the browser (`wasm` feature).
+//! The browser's (map-inspector, `wasm` feature); the pipeline runs the same steps in Python (src/inference/postprocess_vector.py,
+//! src/predictions/regular.py).
 pub mod instances;
 pub mod polygons;
 pub mod regular;
 pub mod vectorise;
 
-#[cfg(feature = "python")]
-mod python;
 #[cfg(feature = "wasm")]
 mod wasm;
 

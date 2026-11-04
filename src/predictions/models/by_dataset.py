@@ -2,7 +2,7 @@
 
 The network is the training's own (`training.hot_worker.model`). Which encoder, how many maps and how the buildings are found follow from the weights: the model card
 (`config.json`, next to them on the hub) names the ViT and what the decoder predicts, and `watersheds.kind_of` turns that into a `Watershed` (contact dams, a depth, or the
-vector towards the building centre, the only one that has run in Rust since v0.2-vector). Settings are the ones published with the model (`postprocess.json`), then
+vector towards the building centre, the kind of every model since v0.2-vector). Settings are the ones published with the model (`postprocess.json`), then
 `--threshold`. A model of a new kind needs a `Watershed` subclass and, for another network, its own `PredictionModel`.
 """
 
@@ -20,11 +20,7 @@ from predictions.format import SIZE
 from predictions.geo import Vectorised
 from predictions.model import Instances, Prediction, PredictionModel, Work, register
 from predictions.models._common import Weights, fetch, git_commit, hf_hub_download
-from predictions.watersheds import WATERSHEDS, Vector, Watershed, kind_of, pool2
-
-INSTANCES_RS = (
-    Path(__file__).resolve().parents[3] / "rust" / "src" / "instances.rs"
-)  # the Rust port of postprocess_vector that the vector watershed runs
+from predictions.watersheds import WATERSHEDS, Watershed, kind_of, pool2
 
 
 def sidecar(weights: Weights, name: str) -> dict[str, Json]:
@@ -171,7 +167,7 @@ class ByDataset(PredictionModel):
 
     def provenance(self) -> dict[str, str]:
         w = self.weights
-        code = INSTANCES_RS if isinstance(self.watershed, Vector) else self.watershed.code
+        code = self.watershed.code
         return {
             "repo": w.repo,
             "revision": w.revision,

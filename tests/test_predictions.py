@@ -81,6 +81,22 @@ def test_a_label_map_becomes_polygons_in_lon_lat_cut_to_the_tile() -> None:
     assert vectorise(np.zeros((SIZE, SIZE), np.int32), score, X, Y, 1.0).instances == []
 
 
+def test_regular_outlines_are_valid_square_and_do_not_overlap():
+    from predictions import regular
+
+    labels = np.zeros((SIZE, SIZE), np.int32)
+    labels[40:80, 50:90] = 1
+    labels[40:80, 90:120] = 2  # shares a wall with 1
+    labels[200:256, 0:30] = 3  # on the border
+    found = vectorise(labels, np.ones((SIZE, SIZE), np.float32), X, Y, 1.0, regularise=regular.DEFAULT)
+    by_id = {k: (shapely.from_wkb(wkb), border) for k, wkb, _, border in found.instances}  # larger first, as the overlaps are resolved
+    assert sorted(by_id) == [1, 2, 3] and [by_id[k][1] for k in (1, 2, 3)] == [False, False, True]
+    shapes = [by_id[k][0] for k in (1, 2, 3)]
+    assert all(g.is_valid for g in shapes) and shapes[0].intersection(shapes[1]).area < 1e-6 * shapes[0].area
+    outline = dict(regular.outlines(labels))[1]
+    assert len(shapely.get_coordinates(outline)) == 5 and outline.area == pytest.approx(40 * 40, rel=0.05)  # a square box
+
+
 class Squares(PredictionModel):
     """Finds the white squares of a tile; for the tests."""
 
