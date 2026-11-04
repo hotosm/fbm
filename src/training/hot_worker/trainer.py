@@ -1,4 +1,4 @@
-"""The training loop: epochs of steps, a validation pass after each, and the sweeps of the watershed settings at the end."""
+"""The training loop: epochs of steps, a validation pass after each, and the sweep of the watershed settings at the end."""
 
 import json
 import random
@@ -118,19 +118,6 @@ class Trainer:
             if self.cfg.max_minutes and self.log.elapsed() / 60 + max(epoch_seconds) / 60 > self.cfg.max_minutes:
                 self.log("time budget reached, stopping")
                 break
-
-    def sweep_best(self) -> None:
-        """Sweep the watershed settings with the best epoch's weights and add the result to metrics.json."""
-        out = self.cfg.out
-        started = time.time()
-        self.nets.decoder.load_state_dict(torch.load(out / "dinov3_decoder_best.pt", map_location=self.device))
-        thresholds, best, trail = self.validator.sweep(self.val)
-        self.log.perf(kind="sweep", s=round(time.time() - started, 1), evals=len(trail), pq=round(best["pq"], 4))
-        metrics = json.loads((out / "metrics.json").read_text())
-        metrics["panoptic_tuned"] = {"thresholds": thresholds, **best}
-        write_json(out / "metrics.json", metrics)
-        write_json(out / "pq_sweep.json", trail)
-        self.log(f"sweep: PQ {metrics['panoptic']['pq']:.4f} at the defaults -> {best['pq']:.4f} at {thresholds}")
 
     def tune_best(self) -> None:
         """Tune the watershed settings with the best epoch's weights on a sample of the training tiles, each counted by the weight of

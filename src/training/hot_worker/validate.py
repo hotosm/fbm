@@ -3,13 +3,12 @@ split, see cli.py): the validation and test splits are never loaded by the train
 
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import replace
 from multiprocessing.pool import AsyncResult
 
 import numpy as np
 import torch
 from numpy.typing import NDArray
-from postprocess_vector import DEFAULT, TUNABLE
+from postprocess_vector import DEFAULT
 from torch import Tensor
 
 from .config import Config
@@ -200,34 +199,6 @@ class Validator:
         metrics["timing"] = {"val_s": round(time.time() - started, 1), "pq_s": round(pq_wait, 1)}
         metrics["panoptic"] = summary(counts, pq_tiles)
         return loss_sum / seen, metrics
-
-    @torch.no_grad()
-    def sweep(self, tiles: Tiles) -> tuple[Thresholds, Score, list[Trial]]:
-        """Tune the watershed settings on the tiles validated on (a sample of the training tiles), to see how much panoptic quality
-        the defaults cost.
-
-        The maps of the model are kept as uint8. The winner is optimistic: it is picked on the tiles it is scored on.
-        """
-        self.nets.decoder.eval()
-        self._maps = None  # the float maps of the validation pass are 4 times the size of the uint8 ones below
-        count = len(tiles)
-        maps = shared_array(np.uint8, (count, OUTPUTS, self.cfg.img_size, self.cfg.img_size))
-        done = 0
-        for images, targets in self.batches(tiles):
-            take = min(len(targets), count - done)
-            if take <= 0:
-                break
-            maps[done : done + take] = np.rint(torch.sigmoid(self.logits(images)[:take]).cpu().numpy() * 255)
-            done += take
-        labelled = tiles.labels_of(0, count)
-        with PanopticPool(maps, self.cfg.procs) as pool:
-
-            def score(thresholds: Thresholds) -> Score:
-                settings = replace(DEFAULT, **thresholds)
-                jobs = [(i, labels, xy, settings) for i, (labels, xy) in enumerate(labelled)]
-                return summary(np.sum(pool.map(jobs), 0), count)
-
-            return tune(score, {name: getattr(DEFAULT, name) for name in TUNABLE}, self.log)
 
     @torch.no_grad()
     def maps_of(self, tiles: Tiles) -> NDArray[np.uint8]:

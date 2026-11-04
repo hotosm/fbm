@@ -49,12 +49,11 @@ def train(cfg: Config, log: RunLog, nets: Networks, train_tiles: WindowedTiles, 
     )
     log_inputs(cfg, log, train_tiles)
     trainer.fit()
-    for sweep in (trainer.sweep_best, trainer.tune_best):
-        try:
-            sweep()
-        except Exception:  # the trained weights are worth more than the sweeps
-            traceback.print_exc()
-            log(f"{sweep.__name__} failed, continuing")
+    try:
+        trainer.tune_best()
+    except Exception:  # the trained weights are worth more than the sweep
+        traceback.print_exc()
+        log("tune_best failed, continuing")
     push_to_hub(cfg, log)
 
 

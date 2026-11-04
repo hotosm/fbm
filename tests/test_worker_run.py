@@ -23,7 +23,7 @@ from worker_data import (
 )
 
 EXPECTED_FILES = {
-    "dinov3_decoder_last.pt", "dinov3_decoder_best.pt", "epoch1.pt", "epoch2.pt", "metrics.json", "loss_history.json", "resume.pt", "pq_sweep.json", "pq_sweep_weighted.json", "perf.jsonl",
+    "dinov3_decoder_last.pt", "dinov3_decoder_best.pt", "epoch1.pt", "epoch2.pt", "metrics.json", "loss_history.json", "resume.pt", "pq_sweep_weighted.json", "perf.jsonl",
 }  # fmt: skip
 
 
@@ -80,12 +80,11 @@ def test_a_run_writes_its_files_and_the_metrics_of_the_best_epoch(setup: tuple[M
     assert len(history["train_loss"]) == len(history["val_loss"]) == 2 and all(v > 0 for v in history["train_loss"])
     metrics = json.loads((out / "metrics.json").read_text())
     assert metrics["epoch"] in (1, 2) and metrics["val_loss"] == min(history["val_loss"])
-    assert {"interior", "border", "vector", "loss_parts", "timing", "panoptic", "panoptic_tuned"} <= metrics.keys()
-    assert {"thresholds", "pq"} <= metrics["panoptic_tuned"].keys()
+    assert {"interior", "border", "vector", "loss_parts", "timing", "panoptic", "panoptic_tuned_weighted"} <= metrics.keys()
     weighted = metrics["panoptic_tuned_weighted"]
     assert {"thresholds", "tuned_on", "checked_on"} <= weighted.keys() and {"defaults", "tuned"} <= weighted["checked_on"].keys()
     kinds = {json.loads(line)["kind"] for line in (out / "perf.jsonl").read_text().splitlines()}
-    assert {"epoch", "sweep", "tune"} <= kinds
+    assert {"epoch", "tune"} <= kinds
 
 
 def test_a_run_learns_something(setup: tuple[MakeRun, Path], monkeypatch: pytest.MonkeyPatch) -> None:
