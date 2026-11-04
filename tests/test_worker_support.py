@@ -6,6 +6,7 @@ import torch
 from hot_worker import recipe
 from hot_worker.checkpoint import History, load_resume, save_epoch
 from hot_worker.config import Config, parse_args
+from hot_worker.data import load_windowed
 from hot_worker.hardware import gpu_stats, host_stats, memory_limit
 from hot_worker.runlog import RunLog
 from torch import nn
@@ -19,7 +20,7 @@ def test_the_defaults_of_the_command_line_are_those_of_the_config() -> None:
 
 def test_the_defaults_are_the_recipe_of_the_best_model() -> None:
     cfg = parse_args(["d"])
-    assert (recipe.LR_SCHEDULE, recipe.LEARNING_RATE, cfg.ignore, cfg.train_split) == ("cosine", 1e-3, True, "train+validation+test")
+    assert (recipe.LR_SCHEDULE, recipe.LEARNING_RATE, cfg.ignore, recipe.TRAIN_SPLIT) == ("cosine", 1e-3, True, "train")
     assert cfg.context == "LundAISociety/hot-building-segmentation-highres"
 
 
@@ -106,3 +107,10 @@ def test_every_flag_has_a_help_and_the_help_can_be_printed(capsys: pytest.Captur
     with pytest.raises(SystemExit) as stop:
         parse_args(["--help"])
     assert stop.value.code == 0 and "--max-angle" in capsys.readouterr().out
+
+
+def test_the_validation_and_test_splits_are_never_trained_on() -> None:
+    cfg = parse_args(["d"])
+    for split in ("validation", "test", "train+validation", "train+validation+test"):
+        with pytest.raises(ValueError, match="only the 'train' split"):
+            load_windowed(cfg, split)

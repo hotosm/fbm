@@ -256,17 +256,6 @@ def test_the_vectors_point_to_the_building_in_a_window_that_is_turned_or_mirrore
         assert vectors[:, pixel[0], pixel[1]] @ wanted > 0.9, (degrees, mirror, dx, dy)
 
 
-def test_the_training_split_can_join_the_splits_and_a_window_then_sees_across_them(tmp_path: Path) -> None:
-    x, y = TILE
-    write_tiles(tmp_path / "data", "train", [(1, x, y, solid((200, 0, 0)), [])])
-    write_tiles(tmp_path / "data", "validation", [(1, x + 1, y, solid((0, 200, 0)), [])])
-    write_tiles(tmp_path / "data", "test", [(1, x + 2, y, solid((0, 0, 200)), [])])
-    tiles = load_windowed(make_config(tmp_path), "train+validation+test")
-    assert len(tiles) == 3
-    assert load_windowed(make_config(tmp_path), "train").render(1, Window(x + 1.0, y + 0.5, 1.0), sharp=False).valid.mean() < 0.6
-    assert tiles.render(1, Window(x + 1.0, y + 0.5, 1.0), sharp=False).valid.min() == 1  # the next tile is of another split, and is there
-
-
 def test_several_context_folders_are_one_context(tmp_path: Path) -> None:
     x, y = TILE
     write_tiles(tmp_path / "data", "train", [(1, x + i, y, solid((200, 0, 0)), []) for i in range(2)])

@@ -28,7 +28,7 @@ EXPECTED_FILES = {
 
 
 def splits(cfg: Config) -> tuple[WindowedTiles, Tiles]:
-    train = load_windowed(cfg, cfg.train_split)
+    train = load_windowed(cfg, recipe.TRAIN_SPLIT)
     return train, training_sample(train, recipe.VAL_TILES, cfg.seed)
 
 
@@ -60,7 +60,7 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[MakeRun, Pat
     def make(**changes: Unpack[RunChanges]) -> tuple[Config, Networks, RunLog]:
         settings = Config(
             dataset=str(tmp_path / "data"), work=tmp_path / "work", out=out, img_size=SIZE, batch_size=4, procs=2,
-            device="cpu", epochs=2, train_split="train",
+            device="cpu", epochs=2,
             context=None, ignore=False,
         )  # fmt: skip
         cfg = replace(settings, **changes)

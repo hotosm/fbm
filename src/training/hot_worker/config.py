@@ -37,7 +37,6 @@ class Config:
     run_id: str = option("run", "the name of the run on the hub")
     out_repo: str | None = option(None, "hub repo (created private) that gets runs/<run-id>/ at the end")
     revision: str | None = option(None, "dataset tag or commit")
-    train_split: str = option("train+validation+test", "the splits to train on, joined with + (all of them: nothing is held out)")
     seed: int = option(0, "the weights, the shuffling and the augmentation draws; the GPU kernels are still not deterministic")
     epochs: int = option(15, "epochs")
     batch_size: int = option(32, "samples per step")

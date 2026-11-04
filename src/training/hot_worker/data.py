@@ -329,8 +329,10 @@ def training_sample(train: WindowedTiles, count: int, seed: int) -> Tiles:
 
 
 def load_windowed(cfg: Config, split: str) -> WindowedTiles:
-    """The split for training (`split` may join several with +, as `train+validation`): windows of cfg.shift, cfg.min_side, cfg.max_side and cfg.max_angle, with the loss weights of
+    """The split for training (only `recipe.TRAIN_SPLIT`: the validation and test splits are never trained on): windows of cfg.shift, cfg.min_side, cfg.max_side and cfg.max_angle, with the loss weights of
     the project weights of the dataset's manifest and the sharp images of cfg.context, when it is given."""
+    if split != recipe.TRAIN_SPLIT:
+        raise ValueError(f"only the {recipe.TRAIN_SPLIT!r} split is trained on, not {split!r}: validation and test are what the models are measured on")
     ds = _load(cfg, cfg.dataset, split, cfg.revision)
     weights = load_project_weights(cfg)
     context = (

@@ -91,7 +91,7 @@ class Decoder(nn.Module):
         dims = tuple(state[f"projections.{i}.weight"].shape[1] for i in range(sum(k.startswith("projections.") for k in state)))
         hidden = state["projections.0.weight"].shape[0]
         fine = state["stem1.0.weight"].shape[0] // 16  # c3 = 16 * fine
-        decoder = cls(dim=dims, hidden=hidden, fine=fine)
+        decoder = cls(dim=dims, hidden=hidden, fine=fine, out=state["head.weight"].shape[0])  # 4 maps, or 3 in the models that predict contact dams or a depth
         decoder.load_state_dict(state)
         return decoder
 
@@ -144,9 +144,9 @@ def _pretrained(name: str, attn_implementation: str | None) -> Backbone:
     return AutoModel.from_pretrained(name, dtype=torch.bfloat16, **extra)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # transformers does not type the model it builds
 
 
-def load_vit(device: torch.device, taps: tuple[int, ...] | None = None) -> Backbone:
-    """The frozen backbone in bf16; with `taps` it keeps only the blocks up to the last of them (a truncated ViT runs fewer blocks)."""
-    model = _pretrained(VIT, "sdpa")
+def load_vit(device: torch.device, taps: tuple[int, ...] | None = None, repo: str = VIT) -> Backbone:
+    """The frozen backbone in bf16 (the ViT-S/16 unless `repo` names another); with `taps` it keeps only the blocks up to the last of them (a truncated ViT runs fewer blocks)."""
+    model = _pretrained(repo, "sdpa")
     if taps is not None:
         model.model.layer = model.model.layer[: max(taps) + 1]
     return model.to(device).eval().requires_grad_(False)

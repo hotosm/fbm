@@ -36,7 +36,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Literal, NoReturn, TypedDict, overload
 
-from training.const import BUDGET, CLOUD, GPUS, IMAGE, MAX_HOURS, MIN_VCPU, POD_DISK_GB, SLOW_FRAC
+from training.const import BUDGET, CLOUD, CLOUDS, CUDA, GPUS, IMAGE, MAX_HOURS, MIN_DRIVER, MIN_VCPU, POD_DISK_GB, SLOW_FRAC
 from training.hot_worker import recipe as worker_recipe
 from training.hot_worker.config import VIT, Config, parse_args
 
@@ -59,7 +59,7 @@ A = Args()  # filled in place by main()
 EXTRA: list[str] = []  # the flags `ap` doesn't know, passed on to train_worker.py; filled by main()
 CFG: dict[str, JSON] = {}  # the worker's Config as a dict; filled by main()
 
-ap = argparse.ArgumentParser(description="train the building segmenter on an HF dataset on a RunPod GPU pod; flags it doesn't know are passed to train_worker.py (--revision, --train-split, --epochs, --context, --no-ignore, ...: see `python src/training/train_worker.py --help`)")
+ap = argparse.ArgumentParser(description="train the building segmenter on an HF dataset on a RunPod GPU pod; flags it doesn't know are passed to train_worker.py (--revision, --epochs, --context, --no-ignore, ...: see `python src/training/train_worker.py --help`)")
 ap.add_argument("dataset", nargs="?", help="HF dataset link or id in the pipeline.layout format (project_id, tile_x, tile_y, image, labels)")
 ap.add_argument("--out-repo", help="HF repo for the results (created private); results land in runs/<run>/")
 ap.add_argument("--resume-from", help="RunPod: an earlier run (trn-..., a folder in outputs/runpod) to continue from its last finished epoch: its out/resume.pt is copied to the pod. --epochs is the total, not the epochs added")
@@ -116,7 +116,7 @@ def preflight_hf(ds: str, token: str, cfg: Config) -> None:
         cols = set(features)
         want = ["project_id", "tile_x", "tile_y", "image", "labels"]  # pipeline.layout.SCHEMA
         if [c for c in want if c not in cols]: die(f"dataset columns {sorted(cols)} lack {[c for c in want if c not in cols]}: not the pipeline.layout format")
-        if missing := [s for s in cfg.train_split.split("+") if s not in have]: die(f"no {missing} split (has {sorted(have)}); set --train-split")
+        if worker_recipe.TRAIN_SPLIT not in have: die(f"no {worker_recipe.TRAIN_SPLIT!r} split (has {sorted(have)})")
         log(f"HF: columns ok, splits {sorted(have)}")
     except SystemExit: raise
     except Exception as e: log(f"HF: couldn't pre-check columns/splits ({type(e).__name__}); the worker will check after the download")
@@ -344,8 +344,8 @@ def pod_alive(pid: str) -> bool:  # False only when RunPod says the pod is gone;
     return not (code == 404 or (isinstance(pod, dict) and pod.get("desiredStatus") not in (None, "RUNNING")))
 
 def start_pod(body: Mapping[str, JSON]) -> Pod:
-    """a pod with an ssh port, in the community cloud, else or then in the secure one; one that gets no port in 6 min is deleted and replaced (up to three times). sets A.price"""
-    for cloud in (CLOUD, "SECURE", "SECURE"):
+    """a pod with an ssh port, in the clouds of CLOUDS (community only: the secure one costs 2.5x); one that gets no port in 6 min is deleted and replaced (up to three times). sets A.price"""
+    for cloud in CLOUDS:
         status = 0
         for vcpu in (MIN_VCPU, 12, 8):
             status, reply = rp("POST", "/pods", {**body, "cloudType": cloud, "minVCPUPerGPU": vcpu}, timeout=300)
@@ -376,6 +376,8 @@ def connect(pod: Pod, keydir: str, hours: float) -> tuple[Box, str]:
         time.sleep(10)
     else: raise RuntimeError("ssh never came up")
     gpu_line = box.ssh("nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader").stdout.strip(); log("GPU: " + gpu_line); mark("ssh_ready", gpu=gpu_line)
+    driver = gpu_line.rsplit(",", 1)[-1].strip().split(".")[0]
+    if not driver.isdigit() or int(driver) < MIN_DRIVER: raise RuntimeError(f"the pod's driver ({gpu_line}) is older than {MIN_DRIVER}, which the CUDA 12.8 wheels need: the pod is deleted, ask again")
     if box.ssh(POD_ENV + 'command -v runpodctl >/dev/null && test -n "$RUNPOD_POD_ID" -a -n "$RUNPOD_API_KEY"').returncode == 0:  # a timer on the pod itself, for the case that this process and its watchdog die (laptop off)
         box.ssh(POD_ENV + f'setsid nohup bash -c "sleep {int(hours * 3600 + 1800)}; runpodctl remove pod $RUNPOD_POD_ID" > /dev/null 2>&1 < /dev/null &')
         log(f"pod-side timer: the pod removes itself after {hours + .5:.1f} h at the latest")
@@ -425,7 +427,7 @@ def run_runpod(run: str, wargs_for: Callable[[float], list[str]], tok: str, outd
                                   start_new_session=True, stdin=subprocess.DEVNULL, stdout=open(outdir / "watchdog.log", "w"), stderr=subprocess.STDOUT)
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{keydir}/key", "-C", run], check=True)
         body: dict[str, JSON] = {"name": run, "imageName": IMAGE, "computeType": "GPU", "cloudType": CLOUD, "gpuTypeIds": list(GPUS), "gpuTypePriority": "custom", "gpuCount": 1, "containerDiskInGb": POD_DISK_GB, "volumeInGb": 0,
-                "minVCPUPerGPU": MIN_VCPU, "minRAMPerGPU": 16, "ports": ["22/tcp"], "supportPublicIp": True, "allowedCudaVersions": ["12.8", "12.9", "13.0"], "env": {"PUBLIC_KEY": (Path(keydir) / "key.pub").read_text().strip()}}
+                "minVCPUPerGPU": MIN_VCPU, "minRAMPerGPU": 16, "ports": ["22/tcp"], "supportPublicIp": True, **({"allowedCudaVersions": list(CUDA)} if CUDA else {}), "env": {"PUBLIC_KEY": (Path(keydir) / "key.pub").read_text().strip()}}
         if A.dry_run: log("dry run: POST /pods " + json.dumps({**body, "env": {"PUBLIC_KEY": "<per-run key>"}})); code = 0; return
         t0 = time.time(); log("creating the pod (billing starts when it runs)"); mark("create_pod")
         for _ in range(MAX_PODS):

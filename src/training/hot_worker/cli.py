@@ -32,7 +32,7 @@ def run(cfg: Config, log: RunLog) -> None:
     seed_everything(cfg.seed)  # before the decoder is created: its initial weights, and the augmentation draws on the GPU
     write_json(cfg.out / "config.json", asdict(cfg))
     write_json(cfg.out / "system.json", system_info(cfg, device))
-    train_tiles = load_windowed(cfg, cfg.train_split)  # before the ViT: a wrong dataset fails at once
+    train_tiles = load_windowed(cfg, recipe.TRAIN_SPLIT)  # before the ViT: a wrong dataset fails at once
     train(cfg, log, Networks.load(cfg, device), train_tiles, training_sample(train_tiles, recipe.VAL_TILES, cfg.seed))
 
 

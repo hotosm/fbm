@@ -31,6 +31,8 @@ LR_SCHEDULE: str = "cosine"  # constant, or cosine: a linear warmup to LEARNING_
 WARMUP_STEPS = 500  # optimizer steps of the warmup, from 1% of LEARNING_RATE up to it
 MIN_LR = 1e-5  # the learning rate at the last step of the cosine
 
+TRAIN_SPLIT = "train"
+
 # the validation that is logged after each epoch
 VAL_TILES = 2000  # training tiles whose loss and panoptic quality are logged: a fixed sample, drawn in proportion to the weights of their projects (every tile is trained on, so this measures fit, not generalisation)
 
