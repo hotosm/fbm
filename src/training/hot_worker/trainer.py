@@ -127,7 +127,7 @@ class Trainer:
         self.nets.decoder.load_state_dict(torch.load(out / "dinov3_decoder_best.pt", map_location=self.device))
         tune_at, check_at = draw_samples(len(self.train), TUNE_TILES, self.cfg.seed)
         thresholds, best, trail = tune_weighted(self._sample(tune_at), self.cfg.procs, self.log)
-        before, after = score_weighted(self._sample(check_at), [defaults(), thresholds], self.cfg.procs)
+        before, after = score_weighted(self._sample(check_at), [defaults(self.cfg.img_size), thresholds], self.cfg.procs)
         self.log.perf(
             kind="tune", s=round(time.time() - started, 1), evals=len(trail), pq=round(best["pq"], 4), checked_pq=round(after["pq"], 4)
         )

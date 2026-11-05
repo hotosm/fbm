@@ -63,3 +63,15 @@ def test_the_gate_changes_nothing_at_the_default_min_area() -> None:
     interior, boundary, vectors = two_touching_discs()
     off = Settings(small_max_interior=2.0)
     assert (instance_map(interior, boundary, vectors) == instance_map(interior, boundary, vectors, off)).all()
+
+
+def test_the_settings_in_px_scale_with_the_map_and_the_probabilities_do_not() -> None:
+    assert DEFAULT.scaled(512) == DEFAULT
+    half = DEFAULT.scaled(256)
+    assert (half.flow_steps, half.flow_min_px, half.min_instance_area, half.small_min_area) == (65, 3, 6, 12)
+    assert (half.footprint_interior, half.footprint_border, half.small_max_interior) == (0.83, 0.05, 0.98)
+
+
+def test_settings_tuned_for_256_px_maps_are_scaled_up_for_512_px_maps() -> None:
+    up = Settings(flow_steps=65, flow_min_px=3, min_instance_area=6, small_min_area=12).scaled(512, 256)
+    assert (up.flow_steps, up.flow_min_px, up.min_instance_area, up.small_min_area) == (130, 12, 24, 48)

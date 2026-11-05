@@ -20,7 +20,7 @@ from predictions.format import SIZE
 from predictions.geo import Vectorised
 from predictions.model import Instances, Prediction, PredictionModel, Work, register
 from predictions.models._common import Weights, fetch, git_commit, hf_hub_download
-from predictions.watersheds import WATERSHEDS, Watershed, kind_of, pool2
+from predictions.watersheds import WATERSHEDS, Vector, Watershed, kind_of, pool2
 
 
 def sidecar(weights: Weights, name: str) -> dict[str, Json]:
@@ -71,9 +71,14 @@ class ByDataset(PredictionModel):
         self.weights = weights
         self.card = sidecar(weights, "config.json")
         default = WATERSHEDS[kind_of(output_text(self.card))].from_pairs([])
+        size = _int(self.card, "img_size") or self.grid
+        if isinstance(default, Vector) and size != self.grid:
+            default = Vector(default.flow.scaled(size))  # the defaults, as for the model's own maps
         given = {k.strip().lower(): float(v) for k, v in (pair.split("=") for pair in pairs)}
         published = {k: v for k, v in published_settings(weights).items() if k in default.settings()}
-        self.watershed: Watershed = default.with_settings({**published, **given})
+        self.watershed: Watershed = default.with_settings({**published, **given})  # in px of the model's own maps, as the training's sweep gives them
+        if isinstance(self.watershed, Vector) and size != self.grid:  # the maps are enlarged to self.grid below, and so are the lengths and areas
+            self.watershed = Vector(self.watershed.flow.scaled(self.grid, size))
         self.channel_names = self.watershed.channel_names
         self.vector_work = (2, 3) if self.watershed.outputs == 4 else None  # `work` is the decoder's maps as they are
 

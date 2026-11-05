@@ -36,8 +36,10 @@ def draw_samples(tiles: int, count: int, seed: int) -> tuple[NDArray[np.intp], N
     return np.sort(order[:count]), np.sort(order[count : 2 * count])
 
 
-def defaults() -> Thresholds:
-    return {name: getattr(DEFAULT, name) for name in TUNABLE}
+def defaults(size: int) -> Thresholds:
+    """The settings the sweep starts from, for maps of `size` px."""
+    scaled = DEFAULT.scaled(size)
+    return {name: getattr(scaled, name) for name in TUNABLE}
 
 
 def tune_weighted(sample: Sample, procs: int, log: RunLog) -> tuple[Thresholds, Score, list[Trial]]:
@@ -47,7 +49,7 @@ def tune_weighted(sample: Sample, procs: int, log: RunLog) -> tuple[Thresholds, 
         def score(thresholds: Thresholds) -> Score:
             return weighted_score(pool, sample, thresholds)
 
-        return tune(score, defaults(), log, ROUNDS)
+        return tune(score, defaults(sample.maps.shape[-1]), log, ROUNDS)
 
 
 def score_weighted(sample: Sample, settings: Sequence[Thresholds], procs: int) -> list[Score]:
@@ -57,6 +59,6 @@ def score_weighted(sample: Sample, settings: Sequence[Thresholds], procs: int) -
 
 
 def weighted_score(pool: PanopticPool, sample: Sample, thresholds: Thresholds) -> Score:
-    watershed = replace(DEFAULT, **thresholds)
+    watershed = replace(DEFAULT.scaled(sample.maps.shape[-1]), **thresholds)
     counts = np.array(pool.map([(i, labels, xy, watershed) for i, (labels, xy) in enumerate(sample.labels)]), np.float64)
     return summary(sample.weights @ counts, len(sample.labels))

@@ -16,6 +16,8 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
+REFERENCE_GRID = 512  # px of the maps that the defaults are set for
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -33,6 +35,17 @@ class Settings:
     small_min_area: int = 50
     small_max_interior: float = 0.98
     small_ring_interior: float = 0.2
+
+    def scaled(self, grid: int, reference: int = REFERENCE_GRID) -> Self:
+        """The settings that are lengths or areas in px, set for maps of `reference` px (the 512 px of the earlier models), for a grid x grid map: the same distances on the ground."""
+        f = grid / reference
+        return replace(
+            self,
+            flow_steps=max(1, round(self.flow_steps * f)),
+            flow_min_px=max(1, round(self.flow_min_px * f * f)),
+            min_instance_area=max(1, round(self.min_instance_area * f * f)),
+            small_min_area=max(1, round(self.small_min_area * f * f)),
+        )
 
     @classmethod
     def from_pairs(cls, pairs: Iterable[str], base: Self | None = None) -> Self:
