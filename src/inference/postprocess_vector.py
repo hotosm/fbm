@@ -3,9 +3,7 @@
 The third and fourth maps are the x and y of a unit vector from each building pixel towards its building's centre (the
 point farthest from the outline), stored as (v + 1) / 2. Every building pixel follows the vectors for `flow_steps` steps,
 as in Cellpose; where at least `flow_min_px` pixels end close together is a building, and each pixel belongs to the
-building its path ends in. Self-contained (numpy and opencv), because the training worker is copied to the pod next to it. On 8-bit
-maps (value / 255) the instances are bit-identical to rust/src/instances.rs, which the browser runs (200/200 validation tiles),
-as long as the small-piece gate does nothing (`min_instance_area` <= `small_min_area`, as by default): the Rust has no gate.
+building its path ends in. Self-contained (numpy and opencv), because the training worker is copied to the pod next to it.
 """
 
 from collections.abc import Iterable
