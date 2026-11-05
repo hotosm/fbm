@@ -35,18 +35,18 @@ model trained on them learns those mistakes, and it cannot be fairly measured ag
 | `src/pipeline/steps` | the steps that propose changes: missing, shifted, rotated, ghost and wrongly split or merged labels |
 | `src/pipeline/review` | findings, votes, the scan, the compile and the benchmark |
 | `src/training` | training on a rented GPU (`train-model`) |
-| `src/predictions` | run models over a dataset and score them (`generate-predictions`, `score-predictions`) |
-| `src/inference` | predict buildings from a single image (`predict-hot`) |
-| `scripts` | one-off helpers (the web ONNX export, a loss analysis) |
-| `src/golden`, `create-golden-set` | a validation set whose labels a human corrected, and the editor for it |
-| `map-inspector` | the web app behind the visualization |
-| `rust` | the browser's port (wasm) of the postprocessing that turns model output into building polygons, which is Python (`src/inference/postprocess_vector.py`, `src/predictions/regular.py`) |
+| `src/predictions` | run models over a dataset and score them (`generate-predictions`, `score-predictions`), or over a single image (`generate-predictions image`) |
+| `src/inference` | the postprocessing that turns model output into building instances, shared by training and predictions |
+| `scripts` | the ONNX export of the model that `generate-predictions image` runs |
+| `create-golden-set` | the editor for the golden set, a validation set whose labels a human corrected |
+
+The web app behind the visualization is in the hot-map project.
 
 ## Try it
 
 ```bash
 uv sync
-uv run predict-hot image.tif     # -> image.geojson, the buildings with a score each
+uv run generate-predictions image image.tif     # -> image.geojson, the buildings with a score each
 ```
 
 Needs the ONNX model first; the command says how to make it when it is missing.
