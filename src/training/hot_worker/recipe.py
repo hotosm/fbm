@@ -10,8 +10,8 @@ DECODER_HIDDEN = 128  # channels of the trunk where the ViT's layers are fused: 
 DECODER_FINE = 2  # multiplier of the channels at 1/4, 1/2 and full size: 1 (the narrow decoder of the models before v0.4-lr-wide), 2 or 4
 
 # the targets (preprocess)
-BORDER_RADIUS = 2.0  # px; the border target falls from 1 on the outline to 0 this far away, on both sides
-INTERIOR_MARGIN = 1.0  # px; the interior target stops this far inside the outline
+BORDER_RADIUS = 1.0  # px (of 256; 2 at 512 px, the same width on the ground); the border target falls from 1 on the outline to 0 this far away, on both sides
+INTERIOR_MARGIN = 0.5  # px (of 256; 1 at 512 px); the interior target stops this far inside the outline
 
 # the areas of the dataset's ignore.parquet (data.load_ignore, preprocess.valid_mask)
 AREA_REACH = 8.0  # tile px (of 256); the weight of an area fades from w in the polygon to sqrt(w) this far around it, the reach of the audit's lifts

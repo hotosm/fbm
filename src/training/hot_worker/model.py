@@ -53,10 +53,10 @@ class Up(nn.Module):
 
 
 class Decoder(nn.Module):
-    """The four feature maps of the ViT (B, 4, 384, g, g) -> logits (B, 4, H, W).
+    """The four feature maps of the ViT (B, 4, DIM, g, g) -> logits (B, 4, H, W).
 
-    The ViT only sees 16 px patches, so the raw image joins at 1/4 and 1/2 of the output size. 1/2 is the native tile
-    resolution: a skip at full size would add nothing.
+    The ViT only sees 16 px patches, so the raw image joins at 1/4 and 1/2 of the output size. The output is the native
+    tile resolution: a skip at full size would add nothing.
     """
 
     def __init__(
@@ -96,7 +96,7 @@ class Decoder(nn.Module):
         return decoder
 
     def forward(self, features: Tensor | list[Tensor], size: tuple[int, int], image: Tensor) -> Tensor:
-        """`features` (B, taps, 384, g, g) or a list of (B, dim_i, g, g); `size` the (H, W) of the logits; `image` (B, 3, H, W), normalised."""
+        """`features` (B, taps, DIM, g, g) or a list of (B, dim_i, g, g); `size` the (H, W) of the logits; `image` (B, 3, H, W), normalised."""
         taps = features.unbind(1) if isinstance(features, Tensor) else features
         y = self.fusion_blocks[0](self.projections[0](taps[0]))
         for projection, block, tap in zip(self.projections[1:], self.fusion_blocks[1:], taps[1:], strict=True):
@@ -145,7 +145,7 @@ def _pretrained(name: str, attn_implementation: str | None) -> Backbone:
 
 
 def load_vit(device: torch.device, taps: tuple[int, ...] | None = None, repo: str = VIT) -> Backbone:
-    """The frozen backbone in bf16 (the ViT-S/16 unless `repo` names another); with `taps` it keeps only the blocks up to the last of them (a truncated ViT runs fewer blocks)."""
+    """The frozen backbone in bf16 (the ViT-L/16 unless `repo` names another); with `taps` it keeps only the blocks up to the last of them (a truncated ViT runs fewer blocks)."""
     model = _pretrained(repo, "sdpa")
     if taps is not None:
         model.model.layer = model.model.layer[: max(taps) + 1]

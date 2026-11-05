@@ -14,7 +14,7 @@ def test_decoder_parts_keep_the_names_of_the_hub_checkpoints() -> None:
 def test_decoder_output_has_one_map_per_output_at_full_size() -> None:
     decoder = Decoder().eval()
     with torch.no_grad():
-        logits = decoder(torch.randn(2, 4, 384, 4, 4), (64, 64), torch.randn(2, 3, 64, 64))
+        logits = decoder(torch.randn(2, 4, DIM, 4, 4), (64, 64), torch.randn(2, 3, 64, 64))
     assert logits.shape == (2, OUTPUTS, 64, 64)
 
 
@@ -107,7 +107,7 @@ def test_the_decoder_is_wide_and_its_width_can_be_read_back_from_the_weights() -
         Decoder(fine=fine).load_state_dict(state)  # strict: every key and shape matches
     assert wide.state_dict()["up1.conv.block.0.weight"].shape[0] // 64 == 2
     with torch.no_grad():
-        assert wide.eval()(torch.randn(1, 4, 384, 4, 4), (64, 64), torch.randn(1, 3, 64, 64)).shape == (1, OUTPUTS, 64, 64)
+        assert wide.eval()(torch.randn(1, 4, DIM, 4, 4), (64, 64), torch.randn(1, 3, 64, 64)).shape == (1, OUTPUTS, 64, 64)
 
 
 def test_a_decoder_of_any_width_is_rebuilt_from_its_weights() -> None:

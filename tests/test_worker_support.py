@@ -15,7 +15,7 @@ from torch import nn
 def test_the_defaults_of_the_command_line_are_those_of_the_config() -> None:
     cfg = parse_args(["some/dataset"])
     assert cfg == Config(dataset="some/dataset", procs=cfg.procs)
-    assert cfg.grid == 32 and cfg.torch_device.type in ("cpu", "cuda")
+    assert cfg.grid == 16 and cfg.torch_device.type in ("cpu", "cuda")
 
 
 def test_the_defaults_are_the_recipe_of_the_best_model() -> None:

@@ -1,7 +1,7 @@
 """The settings of one training run.
 
 Each field of `Config` is a flag of the command line (`shift` is `--shift`, `max_angle` is `--max-angle`), with its default and
-its help text written once, here. The defaults are the recipe of the best ViT-S model, v0.4.1-lr-wide: all splits, the sharp
+its help text written once, here. The defaults are the recipe of the best ViT-S model, v0.4.1-lr-wide, but with the ViT-L/16 at the native 256 px: all splits, the sharp
 images of the highres context and the ignore areas. The rest of the recipe, the numbers that are not flags (the learning rate and
 its schedule, the decoder's width, the loss weights, ...), is in `recipe.py`.
 A flag whose value may be none takes `none` (`--context none`); a yes/no flag has a `--no-` form (`--no-ignore`).
@@ -19,9 +19,9 @@ if TYPE_CHECKING:
     import torch
 
 PATCH = 16  # px of one token of the ViT
-VIT = "facebook/dinov3-vits16-pretrain-lvd1689m"  # gated: the HF token must have accepted the licence
-TAPS = (2, 5, 8, 11)  # the blocks of the ViT whose output goes to the decoder
-DIM = 384  # channels of the ViT
+VIT = "facebook/dinov3-vitl16-pretrain-lvd1689m"  # gated: the HF token must have accepted the licence
+TAPS = (5, 11, 17, 23)  # the blocks of the ViT whose output goes to the decoder
+DIM = 1024  # channels of the ViT
 
 
 def option[T](default: T, help: str) -> T:
@@ -40,7 +40,7 @@ class Config:
     seed: int = option(0, "the weights, the shuffling and the augmentation draws; the GPU kernels are still not deterministic")
     epochs: int = option(15, "epochs")
     batch_size: int = option(32, "samples per step")
-    img_size: int = option(512, "px; the size of the decoder's output and the targets (and of what the ViT sees, unless --vit-size)")
+    img_size: int = option(256, "px; the size of the image, the decoder's output and the targets (and of what the ViT sees, unless --vit-size). 256 is the native tile")
     vit_size: int = option(0, "px the ViT sees (a multiple of 16), the image resized from --img-size; 0 = --img-size. 384 = 0.56x the tokens of 512")
     context: str | None = option(
         "LundAISociety/hot-building-segmentation-highres",

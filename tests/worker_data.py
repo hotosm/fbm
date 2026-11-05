@@ -11,6 +11,7 @@ import pyarrow.parquet as pq
 import shapely
 import torch
 import torch.nn.functional as F
+from hot_worker.config import TAPS
 from hot_worker.model import DIM, REGISTERS, Layer, Layers
 from hot_worker.preprocess import Label, tile_lat, tile_lon
 from torch import nn
@@ -97,7 +98,7 @@ def write_split(folder: Path, split: str, tiles: int, project_id: int = 1) -> No
     rows: list[tuple[int, int, int, bytes, list[StoredLabel]]] = []
     for i in range(tiles):
         x, y = TILE[0] + i, TILE[1]
-        rows.append((project_id, x, y, jpeg(i), [label_box(4, 4, 28, 28, (x, y)), label_box(36, 36, 60, 60, (x, y))]))
+        rows.append((project_id, x, y, jpeg(i), [label_box(4.25, 4.25, 28.25, 28.25, (x, y)), label_box(36.25, 36.25, 60.25, 60.25, (x, y))]))  # off the pixel grid: an edge on it puts the first pixel centre inside exactly at the interior margin (0.5), and a rounding error decides
     write_tiles(folder, split, rows)
 
 
@@ -135,4 +136,4 @@ class FakeVit(nn.Module):
         pooled = F.adaptive_avg_pool2d(pixel_values.float(), self.grid).flatten(2).transpose(1, 2)  # (B, grid * grid, 3)
         tokens = self.project(pooled)
         special = torch.zeros(len(tokens), 1 + REGISTERS, DIM)  # the class token and the registers
-        return FakeHidden((torch.cat([special, tokens], 1),) * 13)
+        return FakeHidden((torch.cat([special, tokens], 1),) * (max(TAPS) + 2))
