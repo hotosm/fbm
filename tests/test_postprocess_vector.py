@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from inference.postprocess_vector import DEFAULT, Settings, gate, instance_map
+from inference.postprocess_vector import DEFAULT, KEEP_FEATURES, Settings, gate, instance_map, piece_features
 
 
 def two_touching_discs(size: int = 96, radius: int = 20) -> tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]]:
@@ -63,3 +63,32 @@ def test_the_gate_changes_nothing_at_the_default_min_area() -> None:
     interior, boundary, vectors = two_touching_discs()
     off = Settings(small_max_interior=2.0)
     assert (instance_map(interior, boundary, vectors) == instance_map(interior, boundary, vectors, off)).all()
+
+
+def test_the_keep_rule_is_off_by_default() -> None:
+    interior, boundary, vectors = two_touching_discs()
+    on_nothing = Settings(keep_max_area=10**6, keep_bias=1.0)  # keeps everything it looks at
+    assert (instance_map(interior, boundary, vectors) == instance_map(interior, boundary, vectors, on_nothing)).all()
+
+
+def test_the_keep_rule_drops_what_it_scores_below_zero() -> None:
+    interior, boundary, vectors = two_touching_discs()
+    assert instance_map(interior, boundary, vectors).max() == 2
+    drop_all = Settings(keep_max_area=10**6, keep_bias=-1.0)
+    assert instance_map(interior, boundary, vectors, drop_all).max() == 0
+    by_max = Settings(keep_max_area=10**6, keep_bias=-0.5, keep_max=1.0)  # kept when the highest interior probability is over 0.5
+    assert instance_map(interior, boundary, vectors, by_max).max() == 2
+
+
+def test_piece_features() -> None:
+    labels = np.zeros((8, 8), np.int32)
+    labels[2:4, 2:4] = 1
+    interior = np.where(labels > 0, 0.9, 0.1).astype(np.float32)
+    interior[2, 2] = 1.0
+    boundary = np.full((8, 8), 0.5, np.float32)
+    d = np.zeros((2, 8, 8), np.float32)
+    d[0] = 0.6
+    d[1] = 0.8
+    f = piece_features(labels, interior, boundary, d, np.array([1]))
+    assert f.shape == (1, len(KEEP_FEATURES))
+    assert np.allclose(f[0], [0.1, 1.0, 0.925, 1.0, 0.5])

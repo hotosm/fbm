@@ -31,6 +31,20 @@ class Settings:
     small_min_area: int = 50
     small_max_interior: float = 0.98
     small_ring_interior: float = 0.2
+    # the keep rule (a logistic regression that the training's sweep fits on training tiles, see hot_worker.tune.fit_keep_rule): an instance of
+    # min_instance_area up to keep_max_area px is kept only if keep_bias + the weights . piece_features (ring mean interior, highest
+    # interior, mean interior, mean vector length, mean perimeter) >= 0. keep_max_area 0 turns it off
+    keep_max_area: int = 0
+    keep_bias: float = 0.0
+    keep_ring: float = 0.0
+    keep_max: float = 0.0
+    keep_mean: float = 0.0
+    keep_vector: float = 0.0
+    keep_perimeter: float = 0.0
+
+    def keep_weights(self) -> NDArray[np.float64]:
+        """The keep rule's weights in the order of piece_features' columns."""
+        return np.array([self.keep_ring, self.keep_max, self.keep_mean, self.keep_vector, self.keep_perimeter])
 
     @classmethod
     def from_pairs(cls, pairs: Iterable[str], base: Self | None = None) -> Self:
@@ -95,9 +109,50 @@ def instance_map(interior: np.ndarray, boundary: np.ndarray, vectors: np.ndarray
     keep[0] = False
     if settings.small_max_interior <= 1:
         gate(out, interior, counts, keep, settings)
+    if settings.keep_max_area > 0:
+        doubtful = np.nonzero(keep & (counts < settings.keep_max_area))[0]
+        if len(doubtful):
+            features = piece_features(out, interior, np.asarray(boundary, np.float32), d, doubtful)
+            keep[doubtful] = settings.keep_bias + features @ settings.keep_weights() >= 0
     renumber = np.zeros(len(counts), np.int32)
     renumber[keep] = np.arange(1, int(keep.sum()) + 1)
     return renumber[out]
+
+
+KEEP_FEATURES = ("ring", "max", "mean", "vector", "perimeter")  # the columns of piece_features, and the keep_* weights of Settings
+
+
+def piece_features(labels: np.ndarray, interior: np.ndarray, boundary: np.ndarray, d: np.ndarray, ids: np.ndarray) -> NDArray[np.float64]:
+    """(len(ids), 5) features of the instances `ids` of `labels`, the columns of KEEP_FEATURES: the mean interior probability of the 8-connected
+    1 px outer ring (clipped to the map, other instances included; 0 without one), the highest and the mean interior probability, the mean
+    length of the vector (`d`, [2, H, W], in -1..1) and the mean perimeter probability inside the instance."""
+    h, w = labels.shape
+    out = np.zeros((len(ids), len(KEEP_FEATURES)))
+    ys, xs = np.nonzero(labels)  # the bounding box of each instance
+    of = labels[ys, xs]
+    top = int(labels.max()) + 1
+    y0, x0 = np.full(top, h), np.full(top, w)
+    y1, x1 = np.zeros(top, np.intp), np.zeros(top, np.intp)
+    np.minimum.at(y0, of, ys)
+    np.maximum.at(y1, of, ys)
+    np.minimum.at(x0, of, xs)
+    np.maximum.at(x1, of, xs)
+    length = np.sqrt(d[0].astype(np.float64) ** 2 + d[1].astype(np.float64) ** 2)
+    square = np.ones((3, 3), np.uint8)
+    for row, i in enumerate(ids):
+        a, b, c, e = max(y0[i] - 1, 0), min(y1[i] + 2, h), max(x0[i] - 1, 0), min(x1[i] + 2, w)  # grown by 1 px
+        me = labels[a:b, c:e] == i
+        around = (cv2.dilate(me.astype(np.uint8), square) > 0) & ~me
+        p = interior[a:b, c:e]
+        inside = p[me]
+        out[row] = (
+            float(p[around].mean()) if around.any() else 0.0,
+            float(inside.max()),
+            float(inside.mean()),
+            float(length[a:b, c:e][me].mean()),
+            float(boundary[a:b, c:e][me].mean()),
+        )
+    return out
 
 
 def gate(labels: np.ndarray, interior: np.ndarray, counts: np.ndarray, keep: np.ndarray, settings: Settings) -> None:

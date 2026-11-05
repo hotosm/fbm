@@ -28,10 +28,13 @@ from .tune import (
     Sample,
     defaults,
     draw_samples,
+    fit_keep_rule,
+    keep_pieces,
     score_weighted,
     tune_weighted,
+    with_keep_rule,
 )
-from .validate import Metrics, Validator
+from .validate import MIN_GAIN, Metrics, Validator
 from .weights import NEUTRAL
 
 EXIT_SLOW_HOST = 3  # also in train.py
@@ -126,8 +129,20 @@ class Trainer:
         started = time.time()
         self.nets.decoder.load_state_dict(torch.load(out / "dinov3_decoder_best.pt", map_location=self.device))
         tune_at, check_at = draw_samples(len(self.train), TUNE_TILES, self.cfg.seed)
-        thresholds, best, trail = tune_weighted(self._sample(tune_at), self.cfg.procs, self.log)
-        before, after = score_weighted(self._sample(check_at), [defaults(), thresholds], self.cfg.procs)
+        tune_sample = self._sample(tune_at)
+        thresholds, best, trail = tune_weighted(tune_sample, self.cfg.procs, self.log)
+        # the keep rule, fitted on the same tiles at the tuned settings; used if it also beats the tuned min area on the check tiles
+        rule, rule_best = fit_keep_rule(keep_pieces(tune_sample, thresholds, self.cfg.procs), tune_sample.weights)
+        del tune_sample
+        ruled = with_keep_rule(thresholds, rule)
+        before, after, after_rule = score_weighted(self._sample(check_at), [defaults(), thresholds, ruled], self.cfg.procs)
+        use_rule = rule.get("keep_max_area", 0) > 0 and after_rule["pq"] > after["pq"] + MIN_GAIN
+        self.log(
+            f"keep rule {rule}: PQ {rule_best['pq']:.4f} on the tune tiles; on the check tiles {after_rule['pq']:.4f} against"
+            f" {after['pq']:.4f} with min_instance_area {thresholds['min_instance_area']} -> {'used' if use_rule else 'not used'}"
+        )
+        if use_rule:
+            thresholds, best, after = ruled, rule_best, after_rule
         self.log.perf(
             kind="tune", s=round(time.time() - started, 1), evals=len(trail), pq=round(best["pq"], 4), checked_pq=round(after["pq"], 4)
         )
@@ -136,6 +151,7 @@ class Trainer:
             "thresholds": thresholds,
             "tuned_on": best,
             "checked_on": {"defaults": before, "tuned": after},
+            "keep_rule": {"rule": rule, "used": use_rule, "tuned_on": rule_best, "checked_on": after_rule},
         }
         write_json(out / "metrics.json", metrics)
         write_json(out / "pq_sweep_weighted.json", trail)

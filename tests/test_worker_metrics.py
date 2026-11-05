@@ -71,3 +71,17 @@ def test_the_pool_reads_uint8_maps_as_probabilities() -> None:
     with PanopticPool(maps, procs=1) as pool:
         (tp, fp, fn, _) = pool.map([(0, LABELS, TILE, DEFAULT)])[0]
     assert (tp, fp, fn) == (2, 0, 0)
+
+
+def test_tile_pieces_add_up_to_match_buildings() -> None:
+    from hot_worker.metrics import tile_pieces
+
+    maps = probabilities(LABELS)
+    whole = match_buildings(maps, LABELS, TILE, DEFAULT)
+    for below in (1, 10**6):  # every instance large, every instance small
+        pieces = tile_pieces(maps, LABELS, TILE, DEFAULT, below)
+        matched = int((pieces.ious > 0).sum())
+        tp, fp, fn, iou_sum = pieces.large
+        assert (tp + matched, fp + len(pieces.ious) - matched, fn - matched) == whole[:3]
+        assert np.isclose(iou_sum + pieces.ious.sum(), whole[3])
+        assert pieces.features.shape == (len(pieces.ious), 5)

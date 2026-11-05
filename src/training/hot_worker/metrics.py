@@ -7,9 +7,10 @@ pick the best epoch. The watershed is CPU work, so it runs on a pool of processe
 
 import multiprocessing
 from collections.abc import Sequence
+from dataclasses import replace
 from multiprocessing.pool import AsyncResult
 from types import TracebackType
-from typing import Self
+from typing import NamedTuple, Self
 
 import cv2
 import numpy as np
@@ -17,7 +18,7 @@ import rasterio.features
 import shapely
 import torch
 from numpy.typing import NDArray
-from postprocess_vector import Settings, instance_map
+from postprocess_vector import Settings, instance_map, piece_features
 from shapely.strtree import STRtree
 from torch import Tensor
 
@@ -84,18 +85,20 @@ def summary(counts: NDArray[np.float64], tiles: int) -> dict[str, float]:
     }
 
 
-def match_buildings(maps: NDArray[np.float32], labels: Sequence[Label], tile_xy: TileXY, settings: Settings) -> TileCounts:
-    """Instances from the predicted maps (4, S, S) in [0, 1], matched one to one with the labelled buildings at IoU > 0.5."""
-    instances = instance_map(maps[0], maps[1], maps[2:4], settings)
+def matched_instances(
+    instances: NDArray[np.int32], labels: Sequence[Label], tile_xy: TileXY
+) -> tuple[NDArray[np.int32], NDArray[np.float64], int]:
+    """The ids of the instances, the IoU of each with the labelled building it matches one to one at IoU > 0.5 (0 for none), and the
+    number of labelled buildings. Disjoint instances cannot both pass IoU 0.5 with one building, so whether an instance matches does
+    not depend on the others: dropping instances only drops their own matches."""
     parts: dict[int, list[shapely.Geometry]] = {}
     for geometry, value in rasterio.features.shapes(instances, mask=instances > 0):
         parts.setdefault(int(value), []).append(shapely.geometry.shape(geometry))
-    predicted = [shapely.union_all(p) for p in parts.values()]
-    wanted = pixel_polygons(labels, tile_xy, maps.shape[-1])
+    wanted = pixel_polygons(labels, tile_xy, instances.shape[-1])
     tree = STRtree(wanted)
     used: set[int] = set()
-    matched, iou_sum = 0, 0.0
-    for building in predicted:
+    ious = np.zeros(len(parts))
+    for k, building in enumerate(shapely.union_all(p) for p in parts.values()):
         for j in map(int, tree.query(building)):
             if j in used:
                 continue
@@ -103,10 +106,36 @@ def match_buildings(maps: NDArray[np.float32], labels: Sequence[Label], tile_xy:
             iou = overlap / (building.area + wanted[j].area - overlap)
             if iou > 0.5:
                 used.add(j)
-                matched += 1
-                iou_sum += iou
+                ious[k] = iou
                 break
-    return matched, len(predicted) - matched, len(wanted) - matched, iou_sum
+    return np.array(list(parts), np.int32), ious, len(wanted)
+
+
+def match_buildings(maps: NDArray[np.float32], labels: Sequence[Label], tile_xy: TileXY, settings: Settings) -> TileCounts:
+    """Instances from the predicted maps (4, S, S) in [0, 1], matched one to one with the labelled buildings at IoU > 0.5."""
+    _, ious, wanted = matched_instances(instance_map(maps[0], maps[1], maps[2:4], settings), labels, tile_xy)
+    matched = int((ious > 0).sum())
+    return matched, len(ious) - matched, wanted - matched, float(ious.sum())
+
+
+class Pieces(NamedTuple):
+    """A tile's instances split at a size: the counts of the large ones (TileCounts, the false negatives counting every labelled building
+    that no large one matches), and of each small one its piece_features and its IoU with the building it matches (0 for none)."""
+
+    large: TileCounts
+    features: NDArray[np.float64]  # (small instances, len(KEEP_FEATURES))
+    ious: NDArray[np.float64]  # (small instances,)
+
+
+def tile_pieces(maps: NDArray[np.float32], labels: Sequence[Label], tile_xy: TileXY, settings: Settings, below: int) -> Pieces:
+    """The instances of `settings` (with the keep rule off) split at `below` px, for fitting the keep rule."""
+    instances = instance_map(maps[0], maps[1], maps[2:4], replace(settings, keep_max_area=0))
+    ids, ious, wanted = matched_instances(instances, labels, tile_xy)
+    small = np.bincount(instances.ravel(), minlength=int(ids.max(initial=0)) + 1)[ids] < below
+    big = ious[~small]
+    matched = int((big > 0).sum())
+    features = piece_features(instances, maps[0], maps[1], maps[2:4] * 2 - 1, ids[small])
+    return Pieces((matched, len(big) - matched, wanted - matched, float(big.sum())), features, ious[small])
 
 
 _maps: Maps | None = None  # the maps the workers of a pool read; set before the pool forks, so they share its memory
@@ -128,6 +157,13 @@ def _score(job: Job) -> TileCounts:
         tile_xy,
         settings,
     )
+
+
+def _pieces(job: tuple[int, Sequence[Label], TileXY, Settings, int]) -> Pieces:
+    index, labels, tile_xy, settings, below = job
+    assert _maps is not None
+    maps = _maps[index]
+    return tile_pieces(maps if maps.dtype == np.float32 else maps.astype(np.float32) / 255, labels, tile_xy, settings, below)
 
 
 def _init_worker() -> None:
@@ -152,6 +188,10 @@ class PanopticPool:
 
     def map(self, jobs: Sequence[Job]) -> list[TileCounts]:
         return self._pool.map(_score, jobs, chunksize=4)
+
+    def pieces(self, jobs: Sequence[tuple[int, Sequence[Label], TileXY, Settings, int]]) -> list[Pieces]:
+        """`tile_pieces` of each job: the index of the tile's maps, its labels, its coordinates, the settings, the size that splits."""
+        return self._pool.map(_pieces, jobs, chunksize=4)
 
     def __enter__(self) -> Self:
         return self
