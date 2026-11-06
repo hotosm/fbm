@@ -1,7 +1,9 @@
 import torch
 from hot_worker.augment import Augment
+from hot_worker.config import STAGE_DIMS
 from hot_worker.loss import Loss
-from hot_worker.model import DIM, OUTPUTS, Decoder
+from hot_worker.model import DIM, OUTPUTS, Decoder, encode_stages
+from transformers import DINOv3ConvNextConfig, DINOv3ConvNextModel
 
 # the keys of the checkpoints on the hub (dinov3-building-segmenter-by-dataset): the decoder's parts must keep these names
 CHECKPOINT_PARTS = {"projections", "fusion_blocks", "trunk", "up1", "up2", "final_up", "head", "stem1", "stem2", "merge1", "merge2"}
@@ -116,3 +118,38 @@ def test_a_decoder_of_any_width_is_rebuilt_from_its_weights() -> None:
         again = Decoder.from_state(decoder.state_dict()).eval()  # strict: every key and shape matches
         assert again.projections[0].weight.shape == decoder.projections[0].weight.shape
         assert sum(p.numel() for p in again.parameters()) == sum(p.numel() for p in decoder.parameters())
+
+
+def stages(batch: int, size: int) -> list[torch.Tensor]:
+    """Maps of the shapes of a ConvNeXt-L's stages for an image of `size` px, the deepest first."""
+    return [torch.randn(batch, dim, size // stride, size // stride) for dim, stride in zip(STAGE_DIMS, (32, 16, 8, 4), strict=True)]
+
+
+def test_the_decoder_fuses_maps_of_different_sizes_and_channels() -> None:
+    decoder = Decoder(dim=STAGE_DIMS, normalise=True).eval()
+    with torch.no_grad():
+        assert decoder(stages(2, 64), (64, 64), torch.randn(2, 3, 64, 64)).shape == (2, OUTPUTS, 64, 64)
+
+
+def test_the_normalised_inputs_are_in_the_weights_and_the_decoder_is_rebuilt_with_them() -> None:
+    decoder = Decoder(dim=STAGE_DIMS, normalise=True)
+    decoder.train()(stages(4, 64), (64, 64), torch.randn(4, 3, 64, 64))  # the statistics are collected in training
+    state = decoder.state_dict()
+    assert {"input_norms.0.running_mean", "input_norms.3.running_var"} <= state.keys() and not any(k.endswith("input_norms.0.weight") for k in state)
+    again = Decoder.from_state(state)
+    assert [again.state_dict()[f"projections.{i}.weight"].shape[1] for i in range(4)] == list(STAGE_DIMS)
+    assert torch.equal(again.state_dict()["input_norms.0.running_mean"], state["input_norms.0.running_mean"])
+    assert not torch.equal(state["input_norms.0.running_mean"], torch.zeros(STAGE_DIMS[0]))  # and they are not the initial ones
+
+
+def test_a_decoder_without_normalised_inputs_has_no_extra_weights() -> None:
+    assert not any(key.startswith("input_norms") for key in Decoder().state_dict())  # the checkpoints on the hub load unchanged
+    assert Decoder.from_state(Decoder(dim=1024).state_dict()).input_norms[0].__class__ is torch.nn.Identity
+
+
+def test_a_convnext_gives_its_four_stages_deepest_first() -> None:
+    """The contract of transformers that `encode_stages` relies on: the image in front of the stages, which come at 1/4 .. 1/32."""
+    config = DINOv3ConvNextConfig(hidden_sizes=[8, 16, 32, 64], depths=[1, 1, 1, 1])
+    net = DINOv3ConvNextModel(config).eval().bfloat16()
+    maps = encode_stages(net, torch.randn(2, 3, 64, 64))  # pyright: ignore[reportArgumentType]  # the Protocol of the ones that are used
+    assert [tuple(m.shape) for m in maps] == [(2, 64, 2, 2), (2, 32, 4, 4), (2, 16, 8, 8), (2, 8, 16, 16)]

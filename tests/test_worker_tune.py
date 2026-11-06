@@ -59,7 +59,7 @@ def test_the_logistic_fit_separates_two_clouds() -> None:
 
 def test_the_keep_rule_keeps_the_pieces_that_match() -> None:
     from hot_worker.metrics import Pieces
-    from hot_worker.tune import KEEP_BELOW, fit_keep_rule, keep_score
+    from hot_worker.tune import fit_keep_rule, keep_below, keep_score
 
     rng = np.random.default_rng(0)
     pieces = []
@@ -67,8 +67,8 @@ def test_the_keep_rule_keeps_the_pieces_that_match() -> None:
         f = rng.uniform(0, 1, (6, 5))
         pieces.append(Pieces((3, 1, 2, 2.4), f, np.where(f[:, 1] > 0.5, 0.7, 0.0)))
     weights = np.ones(len(pieces))
-    rule, score = fit_keep_rule(pieces, weights)
-    assert rule["keep_max_area"] == KEEP_BELOW
+    rule, score = fit_keep_rule(pieces, weights, keep_below(256))
+    assert rule["keep_max_area"] == keep_below(256) == 150  # a quarter of the area of the 512 px maps' 600
     keep_all = keep_score(pieces, weights, [np.ones(6, bool) for _ in pieces])
     keep_none = keep_score(pieces, weights, [np.zeros(6, bool) for _ in pieces])
     assert score["pq"] > max(keep_all["pq"], keep_none["pq"])

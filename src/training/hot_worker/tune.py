@@ -12,7 +12,7 @@ from typing import NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
-from postprocess_vector import DEFAULT, KEEP_FEATURES, TUNABLE
+from postprocess_vector import DEFAULT, KEEP_FEATURES, REFERENCE_GRID, TUNABLE
 
 from .metrics import PanopticPool, Pieces, summary
 from .preprocess import Label, TileXY
@@ -36,8 +36,10 @@ def draw_samples(tiles: int, count: int, seed: int) -> tuple[NDArray[np.intp], N
     return np.sort(order[:count]), np.sort(order[count : 2 * count])
 
 
-def defaults() -> Thresholds:
-    return {name: getattr(DEFAULT, name) for name in TUNABLE}
+def defaults(size: int) -> Thresholds:
+    """The settings the sweep starts from, for maps of `size` px."""
+    scaled = DEFAULT.scaled(size)
+    return {name: getattr(scaled, name) for name in TUNABLE}
 
 
 def tune_weighted(sample: Sample, procs: int, log: RunLog) -> tuple[Thresholds, Score, list[Trial]]:
@@ -47,7 +49,7 @@ def tune_weighted(sample: Sample, procs: int, log: RunLog) -> tuple[Thresholds, 
         def score(thresholds: Thresholds) -> Score:
             return weighted_score(pool, sample, thresholds)
 
-        return tune(score, defaults(), log, ROUNDS)
+        return tune(score, defaults(sample.maps.shape[-1]), log, ROUNDS)
 
 
 def score_weighted(sample: Sample, settings: Sequence[Thresholds], procs: int) -> list[Score]:
@@ -57,23 +59,30 @@ def score_weighted(sample: Sample, settings: Sequence[Thresholds], procs: int) -
 
 
 def weighted_score(pool: PanopticPool, sample: Sample, thresholds: Thresholds) -> Score:
-    watershed = replace(DEFAULT, **thresholds)
+    watershed = replace(DEFAULT.scaled(sample.maps.shape[-1]), **thresholds)
     counts = np.array(pool.map([(i, labels, xy, watershed) for i, (labels, xy) in enumerate(sample.labels)]), np.float64)
     return summary(sample.weights @ counts, len(sample.labels))
 
 
 # ---------------------------------------------------------------- the keep rule
 
-KEEP_BELOW = 600  # px: instances smaller than this are kept or dropped by the keep rule (the larger ones are always kept)
+KEEP_BELOW = 600  # px of a 512 px map: instances smaller than this are kept or dropped by the keep rule (the larger ones are always kept)
 KEEP_L2 = 1e-2  # the ridge on the standardised weights of the logistic regression
 KEEP_CUTS = np.round(np.arange(0.05, 0.96, 0.01), 2)  # probabilities tried as the cut between dropping and keeping
 
 
+def keep_below(size: int) -> int:
+    """KEEP_BELOW for maps of `size` px: the same area on the ground."""
+    return round(KEEP_BELOW * (size / REFERENCE_GRID) ** 2)
+
+
 def keep_pieces(sample: Sample, thresholds: Thresholds, procs: int) -> list[Pieces]:
-    """Each tile's instances at `thresholds` with min_instance_area at its default (no gate), split at KEEP_BELOW."""
-    settings = replace(DEFAULT, **{**thresholds, "min_instance_area": DEFAULT.min_instance_area})
+    """Each tile's instances at `thresholds` with min_instance_area at its default (no gate), split at `keep_below`."""
+    size = sample.maps.shape[-1]
+    default = DEFAULT.scaled(size)
+    settings = replace(default, **{**thresholds, "min_instance_area": default.min_instance_area})
     with PanopticPool(sample.maps, procs) as pool:
-        return pool.pieces([(i, labels, xy, settings, KEEP_BELOW) for i, (labels, xy) in enumerate(sample.labels)])
+        return pool.pieces([(i, labels, xy, settings, keep_below(size)) for i, (labels, xy) in enumerate(sample.labels)])
 
 
 def keep_score(pieces: Sequence[Pieces], weights: NDArray[np.float64], keep: Sequence[NDArray[np.bool_]]) -> Score:
@@ -103,9 +112,9 @@ def fit_logistic(x: NDArray[np.float64], y: NDArray[np.float64], weights: NDArra
     return float(beta[0] - w @ mean), w
 
 
-def fit_keep_rule(pieces: Sequence[Pieces], weights: NDArray[np.float64]) -> tuple[Thresholds, Score]:
+def fit_keep_rule(pieces: Sequence[Pieces], weights: NDArray[np.float64], below: int) -> tuple[Thresholds, Score]:
     """The keep rule fitted to the small instances of a sample (does an instance match a labelled building?), with the cut that gives the
-    best weighted panoptic quality on the same sample: the keep_* settings, and that score."""
+    best weighted panoptic quality on the same sample: the keep_* settings (for instances under `below` px), and that score."""
     x = np.vstack([tile.features for tile in pieces])
     y = np.concatenate([tile.ious > 0 for tile in pieces]).astype(np.float64)
     w = np.concatenate([np.full(len(tile.ious), weight) for tile, weight in zip(pieces, weights, strict=True)])
@@ -119,11 +128,11 @@ def fit_keep_rule(pieces: Sequence[Pieces], weights: NDArray[np.float64]) -> tup
         if best is None or score["pq"] > best[0]["pq"]:
             best = (score, shifted)
     assert best is not None
-    rule: Thresholds = {"keep_max_area": KEEP_BELOW, "keep_bias": round(best[1], 4)}
+    rule: Thresholds = {"keep_max_area": below, "keep_bias": round(best[1], 4)}
     rule.update({f"keep_{name}": round(float(c), 4) for name, c in zip(KEEP_FEATURES, coef, strict=True)})
     return rule, best[0]
 
 
-def with_keep_rule(thresholds: Thresholds, rule: Thresholds) -> Thresholds:
-    """`thresholds` with the keep rule in place of the min area (back at its default, where the gate does nothing)."""
-    return {**thresholds, "min_instance_area": DEFAULT.min_instance_area, **rule}
+def with_keep_rule(thresholds: Thresholds, rule: Thresholds, size: int) -> Thresholds:
+    """`thresholds` for maps of `size` px with the keep rule in place of the min area (back at its default, where the gate does nothing)."""
+    return {**thresholds, "min_instance_area": DEFAULT.scaled(size).min_instance_area, **rule}

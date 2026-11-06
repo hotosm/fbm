@@ -92,3 +92,17 @@ def test_piece_features() -> None:
     f = piece_features(labels, interior, boundary, d, np.array([1]))
     assert f.shape == (1, len(KEEP_FEATURES))
     assert np.allclose(f[0], [0.1, 1.0, 0.925, 1.0, 0.5])
+
+
+def test_the_settings_in_px_scale_with_the_map_and_the_probabilities_do_not() -> None:
+    assert DEFAULT.scaled(512) == DEFAULT
+    half = DEFAULT.scaled(256)
+    assert (half.flow_steps, half.flow_min_px, half.min_instance_area, half.small_min_area) == (65, 3, 6, 12)
+    assert (half.footprint_interior, half.footprint_border, half.small_max_interior) == (0.83, 0.05, 0.98)
+    assert half.keep_max_area == 0  # off stays off
+    assert Settings(keep_max_area=600).scaled(256).keep_max_area == 150
+
+
+def test_settings_tuned_for_256_px_maps_are_scaled_up_for_512_px_maps() -> None:
+    up = Settings(flow_steps=65, flow_min_px=3, min_instance_area=6, small_min_area=12, keep_max_area=150).scaled(512, 256)
+    assert (up.flow_steps, up.flow_min_px, up.min_instance_area, up.small_min_area, up.keep_max_area) == (130, 12, 24, 48, 600)

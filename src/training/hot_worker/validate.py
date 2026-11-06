@@ -35,7 +35,8 @@ type Trial = dict[str, float | Thresholds]  # a setting tried in a sweep (th) an
 SWEEP_ROUNDS = 2
 SWEEP_STEPS = (-0.2, -0.1, -0.05, 0.05, 0.1, 0.2)
 MIN_GAIN = 1e-4  # panoptic quality that a change has to add to be kept
-# settings searched over a range instead of moved by SWEEP_STEPS: the min area (with the gate under it) is 25 by default and was 300 for v1.0
+# settings searched over a range instead of moved by SWEEP_STEPS: the min area (with the gate under it) is 25 by default and was 300 for v1.0,
+# at 512 px; the upper end is far above what a 256 px model needs (a quarter of it), which costs nothing: the search only goes as far as the score gains
 SEARCHED: dict[str, tuple[int, int]] = {"min_instance_area": (1, 2000)}
 SEARCH_RATIO = 1.1  # the search stops when the best value's neighbours tried are within this factor of each other
 
@@ -172,6 +173,7 @@ class Validator:
         pq_tiles = len(tiles)
         if self._maps is None or len(self._maps) != pq_tiles:
             self._maps = shared_array(np.float32, (pq_tiles, OUTPUTS, self.cfg.img_size, self.cfg.img_size))
+        watershed = DEFAULT.scaled(self.cfg.img_size)
         pixels = PixelMetrics()
         loss_sum, parts_sum, seen = 0.0, torch.zeros(3), 0
         pending: list[AsyncResult[list[TileCounts]]] = []
@@ -183,7 +185,7 @@ class Validator:
                 scored = min(len(target), pq_tiles - seen)
                 if scored > 0:  # the batches follow the split in order, so this one starts at tile `seen`
                     self._maps[seen : seen + scored] = torch.sigmoid(logits[:scored]).cpu().numpy()
-                    jobs = [(seen + i, labels, xy, DEFAULT) for i, (labels, xy) in enumerate(tiles.labels_of(seen, scored))]
+                    jobs = [(seen + i, labels, xy, watershed) for i, (labels, xy) in enumerate(tiles.labels_of(seen, scored))]
                     pending.append(pool.submit(jobs))
                 parts = self.loss.parts(logits, target)
                 loss_sum += self.loss.weighted(parts).item() * len(target)

@@ -29,6 +29,7 @@ from .tune import (
     defaults,
     draw_samples,
     fit_keep_rule,
+    keep_below,
     keep_pieces,
     score_weighted,
     tune_weighted,
@@ -132,10 +133,10 @@ class Trainer:
         tune_sample = self._sample(tune_at)
         thresholds, best, trail = tune_weighted(tune_sample, self.cfg.procs, self.log)
         # the keep rule, fitted on the same tiles at the tuned settings; used if it also beats the tuned min area on the check tiles
-        rule, rule_best = fit_keep_rule(keep_pieces(tune_sample, thresholds, self.cfg.procs), tune_sample.weights)
+        rule, rule_best = fit_keep_rule(keep_pieces(tune_sample, thresholds, self.cfg.procs), tune_sample.weights, keep_below(self.cfg.img_size))
         del tune_sample
-        ruled = with_keep_rule(thresholds, rule)
-        before, after, after_rule = score_weighted(self._sample(check_at), [defaults(), thresholds, ruled], self.cfg.procs)
+        ruled = with_keep_rule(thresholds, rule, self.cfg.img_size)
+        before, after, after_rule = score_weighted(self._sample(check_at), [defaults(self.cfg.img_size), thresholds, ruled], self.cfg.procs)
         use_rule = rule.get("keep_max_area", 0) > 0 and after_rule["pq"] > after["pq"] + MIN_GAIN
         self.log(
             f"keep rule {rule}: PQ {rule_best['pq']:.4f} on the tune tiles; on the check tiles {after_rule['pq']:.4f} against"

@@ -1,4 +1,5 @@
-"""The frozen DINOv3 encoder, the decoder that is trained on its features, and the compiled forward pass.
+"""The frozen DINOv3 encoder (a ConvNeXt; the ViT of the earlier models is still here for the prediction code), the decoder that is
+trained on its features, and the compiled forward pass.
 
 The names of the decoder's parts are the keys of the checkpoints on the hub, so they must not change.
 """
@@ -11,13 +12,13 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from . import recipe
-from .config import DIM, TAPS, Config
+from .config import DIM, ENCODER, STAGE_DIMS, TAPS, Config
 from .config import VIT as VIT  # noqa: PLC0414  (re-exported: the prediction code reads it from here)
 
 MEAN, STD = (
     (0.485, 0.456, 0.406),
     (0.229, 0.224, 0.225),
-)  # ImageNet, which the ViT was trained with
+)  # ImageNet, which the encoders were trained with
 REGISTERS = 4  # tokens after the class token that are no patches
 OUTPUTS = 4  # maps the decoder predicts: interior, border, and the x and y of the vector
 
@@ -52,10 +53,20 @@ class Up(nn.Module):
         return self.conv(F.interpolate(x, size=size, mode="bilinear", align_corners=False))
 
 
-class Decoder(nn.Module):
-    """The four feature maps of the ViT (B, 4, 384, g, g) -> logits (B, 4, H, W).
+def _resized(y: Tensor, like: Tensor) -> Tensor:
+    """`y` at the size of the maps `like`, bilinear (itself when it already has that size)."""
+    if y.shape[-2:] == like.shape[-2:]:
+        return y
+    return F.interpolate(y, size=like.shape[-2:], mode="bilinear", align_corners=False)
 
-    The ViT only sees 16 px patches, so the raw image joins at 1/4 and 1/2 of the output size. 1/2 is the native tile
+
+class Decoder(nn.Module):
+    """The four feature maps of the encoder -> logits (B, 4, H, W): a ViT's (B, 4, 384, g, g), all of one size, or a ConvNeXt's list of
+    maps of different sizes and channels.
+
+    The maps are fused in the order they come in, each added to the fused ones so far enlarged to its size: a ViT's from the shallowest
+    block, a ConvNeXt's from the deepest stage, so that the trunk works at the size of the finest stage (1/4). The raw image still joins
+    at 1/4 and 1/2 of the output size, for the detail that a patch or a stage's stride loses. The output is the native tile
     resolution: a skip at full size would add nothing.
     """
 
@@ -66,13 +77,17 @@ class Decoder(nn.Module):
         taps: int = len(TAPS),
         out: int = OUTPUTS,
         fine: int = recipe.DECODER_FINE,
+        normalise: bool = False,
     ) -> None:
         """`fine` multiplies the channels of the stages at 1/4, 1/2 and full size: 2 since v0.4-lr-wide (2.93M parameters), 1 in
         the models before it (2.25M), which the prediction code still loads. `hidden` is the width of the trunk that fuses the
-        ViT's layers: 128 in every published model except two experiment runs. `from_state` reads both back from the weights."""
+        encoder's maps: 128 in every published model except two experiment runs. `normalise` puts a BatchNorm without parameters in
+        front of each map's projection: a ViT's maps come out of its LayerNorm, a ConvNeXt's do not, and one channel of its 1/16 stage
+        is some 100 times the others. `from_state` reads all three back from the weights."""
         super().__init__()
         c1, c2, c3 = 64 * fine, 32 * fine, 16 * fine
         dims = (dim,) * taps if isinstance(dim, int) else tuple(dim)
+        self.input_norms = nn.ModuleList(nn.BatchNorm2d(d, affine=False) if normalise else nn.Identity() for d in dims)  # no weights in the models without it
         self.projections = nn.ModuleList(nn.Conv2d(d, hidden, 1, bias=False) for d in dims)
         self.fusion_blocks = nn.ModuleList(ConvBlock(hidden, hidden) for _ in dims)  # a block after each tap
         self.trunk = nn.Sequential(ConvBlock(hidden, hidden), ConvBlock(hidden, hidden))
@@ -87,20 +102,22 @@ class Decoder(nn.Module):
 
     @classmethod
     def from_state(cls, state: dict[str, Tensor]) -> "Decoder":
-        """A decoder of the widths of `state` (each tap's channels, the trunk's, and `fine`), with the weights loaded."""
+        """A decoder of the widths of `state` (each tap's channels, the trunk's, and `fine`, and whether it normalises its inputs), with the weights loaded."""
         dims = tuple(state[f"projections.{i}.weight"].shape[1] for i in range(sum(k.startswith("projections.") for k in state)))
         hidden = state["projections.0.weight"].shape[0]
         fine = state["stem1.0.weight"].shape[0] // 16  # c3 = 16 * fine
-        decoder = cls(dim=dims, hidden=hidden, fine=fine, out=state["head.weight"].shape[0])  # 4 maps, or 3 in the models that predict contact dams or a depth
+        normalise = "input_norms.0.running_mean" in state
+        decoder = cls(dim=dims, hidden=hidden, fine=fine, out=state["head.weight"].shape[0], normalise=normalise)  # 4 maps, or 3 in the models that predict contact dams or a depth
         decoder.load_state_dict(state)
         return decoder
 
     def forward(self, features: Tensor | list[Tensor], size: tuple[int, int], image: Tensor) -> Tensor:
-        """`features` (B, taps, 384, g, g) or a list of (B, dim_i, g, g); `size` the (H, W) of the logits; `image` (B, 3, H, W), normalised."""
+        """`features` (B, taps, 384, g, g) or a list of (B, dim_i, g_i, g_i); `size` the (H, W) of the logits; `image` (B, 3, H, W), normalised."""
         taps = features.unbind(1) if isinstance(features, Tensor) else features
-        y = self.fusion_blocks[0](self.projections[0](taps[0]))
-        for projection, block, tap in zip(self.projections[1:], self.fusion_blocks[1:], taps[1:], strict=True):
-            y = block(y + projection(tap))
+        maps = [projection(norm(tap)) for norm, projection, tap in zip(self.input_norms, self.projections, taps, strict=True)]
+        y = self.fusion_blocks[0](maps[0])
+        for block, x in zip(self.fusion_blocks[1:], maps[1:], strict=True):
+            y = block(_resized(y, x) + x)
         y = self.trunk(y)
         height, width = size
         y = self.up1(y, (height // 4, width // 4))
@@ -123,18 +140,23 @@ class Hidden(Protocol):
     hidden_states: tuple[Tensor, ...]
 
 
-class Backbone(Protocol):
-    """The parts of the transformers DINOv3 ViT that are used; transformers does not type them."""
-
-    model: Layers
+class ConvNet(Protocol):
+    """The parts of the transformers DINOv3 ConvNeXt that are used; transformers does not type them."""
 
     def __call__(self, *, pixel_values: Tensor, output_hidden_states: bool) -> Hidden: ...
-    def norm(self, hidden: Tensor) -> Tensor: ...
-    def embeddings(self, x: Tensor) -> Tensor: ...
-    def rope_embeddings(self, x: Tensor) -> tuple[Tensor, Tensor]: ...
     def to(self, device: torch.device) -> Self: ...
     def eval(self) -> Self: ...
     def requires_grad_(self, requires_grad: bool = True) -> Self: ...
+
+
+class Backbone(ConvNet, Protocol):
+    """The parts of the transformers DINOv3 ViT that are used, on top of those of the ConvNeXt."""
+
+    model: Layers
+
+    def norm(self, hidden: Tensor) -> Tensor: ...
+    def embeddings(self, x: Tensor) -> Tensor: ...
+    def rope_embeddings(self, x: Tensor) -> tuple[Tensor, Tensor]: ...
 
 
 def _pretrained(name: str, attn_implementation: str | None) -> Backbone:
@@ -164,6 +186,28 @@ def encode(vit: Backbone, x: Tensor, grid: int, taps: tuple[int, ...] = TAPS, di
     return torch.stack(maps, 1)
 
 
+def _pretrained_convnext(name: str) -> ConvNet:
+    from transformers import AutoModel
+
+    return AutoModel.from_pretrained(name, dtype=torch.bfloat16)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # transformers does not type the model it builds
+
+
+def load_convnext(device: torch.device, repo: str = ENCODER) -> ConvNet:
+    """The frozen ConvNeXt in bf16. It has no attention, so no attn_implementation (transformers refuses "sdpa" for it)."""
+    return _pretrained_convnext(repo).to(device).eval().requires_grad_(False)
+
+
+@torch.no_grad()
+def encode_stages(net: ConvNet, x: Tensor) -> list[Tensor]:
+    """Normalised images (B, 3, S, S) -> the maps of the four stages, the deepest first: (B, 1536, S/32, S/32) to (B, 192, S/4, S/4).
+
+    transformers puts the image itself in front of the stages (the last four are the stages whichever version it is). The final
+    LayerNorm of the model is not applied: it is on the deepest stage only, and the decoder normalises every map.
+    """
+    stages = net(pixel_values=x.to(torch.bfloat16), output_hidden_states=True).hidden_states[-len(STAGE_DIMS) :]
+    return list(reversed(stages))
+
+
 def normalise(x: Tensor) -> Tensor:
     """Images in [0, 1] -> ImageNet-normalised."""
     mean = torch.tensor(MEAN, device=x.device).view(1, 3, 1, 1)
@@ -174,25 +218,24 @@ def normalise(x: Tensor) -> Tensor:
 class Networks:
     """The frozen encoder and the decoder, with the compiled versions that the training and validation loops call."""
 
-    def __init__(self, cfg: Config, device: torch.device, vit: Backbone, decoder: Decoder, compiled: bool = True) -> None:
+    def __init__(self, cfg: Config, device: torch.device, encoder: ConvNet, decoder: Decoder, compiled: bool = True) -> None:
         self.cfg = cfg
         self.device = device
-        self.vit = vit
+        self.encoder = encoder
         self.decoder = decoder
-        self._encoder: Backbone = torch.compile(vit) if compiled else vit  # pyright: ignore[reportAttributeAccessIssue]  # the compiled module forwards the attributes
+        self._encoder: ConvNet = torch.compile(encoder) if compiled else encoder  # pyright: ignore[reportAttributeAccessIssue]  # the compiled module forwards the attributes
         self._decoder = torch.compile(decoder) if compiled else decoder
 
     @classmethod
     def load(cls, cfg: Config, device: torch.device) -> "Networks":
-        """The backbone from the hub and a new decoder. NCHW: channels_last was 20% slower for this decoder, whose convs have 16-64 channels."""
-        decoder = Decoder(dim=DIM, hidden=recipe.DECODER_HIDDEN, taps=len(TAPS), fine=recipe.DECODER_FINE)
-        return cls(cfg, device, load_vit(device, TAPS), decoder.to(device))
+        """The encoder from the hub and a new decoder. NCHW: channels_last was 20% slower for the ViT's decoder, whose convs have 16-64 channels."""
+        decoder = Decoder(dim=STAGE_DIMS, hidden=recipe.DECODER_HIDDEN, fine=recipe.DECODER_FINE, normalise=True)
+        return cls(cfg, device, load_convnext(device), decoder.to(device))
 
     def logits(self, x: Tensor) -> Tensor:
-        """Logits (B, 4, S, S) of a normalised batch (B, 3, S, S), computed in bf16. The backbone sees it resized to cfg.vit_px."""
+        """Logits (B, 4, S, S) of a normalised batch (B, 3, S, S), computed in bf16. The encoder sees it resized to cfg.vit_px."""
         cfg = self.cfg
         size = (cfg.img_size, cfg.img_size)
         with torch.autocast(self.device.type, torch.bfloat16):
             xs = x if cfg.vit_px == cfg.img_size else F.interpolate(x, size=(cfg.vit_px, cfg.vit_px), mode="bilinear", align_corners=False)
-            features = encode(self._encoder, xs, cfg.grid).to(torch.bfloat16)
-            return self._decoder(features, size, x)
+            return self._decoder(encode_stages(self._encoder, xs), size, x)

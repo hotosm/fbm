@@ -1,6 +1,6 @@
 """The frozen DINOv3 encoders the by-dataset decoders were trained on, and how to tell which one a model used from its model card.
 
-The ViT-S/16 is `training.hot_worker.config.VIT`; the others (ViT-B/16, ViT-L/16 and the ViT-L/16 pretrained on satellite images) were trained
+The ConvNeXt-L is `training.hot_worker.config.ENCODER`, the ViT-S/16 `VIT`; the other ViTs (ViT-B/16, ViT-L/16 and the ViT-L/16 pretrained on satellite images) were trained
 with `model_encoders.py` of the model repo: the same decoder on the tapped blocks of another ViT. The satellite one takes its own colour statistics.
 """
 
@@ -17,11 +17,12 @@ SATELLITE = (
 
 @dataclass(frozen=True)
 class Encoder:
-    repo: str  # the hub id of the ViT
-    taps: tuple[int, ...]  # the blocks whose output goes to the decoder
-    dim: int  # channels of the ViT
+    repo: str  # the hub id of the ViT or ConvNeXt
+    taps: tuple[int, ...]  # the blocks of a ViT whose output goes to the decoder; none for a ConvNeXt, whose four stages all do
+    dim: int  # channels of the first map the decoder takes: the ViT's, or the ConvNeXt's deepest stage
     mean: tuple[float, float, float] = IMAGENET[0]
     std: tuple[float, float, float] = IMAGENET[1]
+    convolutional: bool = False
 
 
 ENCODERS = (
@@ -29,6 +30,7 @@ ENCODERS = (
     Encoder("facebook/dinov3-vitb16-pretrain-lvd1689m", (2, 5, 8, 11), 768),
     Encoder("facebook/dinov3-vitl16-pretrain-lvd1689m", (5, 11, 17, 23), 1024),
     Encoder("facebook/dinov3-vitl16-pretrain-sat493m", (5, 11, 17, 23), 1024, *SATELLITE),
+    Encoder("facebook/dinov3-convnext-large-pretrain-lvd1689m", (), 1536, convolutional=True),
 )
 
 

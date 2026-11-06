@@ -1,6 +1,6 @@
 """The training run that train.py starts on a GPU machine.
 
-It trains the decoder of the building segmenter on top of a frozen DINOv3 ViT-S, on any dataset in the `pipeline.layout`
+It trains the decoder of the building segmenter on top of a frozen DINOv3 ConvNeXt, on any dataset in the `pipeline.layout`
 format. The modules, from the data to the loop:
 
     config      the settings of a run (the command line of train_worker.py)

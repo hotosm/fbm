@@ -10,7 +10,7 @@ import torch
 from . import recipe
 from .augment import Augment
 from .checkpoint import push_to_hub, write_json
-from .config import Config, parse_args
+from .config import ENCODER, Config, parse_args
 from .data import Tiles, WindowedTiles, load_windowed, training_sample
 from .hardware import system_info
 from .loss import Loss
@@ -30,9 +30,9 @@ def run(cfg: Config, log: RunLog) -> None:
     torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = True
     torch.backends.cudnn.benchmark = True
     seed_everything(cfg.seed)  # before the decoder is created: its initial weights, and the augmentation draws on the GPU
-    write_json(cfg.out / "config.json", asdict(cfg))
+    write_json(cfg.out / "config.json", {**asdict(cfg), "encoder": ENCODER})  # the prediction code reads the encoder from it
     write_json(cfg.out / "system.json", system_info(cfg, device))
-    train_tiles = load_windowed(cfg, recipe.TRAIN_SPLIT)  # before the ViT: a wrong dataset fails at once
+    train_tiles = load_windowed(cfg, recipe.TRAIN_SPLIT)  # before the encoder: a wrong dataset fails at once
     train(cfg, log, Networks.load(cfg, device), train_tiles, training_sample(train_tiles, recipe.VAL_TILES, cfg.seed))
 
 

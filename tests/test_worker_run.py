@@ -7,7 +7,7 @@ import pytest
 import torch
 from hot_worker import recipe
 from hot_worker.cli import train
-from hot_worker.config import Config
+from hot_worker.config import STAGE_DIMS, Config
 from hot_worker.data import SHARP, Tiles, WindowedTiles, load_windowed, training_sample
 from hot_worker.model import Decoder, Networks
 from hot_worker.runlog import RunLog
@@ -15,7 +15,7 @@ from hot_worker.trainer import SlowHost, Trainer, seed_everything
 from worker_data import (
     SIZE,
     TILE,
-    FakeVit,
+    FakeConvNet,
     StoredLabel,
     solid,
     write_split,
@@ -65,7 +65,7 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[MakeRun, Pat
         )  # fmt: skip
         cfg = replace(settings, **changes)
         seed_everything(0)
-        nets = Networks(cfg, torch.device("cpu"), FakeVit(cfg.grid), Decoder(), compiled=False)
+        nets = Networks(cfg, torch.device("cpu"), FakeConvNet(), Decoder(dim=STAGE_DIMS, normalise=True), compiled=False)
         return cfg, nets, RunLog(out)
 
     return make, out
@@ -118,7 +118,7 @@ def test_the_weights_are_those_of_the_decoder(setup: tuple[MakeRun, Path]) -> No
     cfg, nets, log = make(epochs=1)
     train(cfg, log, nets, *splits(cfg))
     saved = torch.load(out / "dinov3_decoder_last.pt")
-    assert saved.keys() == Decoder().state_dict().keys()
+    assert saved.keys() == Decoder(dim=STAGE_DIMS, normalise=True).state_dict().keys()
 
 
 def test_the_trainer_reports_its_loss_as_a_float(setup: tuple[MakeRun, Path]) -> None:

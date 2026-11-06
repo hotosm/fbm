@@ -1,4 +1,4 @@
-"""Synthetic tiles for the tests of the training worker: labels, a dataset in the pipeline.layout format, and a ViT stand-in."""
+"""Synthetic tiles for the tests of the training worker: labels, a dataset in the pipeline.layout format, and an encoder stand-in."""
 
 import itertools
 from collections.abc import Sequence
@@ -11,7 +11,7 @@ import pyarrow.parquet as pq
 import shapely
 import torch
 import torch.nn.functional as F
-from hot_worker.model import DIM, REGISTERS, Layer, Layers
+from hot_worker.config import STAGE_DIMS
 from hot_worker.preprocess import Label, tile_lat, tile_lon
 from torch import nn
 
@@ -97,42 +97,25 @@ def write_split(folder: Path, split: str, tiles: int, project_id: int = 1) -> No
     rows: list[tuple[int, int, int, bytes, list[StoredLabel]]] = []
     for i in range(tiles):
         x, y = TILE[0] + i, TILE[1]
-        rows.append((project_id, x, y, jpeg(i), [label_box(4, 4, 28, 28, (x, y)), label_box(36, 36, 60, 60, (x, y))]))
+        rows.append((project_id, x, y, jpeg(i), [label_box(4.25, 4.25, 28.25, 28.25, (x, y)), label_box(36.25, 36.25, 60.25, 60.25, (x, y))]))  # off the pixel grid: an edge on it puts the first pixel centre inside exactly at the interior margin (0.5), and a rounding error decides
     write_tiles(folder, split, rows)
 
 
 class FakeHidden:
-    """What a ViT call returns: the hidden states of its layers."""
+    """What a ConvNeXt call returns: the hidden states."""
 
     def __init__(self, hidden_states: tuple[torch.Tensor, ...]) -> None:
         self.hidden_states = hidden_states
 
 
-class FakeLayers:
-    """The transformer blocks of the ViT, of which the stand-in has none."""
+class FakeConvNet(nn.Module):
+    """Stands in for the DINOv3 ConvNeXt, which is gated: the image and then four stages of the right shapes, computed from the pixels."""
 
-    layer: Sequence[Layer] = ()
-
-
-class FakeVit(nn.Module):
-    """Stands in for the DINOv3 ViT, which is gated: hidden states of the right shape, computed from the pixels."""
-
-    def __init__(self, grid: int) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        self.grid = grid
-        self.model: Layers = FakeLayers()
-        self.norm = nn.LayerNorm(DIM)
-        self.project = nn.Linear(3, DIM)
+        self.project = nn.ModuleList(nn.Conv2d(3, dim, 1) for dim in reversed(STAGE_DIMS))  # the shallowest stage first, as in transformers
         self.requires_grad_(False)
 
-    def embeddings(self, x: torch.Tensor) -> torch.Tensor:
-        raise NotImplementedError("the stand-in has no blocks to feed")
-
-    def rope_embeddings(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        raise NotImplementedError("the stand-in has no blocks to feed")
-
     def forward(self, pixel_values: torch.Tensor, output_hidden_states: bool = True) -> FakeHidden:
-        pooled = F.adaptive_avg_pool2d(pixel_values.float(), self.grid).flatten(2).transpose(1, 2)  # (B, grid * grid, 3)
-        tokens = self.project(pooled)
-        special = torch.zeros(len(tokens), 1 + REGISTERS, DIM)  # the class token and the registers
-        return FakeHidden((torch.cat([special, tokens], 1),) * 13)
+        stages = tuple(project(F.avg_pool2d(pixel_values.float(), stride)) for project, stride in zip(self.project, (4, 8, 16, 32), strict=True))
+        return FakeHidden((pixel_values, *stages))

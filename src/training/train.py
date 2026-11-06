@@ -38,7 +38,7 @@ from typing import Literal, NoReturn, TypedDict, overload
 
 from training.const import BUDGET, CLOUD, CLOUDS, CUDA, GPUS, IMAGE, MAX_HOURS, MIN_DRIVER, MIN_VCPU, POD_DISK_GB, SLOW_FRAC
 from training.hot_worker import recipe as worker_recipe
-from training.hot_worker.config import VIT, Config, parse_args
+from training.hot_worker.config import ENCODER, Config, parse_args
 
 HERE = Path(__file__).resolve().parent
 OUTPUTS = HERE.parents[1] / "outputs"  # gitignored; a run lands in outputs/runpod/<run>
@@ -98,7 +98,7 @@ def dataset_id(link: str) -> str:
 def preflight_hf(ds: str, token: str, cfg: Config) -> None:
     try: _, b = hf_get("https://huggingface.co/api/whoami-v2", token); who: JSON = json.loads(b)
     except urllib.error.HTTPError as e: die(f"HF token rejected ({e.code})")
-    vit = VIT  # gated: the token's account must have accepted the licence
+    vit = ENCODER  # gated: the token's account must have accepted the licence
     log(f"HF: token of {dig(who, 'name')} ({dig(who, 'auth', 'accessToken', 'displayName') or 'unnamed token'})")
     hub = [s for s in [ds, *(cfg.context or "").split(",")] if s]
     for what, url in (*((f"dataset {s}", f"https://huggingface.co/api/datasets/{s}" + (f"/revision/{cfg.revision}" if s == ds and cfg.revision else "")) for s in hub), ("DINOv3 licence", f"https://huggingface.co/{vit}/resolve/main/config.json")):
@@ -470,7 +470,7 @@ def main() -> None:
     tok = "<token>" if A.dry_run else hf_token()
     # worker arguments: what we know + whatever the user passed that we don't parse (epochs, ...)
     def wargs_for(hours: float) -> list[str]: return [ds, "--work", "work", "--out", "out", "--run-id", run, *(["--out-repo", A.out_repo] if A.out_repo else []), "--max-minutes", str(int(hours * 60 - 25)), *EXTRA]
-    cfg = parse_args(wargs_for(MAX_HOURS)); CFG.update(dataclasses.asdict(cfg))  # the worker's own parser: a flag it does not know stops the launcher here, not on the pod after billing has started
+    cfg = parse_args(wargs_for(MAX_HOURS)); CFG.update({**dataclasses.asdict(cfg), "encoder": ENCODER})  # the worker's own parser: a flag it does not know stops the launcher here, not on the pod after billing has started
     if not A.dry_run: preflight_hf(ds, tok, cfg)
     run_runpod(run, wargs_for, tok, out_root() / run)
 
