@@ -402,5 +402,6 @@ def pixel_outlines(labels: Labels, simplify_px: float = 1.0) -> list[Outline]:
         if not isinstance(p, Polygon):  # never: rasterio traces polygons
             continue
         q = shapely.simplify(p, simplify_px, preserve_topology=False) if simplify_px > 0 else p
-        found.setdefault(int(k), []).append(q if q.is_valid and q.area > 0 else p)
+        # simplifying without topology can split a piece in two or empty it: keep the traced piece then
+        found.setdefault(int(k), []).append(q if q.geom_type == "Polygon" and q.is_valid and q.area > 0 else p)
     return [(k, MultiPolygon(ps)) for k, ps in sorted(found.items())]
