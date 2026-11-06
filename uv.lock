@@ -544,13 +544,13 @@ dev = [
     { name = "ruff", specifier = ">=0.17.0" },
     { name = "torch", specifier = ">=2.8" },
     { name = "tqdm", specifier = ">=4.70.1" },
-    { name = "transformers", specifier = ">=4.56" },
+    { name = "transformers", specifier = "==5.19.0" },
     { name = "vulture", specifier = ">=2.16" },
 ]
 train = [
     { name = "datasets", specifier = ">=4.0" },
     { name = "torch", specifier = ">=2.8" },
-    { name = "transformers", specifier = ">=4.56" },
+    { name = "transformers", specifier = "==5.19.0" },
 ]
 
 [[package]]

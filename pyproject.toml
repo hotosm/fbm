@@ -47,7 +47,7 @@ dev = [
 train = [
     "datasets>=4.0",
     "torch>=2.8",
-    "transformers>=4.56",
+    "transformers==5.19.0",  # exactly: model.encode_stages takes the last four hidden states of the ConvNeXt, and load_vit reaches into model.model.layer
 ]
 
 [tool.pyright]
