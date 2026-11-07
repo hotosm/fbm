@@ -29,11 +29,11 @@ from pathlib import Path
 
 import numpy as np
 from hot_worker.checkpoint import write_json
-from hot_worker.config import from_saved
+from hot_worker.config import Config, from_saved
 from hot_worker.data import Tiles, load_windowed
 from hot_worker.metrics import shared_array
 from hot_worker.runlog import RunLog
-from hot_worker.tune import Sample, draw_samples, sweep
+from hot_worker.tune import Sample, Sweep, draw_samples, sweep
 from hot_worker.weights import NEUTRAL
 
 from predictions.format import LEVELS, SIZE
@@ -43,6 +43,34 @@ from predictions.strided import MARGIN, StridedStream
 TILES = 1000  # tiles of the sample the settings are tuned on, and of the one they are checked on: each needs about 9 windows predicted, which the single tiles do not
 PLAIN = "panoptic_tuned_weighted"  # the settings the strided stream starts from (it only needs the network, not the watershed)
 STRIDED = "panoptic_tuned_strided"
+
+
+def sweep_model(model: ByDataset, cfg: Config, log: RunLog, tiles: int = TILES) -> tuple[Sweep, dict[str, float]]:
+    """The strided sweep of a loaded model's watershed settings on `tiles` training tiles of `cfg`'s dataset, checked on `tiles` others: what it found (in px of the maps the
+    watershed scored, `model.grid`), and its thresholds in px of the model's own maps, the settings the model takes. It works for every kind of watershed."""
+    from pipeline.layout import open_dataset
+
+    train = load_windowed(cfg, "train")
+    stream = StridedStream(open_dataset(cfg.dataset if Path(cfg.dataset).is_dir() else f"hub:{cfg.dataset}@{cfg.revision or ''}"), model)
+
+    def sample(positions: np.ndarray) -> Sample:
+        order = sorted((int(i) for i in positions), key=lambda i: train.keys[i])  # by project and column, as the stream wants them
+        keys = [train.keys[i] for i in order]
+        # what the watershed is given when the polygons are made: the stored channels of the strided predictions, decoded
+        decoded = [
+            model.watershed.decoded(levels.astype(np.float32) / np.float32(LEVELS - 1), levels.shape[-1] * model.grid // SIZE)
+            for levels in stream.levels_of(keys)
+        ]
+        maps = shared_array(np.uint8, (len(decoded), *decoded[0].shape))
+        for i, one in enumerate(decoded):
+            maps[i] = one
+        labelled = Tiles(train.ds, train.indices[order], cfg)
+        weights = np.array([train.weights.get(key[0], NEUTRAL)[0] for key in keys])
+        return Sample(maps, labelled.labels_of(0, len(labelled)), weights, MARGIN * maps.shape[-1] // (SIZE + 2 * MARGIN))
+
+    tune_at, check_at = draw_samples(len(train), tiles, cfg.seed)
+    found = sweep(sample(tune_at), lambda: sample(check_at), cfg.procs, log, model.watershed.at_size(model.grid))
+    return found, model.watershed.in_model_px(found.thresholds, model.out_size, model.grid)
 
 
 def main() -> None:
@@ -57,39 +85,12 @@ def main() -> None:
         )
     )
     model.load(saved.get("device") or None)
-    from pipeline.layout import open_dataset
-
-    train = load_windowed(cfg, "train")
-    stream = StridedStream(open_dataset(cfg.dataset if Path(cfg.dataset).is_dir() else f"hub:{cfg.dataset}@{cfg.revision or ''}"), model)
     log = RunLog(out)
-
-    def sample(positions: np.ndarray) -> Sample:
-        order = sorted((int(i) for i in positions), key=lambda i: train.keys[i])  # by project and column, as the stream wants them
-        keys = [train.keys[i] for i in order]
-        # what the watershed is given when the polygons are made: the stored channels of the strided predictions, decoded
-        decoded = [
-            model.watershed.decoded(levels.astype(np.float32) / np.float32(LEVELS - 1), levels.shape[-1] * model.grid // SIZE)
-            for levels in stream.levels_of(keys)
-        ]
-        maps = shared_array(np.uint8, (len(decoded), *decoded[0].shape))
-        for i, one in enumerate(decoded):
-            maps[i] = one
-        tiles = Tiles(train.ds, train.indices[order], cfg)
-        weights = np.array([train.weights.get(key[0], NEUTRAL)[0] for key in keys])
-        return Sample(maps, tiles.labels_of(0, len(tiles)), weights, MARGIN * maps.shape[-1] // (SIZE + 2 * MARGIN))
-
-    tune_at, check_at = draw_samples(len(train), TILES, cfg.seed)
-    found = sweep(sample(tune_at), lambda: sample(check_at), cfg.procs, log, model.watershed.at_size(model.grid))
-    metrics[STRIDED] = {
-        **found.record,
-        "thresholds": model.watershed.in_model_px(found.thresholds, model.out_size, model.grid),
-        "sweep_px": model.grid,
-        "tiles": len(tune_at),
-        "check_tiles": len(check_at),
-    }
+    found, own = sweep_model(model, cfg, log)
+    metrics[STRIDED] = {**found.record, "thresholds": own, "sweep_px": model.grid, "tiles": TILES}
     write_json(out / "metrics.json", metrics)
     write_json(out / "pq_sweep_strided.json", found.trail)
-    log(f"strided sweep on {len(tune_at)} training tiles, checked on {len(check_at)} others: {found.seconds / 60:.1f} min")
+    log(f"strided sweep on {TILES} training tiles, checked on {TILES} others: {found.seconds / 60:.1f} min")
 
 
 if __name__ == "__main__":
