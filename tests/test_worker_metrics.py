@@ -11,8 +11,11 @@ from hot_worker.metrics import (
 )
 from hot_worker.preprocess import Label, tile_targets
 from numpy.typing import NDArray
-from postprocess_vector import DEFAULT
 from worker_data import SIZE, TILE, label_box
+
+from predictions.watersheds import Vector
+
+DEFAULT = Vector()  # the watershed that the scores are made with
 
 LABELS = [label_box(4, 4, 28, 28), label_box(36, 36, 60, 60)]
 

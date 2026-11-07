@@ -55,6 +55,12 @@ class Watershed(ABC):
     channels: ClassVar[tuple[str, ...]]  # the channels each of them is stored as (format.CHANNELS), in order
     pooling: ClassVar[tuple[str, ...]]  # how each is reduced to SIZE px: "mean", or "max" for thin lines
     vector: ClassVar[tuple[str, str] | None] = None  # the x and y channels, when two of them are a vector field
+    tunable: ClassVar[
+        tuple[str, ...]
+    ]  # the settings the sweep moves: probabilities and counts (lengths and areas in px are scaled with the map)
+    keep_rule: ClassVar[bool] = (
+        False  # whether the sweep also fits a rule that keeps or drops small instances (needs the features of `postprocess_vector`)
+    )
     channel_names: ClassVar[
         dict[str, str]
     ] = {}  # what the viewer calls the stored channels that hold something else than their slot is named for
@@ -77,6 +83,21 @@ class Watershed(ABC):
     @abstractmethod
     def instances(self, maps: Tile) -> Labels:
         """Instance ids (0 = background) of one tile's maps, (outputs, S, S) float32 in [0, 1]. Runs in worker processes."""
+
+    @abstractmethod
+    def at_size(self, size: int) -> Self:
+        """The default settings of this kind for maps of `size` px (the lengths and areas in px scaled from the 512 px the settings are written for)."""
+
+    def has_keep_rule(self) -> bool:
+        return self.keep_rule
+
+    def thresholds(self) -> dict[str, float]:
+        """The current values of the settings the sweep moves."""
+        return {name: self.settings()[name] for name in self.tunable}
+
+    @abstractmethod
+    def in_model_px(self, thresholds: dict[str, float], own: int, grid: int) -> dict[str, float]:
+        """Settings found on maps of `grid` px, in px of the model's own maps of `own` px (what `--threshold` takes: the model scales them to the grid itself)."""
 
     @abstractmethod
     def settings(self) -> dict[str, float]:
@@ -103,6 +124,7 @@ class Contact(Watershed):
     name, outputs, code = "contact", 3, Path(postprocess_legacy.__file__)
     channels = ("mask", "boundary", "contact")
     pooling = ("mean", "max", "max")
+    tunable = ("interior_thresh", "contact_thresh", "footprint_interior", "footprint_border", "footprint_contact", "min_instance_area")
 
     def __init__(self, flow: postprocess_legacy.Settings = postprocess_legacy.DEFAULT) -> None:
         self.flow = flow
@@ -113,6 +135,16 @@ class Contact(Watershed):
 
     def instances(self, maps: Tile) -> Labels:
         return postprocess_legacy.contact_instances(maps[0], maps[1], maps[2], self.flow)
+
+    def at_size(self, size: int) -> Self:
+        if size != 512:
+            raise ValueError(f"the settings of the {self.name} watershed are for 512 px maps, not {size}")
+        return type(self)()
+
+    def in_model_px(self, thresholds: dict[str, float], own: int, grid: int) -> dict[str, float]:
+        if own != grid:
+            raise ValueError(f"the {self.name} models predict 512 px maps themselves, not {own}")
+        return dict(thresholds)
 
     def settings(self) -> dict[str, float]:
         return asdict(self.flow)
@@ -131,6 +163,7 @@ class Depth(Contact):
     """Interior, perimeter and the depth of each building (v0.2-depth): its distance to the outline, 1 at the centre."""
 
     name = "depth"
+    tunable = ("depth_seed", "footprint_depth", "footprint_interior", "footprint_border", "min_instance_area")
 
     def instances(self, maps: Tile) -> Labels:
         return postprocess_legacy.depth_instances(maps[0], maps[1], maps[2], self.flow)
@@ -144,6 +177,8 @@ class Vector(Watershed):
     channels = ("mask", "boundary", "vector_x", "vector_y")
     pooling = ("mean", "max", "mean", "mean")
     vector = ("vector_x", "vector_y")
+    tunable = postprocess_vector.TUNABLE
+    keep_rule = True
 
     def __init__(self, flow: postprocess_vector.Settings = postprocess_vector.DEFAULT) -> None:
         self.flow = flow
@@ -154,6 +189,14 @@ class Vector(Watershed):
 
     def instances(self, maps: Tile) -> Labels:
         return postprocess_vector.instance_map(maps[0], maps[1], maps[2:4], self.flow)
+
+    def at_size(self, size: int) -> Self:
+        return type(self)(postprocess_vector.DEFAULT.scaled(size))
+
+    def in_model_px(self, thresholds: dict[str, float], own: int, grid: int) -> dict[str, float]:
+        base = postprocess_vector.DEFAULT
+        scaled = replace(base, **{name: type(getattr(base, name))(value) for name, value in thresholds.items()}).scaled(own, grid)
+        return {name: getattr(scaled, name) for name in thresholds}
 
     def settings(self) -> dict[str, float]:
         return asdict(self.flow)

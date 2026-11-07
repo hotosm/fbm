@@ -25,7 +25,6 @@ needs is in `out/`: the dataset of `config.json` and the weights of the best epo
 import argparse
 import json
 import sys
-from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -36,7 +35,6 @@ from hot_worker.metrics import shared_array
 from hot_worker.runlog import RunLog
 from hot_worker.tune import Sample, draw_samples, sweep
 from hot_worker.weights import NEUTRAL
-from postprocess_vector import DEFAULT
 
 from predictions.format import LEVELS, SIZE
 from predictions.models.by_dataset import ByDataset
@@ -45,13 +43,6 @@ from predictions.strided import MARGIN, StridedStream
 TILES = 1000  # tiles of the sample the settings are tuned on, and of the one they are checked on: each needs about 9 windows predicted, which the single tiles do not
 PLAIN = "panoptic_tuned_weighted"  # the settings the strided stream starts from (it only needs the network, not the watershed)
 STRIDED = "panoptic_tuned_strided"
-
-
-def in_model_px(thresholds: dict[str, float], own: int, grid: int) -> dict[str, float]:
-    """The settings found on the strided maps, which are `grid` px a tile, in px of the model's own maps of `own` px, which is what `--threshold` takes: the model enlarges
-    its maps to `grid` px and scales the lengths and areas of the settings with them."""
-    scaled = replace(DEFAULT, **{name: type(getattr(DEFAULT, name))(value) for name, value in thresholds.items()}).scaled(own, grid)
-    return {name: getattr(scaled, name) for name in thresholds}
 
 
 def main() -> None:
@@ -76,7 +67,10 @@ def main() -> None:
         order = sorted((int(i) for i in positions), key=lambda i: train.keys[i])  # by project and column, as the stream wants them
         keys = [train.keys[i] for i in order]
         # what the watershed is given when the polygons are made: the stored channels of the strided predictions, decoded
-        decoded = [model.watershed.decoded(levels.astype(np.float32) / np.float32(LEVELS - 1), levels.shape[-1] * model.grid // SIZE) for levels in stream.levels_of(keys)]
+        decoded = [
+            model.watershed.decoded(levels.astype(np.float32) / np.float32(LEVELS - 1), levels.shape[-1] * model.grid // SIZE)
+            for levels in stream.levels_of(keys)
+        ]
         maps = shared_array(np.uint8, (len(decoded), *decoded[0].shape))
         for i, one in enumerate(decoded):
             maps[i] = one
@@ -85,10 +79,10 @@ def main() -> None:
         return Sample(maps, tiles.labels_of(0, len(tiles)), weights, MARGIN * maps.shape[-1] // (SIZE + 2 * MARGIN))
 
     tune_at, check_at = draw_samples(len(train), TILES, cfg.seed)
-    found = sweep(sample(tune_at), lambda: sample(check_at), cfg.procs, log)
+    found = sweep(sample(tune_at), lambda: sample(check_at), cfg.procs, log, model.watershed.at_size(model.grid))
     metrics[STRIDED] = {
         **found.record,
-        "thresholds": in_model_px(found.thresholds, model.out_size, model.grid),
+        "thresholds": model.watershed.in_model_px(found.thresholds, model.out_size, model.grid),
         "sweep_px": model.grid,
         "tiles": len(tune_at),
         "check_tiles": len(check_at),

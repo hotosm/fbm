@@ -228,3 +228,15 @@ def test_a_token_that_may_not_write_to_the_repos_of_a_run_is_found_before_the_ru
     one: list[Json] = [{"entity": {"type": "model", "name": "LundAISociety/hot-models"}, "permissions": ["repo.write"]}]
     assert unwritable(who("fineGrained", one)) == ["dataset LundAISociety/hot-building-predictions", "dataset LundAISociety/hot-metrics"]
     assert len(unwritable({"name": "me"})) == 3  # no token information: nothing is assumed
+
+
+def test_a_schema_that_is_not_the_scorers_is_refused(tmp_path: Path) -> None:
+    from predictions.format import SCHEMA_FILE, check_schema
+
+    same = tmp_path / "same.json"
+    same.write_text(SCHEMA_FILE.read_text())
+    check_schema(same)  # the same content, whatever the layout of the file
+    other = tmp_path / "other.json"
+    other.write_text(json.dumps({"format": 1, "counts": {}, "metrics": []}))
+    with pytest.raises(SystemExit, match="differs"):
+        check_schema(other)

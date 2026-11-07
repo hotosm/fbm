@@ -320,7 +320,13 @@ def upload_metrics(name: str, folder: Path, repo: str = METRICS_REPO) -> None:
     from huggingface_hub import CommitOperationAdd, HfApi
 
     api = HfApi()
-    files = metrics_files(folder, api.list_repo_files(repo, repo_type="dataset"), name)
+    existing = api.list_repo_files(repo, repo_type="dataset")
+    if "schema.json" in existing:  # the repo's registry has to be the scorer's
+        from predictions.format import check_schema
+        from predictions.models._common import hf_hub_download
+
+        check_schema(Path(hf_hub_download(repo, "schema.json", None, "dataset")))
+    files = metrics_files(folder, existing, name)
     api.create_commit(
         repo_id=repo,
         repo_type="dataset",
@@ -342,7 +348,9 @@ def table(models: Mapping[str, Mapping[str, Json]]) -> str:
 def with_table(readme: str, models: Mapping[str, Mapping[str, Json]]) -> str:
     """The README with its table of models replaced."""
     if TABLE_HEADER not in readme:
-        raise SystemExit(f"the README of {MODEL_REPO} has no table with the header {TABLE_HEADER!r}: it is not in the new layout yet (scripts/migrate_model_repo.py)")
+        raise SystemExit(
+            f"the README of {MODEL_REPO} has no table with the header {TABLE_HEADER!r}: it is not in the new layout yet (scripts/migrate_model_repo.py)"
+        )
     start = readme.index(TABLE_HEADER)
     return readme[:start] + table(models) + readme[readme.index("\n\n", start) :]
 

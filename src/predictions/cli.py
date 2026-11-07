@@ -22,6 +22,7 @@ from huggingface_hub import HfApi
 from pipeline.layout import Dataset, open_dataset
 from predictions import image, regular
 from predictions import models as models  # noqa: PLC0414  (importing it registers the models)
+from predictions.format import SCHEMA_FILE, check_schema
 from predictions.manifest import DatasetEntry, add_prediction
 from predictions.model import REGISTRY, PredictionModel
 from predictions.run import run, worker_pool
@@ -108,7 +109,9 @@ def _dataset_entry(dataset: Dataset, source: str) -> tuple[str, DatasetEntry]:
 
 def _score(folder: Path, benchmark_folder: Path, model_id: str, workers: int) -> None:
     benchmark = load_benchmark(benchmark_folder)
-    schema = load_schema(benchmark.root / "schema.json")
+    if (benchmark.root / "schema.json").exists():
+        check_schema(benchmark.root / "schema.json")
+    schema = load_schema(SCHEMA_FILE)
     scorer = scorer_commit(Path(__file__).resolve())  # before the long part: an unclean tree is refused at once
     print(f"scoring {folder.name} on the benchmark {benchmark.id} as {model_id}")
     report = score_set(folder, Labels(open_dataset(benchmark.dataset)), benchmark, model_id, workers)

@@ -1,5 +1,14 @@
+from pathlib import Path
+
 import numpy as np
-from hot_worker.tune import draw_samples
+import pytest
+from hot_worker.metrics import shared_array
+from hot_worker.preprocess import tile_targets
+from hot_worker.runlog import RunLog
+from hot_worker.tune import Sample, draw_samples, sweep
+from worker_data import TILE, label_box
+
+from predictions.watersheds import WATERSHEDS
 
 
 def test_the_two_samples_are_ascending_and_share_no_tile() -> None:
@@ -47,3 +56,20 @@ def test_the_keep_rule_keeps_the_pieces_that_match() -> None:
     keep_none = keep_score(pieces, weights, [np.zeros(6, bool) for _ in pieces])
     assert score["pq"] > max(keep_all["pq"], keep_none["pq"])
     assert rule["keep_max"] > abs(rule["keep_ring"])
+
+
+@pytest.mark.parametrize("kind", ["contact", "depth", "vector"])
+def test_the_sweep_runs_for_every_kind_of_watershed(kind: str, tmp_path: Path) -> None:
+    labels = [label_box(40, 40, 120, 120), label_box(160, 140, 230, 220)]
+    targets = tile_targets(labels, TILE, 512, 2.0, 1.0)
+    maps = shared_array(np.uint8, (3, WATERSHEDS[kind].outputs, 512, 512))
+    stack = (
+        list(targets) if kind == "vector" else [targets[0], targets[1], targets[0]]
+    )  # contact and depth: the interior again as the third map
+    maps[:] = np.stack(stack)
+    sample = Sample(maps, [(labels, TILE)] * 3, np.ones(3))
+    watershed = WATERSHEDS[kind]()
+    found = sweep(sample, lambda: sample, 2, RunLog(tmp_path), watershed.at_size(512))
+    assert set(found.thresholds) >= set(watershed.tunable)
+    assert ("keep_rule" in found.record) == watershed.has_keep_rule()
+    assert 0 <= found.checked_pq <= 1 and 0 <= found.tuned_pq <= 1

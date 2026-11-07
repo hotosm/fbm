@@ -8,17 +8,17 @@ machine and a model that was trained earlier go through the same code.
 
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import replace
 from typing import NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
-from postprocess_vector import DEFAULT, KEEP_FEATURES, REFERENCE_GRID, TUNABLE
+from postprocess_vector import KEEP_FEATURES, REFERENCE_GRID
 
 from .metrics import PanopticPool, Pieces, summary
 from .preprocess import Label, TileXY
 from .runlog import RunLog
 from .validate import MIN_GAIN, Score, Thresholds, Trial, tune
+from .watershed import Flowing, Watershed
 
 TUNE_TILES = 3000  # tiles of the sample the settings are tuned on, and of the one they are checked on
 ROUNDS = 6  # rounds over the settings; they may end far from the defaults (a ViT-S model: footprint_interior 0.83, from 0.28)
@@ -43,31 +43,30 @@ def draw_samples(tiles: int, count: int, seed: int) -> tuple[NDArray[np.intp], N
     return np.sort(order[:count]), np.sort(order[count : 2 * count])
 
 
-def defaults(size: int) -> Thresholds:
+def defaults(watershed: Watershed, size: int) -> Thresholds:
     """The settings the sweep starts from, for maps of `size` px."""
-    scaled = DEFAULT.scaled(size)
-    return {name: getattr(scaled, name) for name in TUNABLE}
+    return watershed.at_size(size).thresholds()
 
 
-def tune_weighted(sample: Sample, procs: int, log: RunLog) -> tuple[Thresholds, Score, list[Trial]]:
+def tune_weighted(sample: Sample, procs: int, log: RunLog, watershed: Watershed) -> tuple[Thresholds, Score, list[Trial]]:
     """The settings with the best weighted panoptic quality on the sample, their score, and every setting tried with its score."""
     with PanopticPool(sample.maps, procs, sample.margin) as pool:
 
         def score(thresholds: Thresholds) -> Score:
-            return weighted_score(pool, sample, thresholds)
+            return weighted_score(pool, sample, thresholds, watershed)
 
-        return tune(score, defaults(sample.size), log, ROUNDS)
+        return tune(score, defaults(watershed, sample.size), log, ROUNDS)
 
 
-def score_weighted(sample: Sample, settings: Sequence[Thresholds], procs: int) -> list[Score]:
+def score_weighted(sample: Sample, settings: Sequence[Thresholds], procs: int, watershed: Watershed) -> list[Score]:
     """The weighted panoptic quality on the sample at each of the settings."""
     with PanopticPool(sample.maps, procs, sample.margin) as pool:
-        return [weighted_score(pool, sample, thresholds) for thresholds in settings]
+        return [weighted_score(pool, sample, thresholds, watershed) for thresholds in settings]
 
 
-def weighted_score(pool: PanopticPool, sample: Sample, thresholds: Thresholds) -> Score:
-    watershed = replace(DEFAULT.scaled(sample.size), **thresholds)
-    counts = np.array(pool.map([(i, labels, xy, watershed) for i, (labels, xy) in enumerate(sample.labels)]), np.float64)
+def weighted_score(pool: PanopticPool, sample: Sample, thresholds: Thresholds, watershed: Watershed) -> Score:
+    at = watershed.at_size(sample.size).with_settings(thresholds)
+    counts = np.array(pool.map([(i, labels, xy, at) for i, (labels, xy) in enumerate(sample.labels)]), np.float64)
     return summary(sample.weights @ counts, len(sample.labels))
 
 
@@ -83,13 +82,13 @@ def keep_below(size: int) -> int:
     return round(KEEP_BELOW * (size / REFERENCE_GRID) ** 2)
 
 
-def keep_pieces(sample: Sample, thresholds: Thresholds, procs: int) -> list[Pieces]:
+def keep_pieces(sample: Sample, thresholds: Thresholds, procs: int, watershed: Flowing) -> list[Pieces]:
     """Each tile's instances at `thresholds` with min_instance_area at its default (no gate), split at `keep_below`."""
     size = sample.size
-    default = DEFAULT.scaled(size)
-    settings = replace(default, **{**thresholds, "min_instance_area": default.min_instance_area})
+    default = watershed.at_size(size)
+    at = default.with_settings({**thresholds, "min_instance_area": default.flow.min_instance_area})
     with PanopticPool(sample.maps, procs, sample.margin) as pool:
-        return pool.pieces([(i, labels, xy, settings, keep_below(size)) for i, (labels, xy) in enumerate(sample.labels)])
+        return pool.pieces([(i, labels, xy, at, keep_below(size)) for i, (labels, xy) in enumerate(sample.labels)])
 
 
 def keep_score(pieces: Sequence[Pieces], weights: NDArray[np.float64], keep: Sequence[NDArray[np.bool_]]) -> Score:
@@ -140,9 +139,9 @@ def fit_keep_rule(pieces: Sequence[Pieces], weights: NDArray[np.float64], below:
     return rule, best[0]
 
 
-def with_keep_rule(thresholds: Thresholds, rule: Thresholds, size: int) -> Thresholds:
+def with_keep_rule(thresholds: Thresholds, rule: Thresholds, watershed: Flowing, size: int) -> Thresholds:
     """`thresholds` for maps of `size` px with the keep rule in place of the min area (back at its default, where the gate does nothing)."""
-    return {**thresholds, "min_instance_area": DEFAULT.scaled(size).min_instance_area, **rule}
+    return {**thresholds, "min_instance_area": watershed.at_size(size).flow.min_instance_area, **rule}
 
 
 # ---------------------------------------------------------------- the whole sweep
@@ -159,28 +158,30 @@ class Sweep(NamedTuple):
     checked_pq: float  # on the check tiles
 
 
-def sweep(tune_sample: Sample, check: Callable[[], Sample], procs: int, log: RunLog) -> Sweep:
-    """Tune the watershed settings on `tune_sample`, fit the keep rule at them, and check both against the defaults on the sample that `check` makes after the
-    first is freed. The keep rule is used when it beats the tuned min area on the check tiles. Maps with a margin (strided) are swept as they are scored."""
+def sweep(tune_sample: Sample, check: Callable[[], Sample], procs: int, log: RunLog, watershed: Watershed) -> Sweep:
+    """Tune the watershed settings on `tune_sample`, and check them against the defaults on the sample that `check` makes after the first is freed. A watershed with a
+    keep rule (the vector one) also gets the rule fitted at the tuned settings, which is used when it beats the tuned min area on the check tiles. Maps with a margin
+    (strided) are swept as they are scored."""
     started = time.time()
     size = tune_sample.size
-    thresholds, best, trail = tune_weighted(tune_sample, procs, log)
-    rule, rule_best = fit_keep_rule(keep_pieces(tune_sample, thresholds, procs), tune_sample.weights, keep_below(size))
-    del tune_sample
-    ruled = with_keep_rule(thresholds, rule, size)
-    before, after, after_rule = score_weighted(check(), [defaults(size), thresholds, ruled], procs)
-    use_rule = rule.get("keep_max_area", 0) > 0 and after_rule["pq"] > after["pq"] + MIN_GAIN
-    log(
-        f"keep rule {rule}: PQ {rule_best['pq']:.4f} on the tune tiles; on the check tiles {after_rule['pq']:.4f} against"
-        f" {after['pq']:.4f} with min_instance_area {thresholds['min_instance_area']} -> {'used' if use_rule else 'not used'}"
-    )
-    if use_rule:
-        thresholds, best, after = ruled, rule_best, after_rule
-    record: dict[str, object] = {
-        "thresholds": thresholds,
-        "tuned_on": best,
-        "checked_on": {"defaults": before, "tuned": after},
-        "keep_rule": {"rule": rule, "used": use_rule, "tuned_on": rule_best, "checked_on": after_rule},
-    }
+    thresholds, best, trail = tune_weighted(tune_sample, procs, log, watershed)
+    record: dict[str, object] = {}
+    if watershed.has_keep_rule() and isinstance(watershed, Flowing):
+        rule, rule_best = fit_keep_rule(keep_pieces(tune_sample, thresholds, procs, watershed), tune_sample.weights, keep_below(size))
+        del tune_sample
+        ruled = with_keep_rule(thresholds, rule, watershed, size)
+        before, after, after_rule = score_weighted(check(), [defaults(watershed, size), thresholds, ruled], procs, watershed)
+        use_rule = rule.get("keep_max_area", 0) > 0 and after_rule["pq"] > after["pq"] + MIN_GAIN
+        log(
+            f"keep rule {rule}: PQ {rule_best['pq']:.4f} on the tune tiles; on the check tiles {after_rule['pq']:.4f} against"
+            f" {after['pq']:.4f} with min_instance_area {thresholds['min_instance_area']} -> {'used' if use_rule else 'not used'}"
+        )
+        if use_rule:
+            thresholds, best, after = ruled, rule_best, after_rule
+        record["keep_rule"] = {"rule": rule, "used": use_rule, "tuned_on": rule_best, "checked_on": after_rule}
+    else:
+        del tune_sample
+        before, after = score_weighted(check(), [defaults(watershed, size), thresholds], procs, watershed)
+    record = {"thresholds": thresholds, "tuned_on": best, "checked_on": {"defaults": before, "tuned": after}, **record}
     log(f"sweep: PQ {trail[0]['pq']:.4f} at the defaults -> {best['pq']:.4f} at {thresholds}; on the check tiles: {before['pq']:.4f} -> {after['pq']:.4f}")
     return Sweep(thresholds, record, trail, time.time() - started, best["pq"], after["pq"])

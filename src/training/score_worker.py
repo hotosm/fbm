@@ -21,7 +21,7 @@ from datetime import date
 from pathlib import Path
 
 from pipeline.layout import open_dataset
-from predictions import score
+from predictions.format import SCHEMA_FILE
 from predictions.score import (
     Labels,
     load_benchmark,
@@ -32,8 +32,6 @@ from predictions.score import (
     tile_counts,
     write_benchmark,
 )
-
-SCHEMA = Path(score.__file__).parent / "schema.json"  # next to the scorer, which the pod has as predictions/score.py
 
 
 def main() -> None:
@@ -48,7 +46,7 @@ def main() -> None:
     root = out / "metrics"
     shutil.rmtree(root, ignore_errors=True)
     root.mkdir()
-    shutil.copy(SCHEMA, root / "schema.json")
+    shutil.copy(SCHEMA_FILE, root / "schema.json")
     write_benchmark(
         dataset, root / "benchmarks" / revision, f"Lund AI Society {revision}", f"Dataset {revision}, sliced by split and country."
     )

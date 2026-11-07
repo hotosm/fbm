@@ -18,11 +18,12 @@ import rasterio.features
 import shapely
 import torch
 from numpy.typing import NDArray
-from postprocess_vector import Settings, instance_map, piece_features
+from postprocess_vector import instance_map, piece_features
 from shapely.strtree import STRtree
 from torch import Tensor
 
 from .preprocess import Label, TileXY, pixel_polygons
+from .watershed import Flowing, Watershed
 
 NAMES = (
     "interior",
@@ -33,8 +34,8 @@ NAMES = (
 type TileCounts = tuple[int, int, int, float]  # true positives, false positives, false negatives, the sum of the matched IoUs
 type Maps = NDArray[np.float32] | NDArray[np.uint8]  # the maps of the tiles: probabilities, or 0..255
 type Job = tuple[
-    int, Sequence[Label], TileXY, Settings
-]  # the index of the tile's maps, its labels, its coordinates, the watershed settings
+    int, Sequence[Label], TileXY, Watershed
+]  # the index of the tile's maps, its labels, its coordinates, the watershed with the settings to score
 
 
 class PixelMetrics:
@@ -117,10 +118,10 @@ def inside(instances: NDArray[np.int32], margin: int) -> NDArray[np.int32]:
     return instances[margin : instances.shape[0] - margin, margin : instances.shape[1] - margin] if margin else instances
 
 
-def match_buildings(maps: NDArray[np.float32], labels: Sequence[Label], tile_xy: TileXY, settings: Settings, margin: int = 0) -> TileCounts:
+def match_buildings(maps: NDArray[np.float32], labels: Sequence[Label], tile_xy: TileXY, watershed: Watershed, margin: int = 0) -> TileCounts:
     """Instances from the predicted maps (4, S, S) in [0, 1], matched one to one with the labelled buildings at IoU > 0.5. With a `margin`, the maps are
     the tile with that many px of its neighbours around it, and the buildings are found on all of it and cut to the tile."""
-    _, ious, wanted = matched_instances(inside(instance_map(maps[0], maps[1], maps[2:4], settings), margin), labels, tile_xy)
+    _, ious, wanted = matched_instances(inside(watershed.instances(maps), margin), labels, tile_xy)
     matched = int((ious > 0).sum())
     return matched, len(ious) - matched, wanted - matched, float(ious.sum())
 
@@ -134,10 +135,10 @@ class Pieces(NamedTuple):
     ious: NDArray[np.float64]  # (small instances,)
 
 
-def tile_pieces(maps: NDArray[np.float32], labels: Sequence[Label], tile_xy: TileXY, settings: Settings, below: int, margin: int = 0) -> Pieces:
-    """The instances of `settings` (with the keep rule off) split at `below` px, for fitting the keep rule. With a `margin` (see `match_buildings`) the matches
+def tile_pieces(maps: NDArray[np.float32], labels: Sequence[Label], tile_xy: TileXY, watershed: Flowing, below: int, margin: int = 0) -> Pieces:
+    """The instances of `watershed` (with the keep rule off) split at `below` px, for fitting the keep rule. With a `margin` (see `match_buildings`) the matches
     are of the buildings cut to the tile, and a building's size and features are those of the whole building."""
-    instances = instance_map(maps[0], maps[1], maps[2:4], replace(settings, keep_max_area=0))
+    instances = instance_map(maps[0], maps[1], maps[2:4], replace(watershed.flow, keep_max_area=0))
     ids, ious, wanted = matched_instances(inside(instances, margin), labels, tile_xy)
     small = np.bincount(instances.ravel(), minlength=int(ids.max(initial=0)) + 1)[ids] < below
     big = ious[~small]
@@ -157,23 +158,23 @@ def shared_array[S: np.generic](dtype: type[S], shape: tuple[int, ...]) -> NDArr
 
 
 def _score(job: Job) -> TileCounts:
-    index, labels, tile_xy, settings = job
+    index, labels, tile_xy, watershed = job
     assert _maps is not None
     maps = _maps[index]
     return match_buildings(
         maps if maps.dtype == np.float32 else maps.astype(np.float32) / 255,
         labels,
         tile_xy,
-        settings,
+        watershed,
         _margin,
     )
 
 
-def _pieces(job: tuple[int, Sequence[Label], TileXY, Settings, int]) -> Pieces:
-    index, labels, tile_xy, settings, below = job
+def _pieces(job: tuple[int, Sequence[Label], TileXY, Flowing, int]) -> Pieces:
+    index, labels, tile_xy, watershed, below = job
     assert _maps is not None
     maps = _maps[index]
-    return tile_pieces(maps if maps.dtype == np.float32 else maps.astype(np.float32) / 255, labels, tile_xy, settings, below, _margin)
+    return tile_pieces(maps if maps.dtype == np.float32 else maps.astype(np.float32) / 255, labels, tile_xy, watershed, below, _margin)
 
 
 def _init_worker() -> None:
@@ -199,8 +200,8 @@ class PanopticPool:
     def map(self, jobs: Sequence[Job]) -> list[TileCounts]:
         return self._pool.map(_score, jobs, chunksize=4)
 
-    def pieces(self, jobs: Sequence[tuple[int, Sequence[Label], TileXY, Settings, int]]) -> list[Pieces]:
-        """`tile_pieces` of each job: the index of the tile's maps, its labels, its coordinates, the settings, the size that splits."""
+    def pieces(self, jobs: Sequence[tuple[int, Sequence[Label], TileXY, Flowing, int]]) -> list[Pieces]:
+        """`tile_pieces` of each job: the index of the tile's maps, its labels, its coordinates, the watershed, the size that splits."""
         return self._pool.map(_pieces, jobs, chunksize=4)
 
     def __enter__(self) -> Self:

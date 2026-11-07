@@ -10,8 +10,9 @@ from hot_worker.data import load_windowed
 from hot_worker.hardware import gpu_stats, host_stats, memory_limit
 from hot_worker.runlog import RunLog
 from postprocess_vector import Settings
-from sweep_worker import in_model_px
 from torch import nn
+
+from predictions.watersheds import Vector
 
 
 def test_the_defaults_of_the_command_line_are_those_of_the_config() -> None:
@@ -140,7 +141,7 @@ def test_the_settings_of_the_strided_sweep_are_given_in_px_of_the_models_own_map
         "min_instance_area": 400,
         "keep_max_area": 600,
     }
-    own = in_model_px(found, 256, 512)  # the sweep scored 512 px maps of a model that sees 256 px
+    own = Vector().in_model_px(found, 256, 512)  # the sweep scored 512 px maps of a model that sees 256 px
     assert own == {
         "footprint_interior": 0.78,
         "footprint_border": 0.01,

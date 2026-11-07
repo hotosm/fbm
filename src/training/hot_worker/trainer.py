@@ -25,6 +25,7 @@ from .runlog import RunLog
 from .schedule import lr_at
 from .tune import TUNE_TILES, Sample, draw_samples, score_weighted, sweep
 from .validate import Metrics, Thresholds, Validator
+from .watershed import VectorWatershed
 from .weights import NEUTRAL
 
 EXIT_SLOW_HOST = 3  # also in train.py
@@ -123,7 +124,7 @@ class Trainer:
         out = self.cfg.out
         self.nets.decoder.load_state_dict(torch.load(out / "dinov3_decoder_best.pt", map_location=self.device))
         tune_at, check_at = draw_samples(len(self.train), TUNE_TILES, self.cfg.seed)
-        found = sweep(self._sample(tune_at), lambda: self._sample(check_at), self.cfg.procs, self.log)
+        found = sweep(self._sample(tune_at), lambda: self._sample(check_at), self.cfg.procs, self.log, VectorWatershed().at_size(self.cfg.img_size))
         self.log.perf(kind="tune", s=round(found.seconds, 1), evals=len(found.trail), pq=round(found.tuned_pq, 4), checked_pq=round(found.checked_pq, 4))
         metrics = json.loads((out / "metrics.json").read_text())
         metrics["panoptic_tuned_weighted"] = found.record
@@ -143,7 +144,7 @@ class Trainer:
         if "panoptic_tuned_weighted" in recorded:
             thresholds: Thresholds = recorded["panoptic_tuned_weighted"]["thresholds"]
             sample = Sample(self.validator.maps_of(self.test), self.test.labels_of(0, len(self.test)), np.ones(len(self.test)))
-            tuned = score_weighted(sample, [thresholds], self.cfg.procs)[0]
+            tuned = score_weighted(sample, [thresholds], self.cfg.procs, VectorWatershed().at_size(self.cfg.img_size))[0]
             result["panoptic_tuned"] = {"thresholds": thresholds, **tuned}
             message += f", {tuned['pq']:.4f} at the tuned settings"
         recorded["test"] = result

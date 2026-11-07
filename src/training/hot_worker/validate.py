@@ -8,7 +8,6 @@ from multiprocessing.pool import AsyncResult
 import numpy as np
 import torch
 from numpy.typing import NDArray
-from postprocess_vector import DEFAULT
 from torch import Tensor
 
 from .config import Config
@@ -25,6 +24,7 @@ from .metrics import (
 )
 from .model import OUTPUTS, Networks, normalise
 from .runlog import RunLog
+from .watershed import VectorWatershed
 
 type Batch = tuple[Tensor, Tensor]  # images (B, 256, 256, 3) uint8 and targets (B, 4, S, S) uint8
 type Metrics = dict[str, dict[str, float]]  # what metrics.json holds: IoU and F1 per output, loss_parts, timing, panoptic
@@ -173,7 +173,7 @@ class Validator:
         pq_tiles = len(tiles)
         if self._maps is None or len(self._maps) != pq_tiles:
             self._maps = shared_array(np.float32, (pq_tiles, OUTPUTS, self.cfg.img_size, self.cfg.img_size))
-        watershed = DEFAULT.scaled(self.cfg.img_size)
+        watershed = VectorWatershed().at_size(self.cfg.img_size)  # the models of this recipe predict a vector
         pixels = PixelMetrics()
         loss_sum, parts_sum, seen = 0.0, torch.zeros(3), 0
         pending: list[AsyncResult[list[TileCounts]]] = []

@@ -13,6 +13,7 @@ from __future__ import (
     annotations,  # pyarrow's classes are generic only for the checker (typings/)
 )
 
+import json
 import os
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -28,6 +29,7 @@ LEVELS = 32
 BITS = 5  # ceil(log2(LEVELS))
 CELL = SIZE * SIZE * BITS // 8
 CHANNELS = ("mask", "boundary", "contact", "vector_x", "vector_y", "distance")  # every channel a model can store; a vector is stored as (v + 1) / 2
+SCHEMA_FILE = Path(__file__).parent / "schema.json"  # the metric registry of the metrics repo: THIS copy is the one, the metrics repo's is made from it and has to be the same
 PART = 2000  # rows per part file, a multiple of ROW_GROUP
 ROW_GROUP = 1000
 PAGE_BYTES = 256 * 1024
@@ -120,3 +122,10 @@ class Parts:
             for s in starts:
                 w.write_table(pq.read_table(self.path(kind, s)).cast(schema), row_group_size=ROW_GROUP)
         os.replace(f"{final}.tmp", final)
+
+
+def check_schema(other: Path) -> None:
+    """Stop when the schema.json at `other` (a clone of the metrics repo, a download of it) is not the one the scorer has: the metrics and their formulas must be the same where the
+    scores are made and where they are kept. Change `schema.json` here, deliberately, and bring the metrics repo's along."""
+    if json.loads(other.read_text()) != json.loads(SCHEMA_FILE.read_text()):
+        raise SystemExit(f"{other} differs from {SCHEMA_FILE}: the scores would be made with one and kept with the other")
