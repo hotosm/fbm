@@ -2,7 +2,7 @@
 
 The dataset's tiles are z19, 256 px, about 0.3 m per pixel. Most projects were flown by drone at 3 to 10 cm per pixel, so
 their imagery shows more at z20 (0.15 m per pixel), which is the scale the model works at when a tile is scaled up to 512 px.
-`build-context` fetches that imagery from the projects' COGs through titiler: for each
+`build-context` fetches that imagery from the projects' COGs through titiler, or from their own tile servers (a TMS that has the zoom): for each
 tile of the dataset its four z20 tiles, put together as one 512 px image. Projects whose imagery is no sharper than the dataset's
 tiles have nothing to add and are left out.
 
@@ -83,7 +83,7 @@ def fetch_url(url: str) -> bytes | None:
     """GET `url`, tried ATTEMPTS times with waits in between; None when the server says there is no tile."""
     for attempt in range(ATTEMPTS):
         try:
-            with urllib.request.urlopen(url, timeout=60) as response:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "dataset-hot/1.0"}), timeout=60) as response:  # some tile servers refuse the default one
                 return None if response.status == 204 else response.read()
         except urllib.error.HTTPError as error:
             if error.code == 404:
@@ -97,8 +97,9 @@ def fetch_url(url: str) -> bytes | None:
     raise AssertionError("unreachable")
 
 
-def tile_url(cog: str, zoom: int, x: int, y: int) -> str:
-    return f"{TITILER}/tiles/WebMercatorQuad/{zoom}/{x}/{y}@1x.jpeg?url={cog}"
+def tile_url(template: str, zoom: int, x: int, y: int) -> str:
+    """The URL of a tile from a template with {z}, {x} and {y} (or {-y}, counted from the south)."""
+    return template.replace("{z}", str(zoom)).replace("{x}", str(x)).replace("{-y}", str(2**zoom - 1 - y)).replace("{y}", str(y))
 
 
 def decode(data: bytes | None) -> np.ndarray:
@@ -111,21 +112,21 @@ def decode(data: bytes | None) -> np.ndarray:
     return image
 
 
-def sharp_image(cog: str, x: int, y: int, fetch: Fetch, zoom: int = ZOOM) -> bytes | None:
+def sharp_image(template: str, x: int, y: int, fetch: Fetch, zoom: int = ZOOM) -> bytes | None:
     """The JPEG of the z19 tile (x, y) from the imagery at `zoom`: its 2^(zoom - 19) squared tiles side by side.
     None when the imagery has none of them, so that the tile's stored image is used instead of a black one."""
     n = 2 ** (zoom - 19)
-    parts = [[fetch(tile_url(cog, zoom, x * n + i, y * n + j)) for i in range(n)] for j in range(n)]
+    parts = [[fetch(tile_url(template, zoom, x * n + i, y * n + j)) for i in range(n)] for j in range(n)]
     if all(part is None for row in parts for part in row):
         return None
     image = np.concatenate([np.concatenate([decode(part) for part in row], 1) for row in parts], 0)
     return cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])[1].tobytes()
 
 
-def write_project(path: Path, project_id: int, tiles: Sequence[tuple[int, int]], cog: str, fetch: Fetch, workers: int) -> int:
+def write_project(path: Path, project_id: int, tiles: Sequence[tuple[int, int]], template: str, fetch: Fetch, workers: int) -> int:
     """The sharp images of `tiles` of a project in a parquet file, written whole or not at all; the tiles that have one."""
     def one(tile: tuple[int, int]) -> bytes | None:
-        return sharp_image(cog, tile[0], tile[1], fetch)
+        return sharp_image(template, tile[0], tile[1], fetch)
 
     with ThreadPoolExecutor(workers) as pool:
         images = list(pool.map(one, tiles))
@@ -172,16 +173,30 @@ def cog_of(project: Mapping[str, object]) -> str | None:
     return None if match is None else COG.format(match.group(1))
 
 
+def template_of(project: Mapping[str, object]) -> str | None:
+    """The URL template to fetch a project's sharp tiles from: titiler for imagery on OpenAerialMap, otherwise the project's own tile
+    server (its imagery URL), which may have no zoom beyond the dataset's: `build` finds out."""
+    cog = cog_of(project)
+    if cog is not None:
+        return f"{TITILER}/tiles/WebMercatorQuad/{{z}}/{{x}}/{{y}}@1x.jpeg?url={cog}"
+    url = text(project, "imagery_url")
+    return url if re.match(r"^https?://.*\{z\}.*\{x\}.*\{-?y\}", url) else None
+
+
 def zoom_of(project_id: int, project: Mapping[str, object], cog: str, zoom: int) -> tuple[int, float]:
     """The zoom to fetch for a project (at most `zoom`; 19 when its imagery is no sharper than the tiles) and its metres per pixel."""
     native = native_resolution(cog)
+    return min(drone_zoom(native, metres_at_19(project_id, project)), zoom), native
+
+
+def metres_at_19(project_id: int, project: Mapping[str, object]) -> float:
+    """The metres per pixel of a z19 tile in the middle of a project."""
     match project["bbox"]:
         case [int() | float() as west, int() | float() as south, int() | float() as east, int() | float() as north]:
             pass
         case bbox:
             raise TypeError(f"the project's bbox is {bbox!r}, not four numbers")
-    at_19 = metres_per_px(TileMeta(project_id, tile_x((west + east) / 2), tile_y((south + north) / 2), TILE, TILE))[0]
-    return min(drone_zoom(native, at_19), zoom), native
+    return metres_per_px(TileMeta(project_id, tile_x((west + east) / 2), tile_y((south + north) / 2), TILE, TILE))[0]
 
 
 def tiles_by_project(ds: Dataset, splits: Sequence[str]) -> dict[int, list[tuple[int, int]]]:
@@ -220,14 +235,18 @@ def build(
         if only and project_id not in only:
             continue
         info = ds.projects[project_id]
-        cog = cog_of(info)
+        template = template_of(info)
         label = f"[{number}/{len(by_project)}] {project_id} {text(info, 'name')[:44]}"
-        if cog is None:
-            log.info("%s: no OpenAerialMap imagery, skipped", label)
+        if template is None:
+            log.info("%s: no tile server to ask, skipped", label)
             continue
         path = out / "tiles" / f"train-{project_id:05d}.parquet"
         try:
-            project_zoom, native = zoom_of(project_id, info, cog, zoom)
+            cog = cog_of(info)
+            if cog is not None:
+                project_zoom, native = zoom_of(project_id, info, cog, zoom)
+            else:  # a tile server does not say how sharp its imagery is: take the zoom asked for, and see whether it has tiles there
+                project_zoom, native = zoom, metres_at_19(project_id, info) / 2 ** (zoom - 19)
             if project_zoom <= 19:
                 log.info("%s: the imagery (%.2f m/px) is no sharper than the tiles, skipped", label, native)
                 continue
@@ -235,7 +254,11 @@ def build(
                 log.info("%s: done already", label)
                 continue
             started = time.time()
-            kept = write_project(path, project_id, tiles, cog, fetch, workers)
+            kept = write_project(path, project_id, tiles, template, fetch, workers)
+            if kept == 0:
+                path.unlink()
+                log.info("%s: the imagery has no tiles at z%d, skipped", label, project_zoom)
+                continue
         except (OSError, http.client.HTTPException, ValueError) as error:
             log.warning("%s: failed, %s: %s", label, type(error).__name__, error)
             manifest["failed"][str(project_id)] = f"{type(error).__name__}: {error}"

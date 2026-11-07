@@ -1,7 +1,7 @@
 """Partial stubs for scipy.ndimage: the functions this repo calls, without their `output=` / `distances=` / `indices=` buffers."""
 
 from collections.abc import Sequence
-from typing import Literal, TypeVar
+from typing import Literal, TypeVar, overload
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -29,4 +29,13 @@ def map_coordinates(  # the output has the dtype of the input
     cval: float = 0.0,
     prefilter: bool = True,
 ) -> NDArray[_T]: ...
+@overload
 def distance_transform_edt(input: ArrayLike, sampling: float | Sequence[float] | None = None) -> NDArray[np.float64]: ...  # noqa: A002
+@overload
+def distance_transform_edt(  # the indices of the nearest zero of the input, (ndim, ...)
+    input: ArrayLike,  # noqa: A002
+    sampling: float | Sequence[float] | None = None,
+    *,
+    return_distances: Literal[False],
+    return_indices: Literal[True],
+) -> NDArray[np.int32]: ...

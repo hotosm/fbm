@@ -104,7 +104,7 @@ def ignore_areas(findings: Sequence[Finding], keys: set[Key]) -> dict[Key, list[
     """The areas to ignore for the open findings, by tile: a finding's area is its label as it is and as it would be, cut to each tile it reaches."""
     issues: defaultdict[Key, list[Issue]] = defaultdict(list)
     for finding in findings:
-        geometry = shapely.union_all([shapely.from_wkt(w) for w in (finding.before_wkt, finding.after_wkt) if w is not None])
+        geometry = shapely.union_all([shapely.make_valid(shapely.from_wkt(w)) for w in (finding.before_wkt, finding.after_wkt) if w is not None])  # a drawn or a predicted outline may be self-touching
         west, south, east, north = geometry.bounds
         confidence = calibrate.confidence(finding.score)
         for x in range(tile_x(west), tile_x(east) + 1):

@@ -9,7 +9,6 @@ Each issue has an area in the tile and a confidence in [0, 1].
 # pyright: basic
 # (shapely, pyarrow and cv2 are used directly: their stubs do not describe what the audit calls)
 import io
-import json
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -122,9 +121,12 @@ def label_shapes(pieces: Iterable[Piece], key: Key) -> list[Shape]:
 class Predictions:
     """The buildings one model found on every tile of the dataset, from the polygons of a prediction set, looked up by tile key."""
 
-    def __init__(self, name: str, revision: str = PREDICTIONS_REVISION) -> None:
-        """The set `name` of the hub's prediction sets."""
-        path = hf_hub_download(PREDICTIONS_REPO, f"predictions/{name}/polygons.parquet", repo_type="dataset", revision=revision)
+    def __init__(self, name: str, revision: str = PREDICTIONS_REVISION, root: Path | None = None) -> None:
+        """The set `name` of the hub's prediction sets, or of the folder `root` (as `generate-predictions --out` makes it)."""
+        if root is None:
+            path = hf_hub_download(PREDICTIONS_REPO, f"predictions/{name}/polygons.parquet", repo_type="dataset", revision=revision)
+        else:
+            path = str(root / "predictions" / name / "polygons.parquet")
         table = pq.read_table(path, columns=["project_id", "tile_x", "tile_y", "instances"])
         keys = zip(*(table[c].to_pylist() for c in ("project_id", "tile_x", "tile_y")), strict=True)
         instances = table.column("instances").combine_chunks()
@@ -152,13 +154,6 @@ class Predictions:
 
 
 
-
-
-def sharp_projects() -> set[int]:
-    """The projects whose imagery is sharper than the dataset's tiles (the highres set has a file for them). The others are satellite
-    imagery of a quality at which neither the models nor a person can judge the labels, so the audit leaves them out."""
-    path = hf_hub_download("LundAISociety/hot-building-segmentation-highres", "manifest.json", repo_type="dataset")
-    return {int(p) for p in json.loads(Path(path).read_text())["projects"]}
 
 
 def project_rows(ds: Dataset, project: int) -> list[int]:

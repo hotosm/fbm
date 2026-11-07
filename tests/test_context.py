@@ -1,6 +1,7 @@
 import http.client
 import json
 import urllib.error
+import urllib.request
 from collections.abc import Iterator
 from email.message import Message
 from pathlib import Path
@@ -23,11 +24,13 @@ from training.context import (
     decode,
     fetch_url,
     sharp_image,
+    template_of,
     tile_url,
     write_project,
 )
 
 COG = "https://example.org/cog.tif"
+TEMPLATE = f"https://titiler.example.org/cog/tiles/WebMercatorQuad/{{z}}/{{x}}/{{y}}@1x.jpeg?url={COG}"
 
 COLORS = {
     (0, 0): (255, 0, 0),
@@ -71,16 +74,16 @@ def fake_fetch(
 
 def test_a_z19_tile_is_put_together_from_its_four_z20_tiles() -> None:
     requests: list[str] = []
-    image = read(sharp_image(COG, 10, 20, fake_fetch(requests)))
+    image = read(sharp_image(TEMPLATE, 10, 20, fake_fetch(requests)))
     assert image.shape == (2 * TILE, 2 * TILE, 3)
-    assert sorted(requests) == sorted(tile_url(COG, 20, 20 + i, 40 + j) for i in (0, 1) for j in (0, 1))
+    assert sorted(requests) == sorted(tile_url(TEMPLATE, 20, 20 + i, 40 + j) for i in (0, 1) for j in (0, 1))
     for (i, j), color in COLORS.items():  # the tile at (i, j) of the four is in that quarter of the image
         quarter = image[j * TILE : (j + 1) * TILE, i * TILE : (i + 1) * TILE].reshape(-1, 3).mean(0)
         assert np.abs(quarter - color).max() < 12
 
 
 def test_a_tile_that_titiler_does_not_have_is_black() -> None:
-    image = read(sharp_image(COG, 10, 20, fake_fetch(missing={(20, 21, 40)})))
+    image = read(sharp_image(TEMPLATE, 10, 20, fake_fetch(missing={(20, 21, 40)})))
     inside = slice(16, TILE - 16)  # away from the edges, where the JPEG rings
     assert (
         image[inside, TILE + 16 : 2 * TILE - 16].max() < 12 and image[inside, inside].max() > 200
@@ -91,6 +94,19 @@ def test_a_tile_that_titiler_does_not_have_is_black() -> None:
 def test_something_that_is_not_a_tile_is_refused() -> None:
     with pytest.raises(ValueError, match="256 px"):
         decode(solid((1, 2, 3), 100))
+
+
+def test_a_tile_server_url_is_filled_in_with_the_south_counted_y() -> None:
+    assert tile_url("https://s.example.org/{z}/{x}/{-y}.png", 20, 5, 6) == f"https://s.example.org/20/5/{2**20 - 1 - 6}.png"
+    assert tile_url("https://s.example.org/{z}/{x}/{y}.png", 20, 5, 6) == "https://s.example.org/20/5/6.png"
+
+
+def test_the_tiles_come_from_titiler_for_openaerialmap_imagery_and_from_the_imagery_url_for_a_tile_server() -> None:
+    oam = template_of({"imagery_url": "https://tiles.openaerialmap.org/abc/0/def/{z}/{x}/{y}"})
+    assert oam is not None and oam.startswith("https://titiler.hotosm.org/cog/tiles/") and "abc/0/def.tif" in oam
+    server = "https://geoserver.example.org/tms/1.0.0/Layer@EPSG:900913@png/{z}/{x}/{-y}.png"
+    assert template_of({"imagery_url": server}) == server
+    assert template_of({"imagery_url": "https://example.org/imagery"}) is None
 
 
 def test_the_cog_comes_from_the_openaerialmap_url() -> None:
@@ -121,37 +137,37 @@ def test_a_request_that_fails_is_tried_again_and_a_missing_tile_is_not(monkeypat
     monkeypatch.setattr(context.time, "sleep", no_sleep)
     answers: Iterator[Exception | Response] = iter([urllib.error.URLError("reset"), http_error("u", 503), Response(200, b"ok")])
 
-    def urlopen(url: str, timeout: float) -> Response:
+    def urlopen(request: urllib.request.Request, timeout: float) -> Response:
         answer = next(answers)
         if isinstance(answer, Exception):
             raise answer
         return answer
 
     monkeypatch.setattr(context.urllib.request, "urlopen", urlopen)
-    assert fetch_url("u") == b"ok"
+    assert fetch_url("https://example.org/u") == b"ok"
 
-    def missing(url: str, timeout: float) -> Response:
-        raise http_error(url, 404)
+    def missing(request: urllib.request.Request, timeout: float) -> Response:
+        raise http_error(request.full_url, 404)
 
     monkeypatch.setattr(context.urllib.request, "urlopen", missing)
-    assert fetch_url("u") is None
+    assert fetch_url("https://example.org/u") is None
 
-    def no_content(url: str, timeout: float) -> Response:
+    def no_content(request: urllib.request.Request, timeout: float) -> Response:
         return Response(204)
 
     monkeypatch.setattr(context.urllib.request, "urlopen", no_content)
-    assert fetch_url("u") is None
+    assert fetch_url("https://example.org/u") is None
 
 
 def test_a_request_that_keeps_failing_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(context.time, "sleep", no_sleep)
 
-    def refused(url: str, timeout: float) -> Response:
-        raise http_error(url, 403)
+    def refused(request: urllib.request.Request, timeout: float) -> Response:
+        raise http_error(request.full_url, 403)
 
     monkeypatch.setattr(context.urllib.request, "urlopen", refused)
     with pytest.raises(urllib.error.HTTPError):
-        fetch_url("u")
+        fetch_url("https://example.org/u")
 
 
 def dataset_with_two_projects(tmp_path: Path) -> Dataset:
@@ -213,13 +229,13 @@ def test_a_run_writes_one_file_per_project_with_sharper_imagery_and_goes_on_wher
 
 def test_a_tile_that_the_imagery_does_not_reach_at_all_has_no_sharp_image() -> None:
     everything_missing = {(20, 20 + i, 40 + j) for i in (0, 1) for j in (0, 1)}
-    assert sharp_image(COG, 10, 20, fake_fetch(missing=everything_missing)) is None
+    assert sharp_image(TEMPLATE, 10, 20, fake_fetch(missing=everything_missing)) is None
 
 
 def test_the_tiles_without_a_sharp_image_are_left_out_of_the_file(tmp_path: Path) -> None:
     path = tmp_path / "train-00001.parquet"
     gone = {(20, 22, 40 + j) for j in (0, 1)} | {(20, 23, 40 + j) for j in (0, 1)}  # the z20 tiles of the z19 tile (11, 20)
-    kept = write_project(path, 1, [(10, 20), (11, 20)], COG, fake_fetch(missing=gone), workers=2)
+    kept = write_project(path, 1, [(10, 20), (11, 20)], TEMPLATE, fake_fetch(missing=gone), workers=2)
     assert kept == 1 and pq.read_table(path)["tile_x"].to_pylist() == [10]
 
 
@@ -234,14 +250,14 @@ def test_a_request_that_is_refused_for_the_rate_or_stops_short_is_tried_again(mo
         ]
     )
 
-    def urlopen(url: str, timeout: float) -> Response:
+    def urlopen(request: urllib.request.Request, timeout: float) -> Response:
         answer = next(answers)
         if isinstance(answer, Exception):
             raise answer
         return answer
 
     monkeypatch.setattr(context.urllib.request, "urlopen", urlopen)
-    assert fetch_url("u") == b"ok"
+    assert fetch_url("https://example.org/u") == b"ok"
 
 
 def test_a_project_that_fails_is_noted_and_the_others_are_done(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

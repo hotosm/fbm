@@ -2,7 +2,7 @@
 
     the findings   one per building a step looks at: a building two steps (or two tiles) both find is one finding, with the higher score
 
-Only the projects with imagery sharper than the dataset's (`sharp_projects`) are scanned: on satellite imagery neither the models nor a person can judge a label.
+Every project is scanned, sharp imagery or not; a reviewer can judge less on satellite imagery, and the findings of such a project are for them to weigh.
 The projects in `SKIP` have labels that were edited by hand, and are left alone. A scan reads the predictions of 4 models from the hub, and takes a while.
 """
 
@@ -16,7 +16,7 @@ from pipeline.layout import DATASET_REPO, open_dataset
 from pipeline.review.schema import Finding
 from pipeline.review.suggest import Suggestion, suggestion_id, to_finding
 from pipeline.review.versions import latest
-from pipeline.steps.common import MODELS, AuditTile, Predictions, load_tiles, project_rows, sharp_projects
+from pipeline.steps.common import MODELS, AuditTile, Predictions, load_tiles, project_rows
 from pipeline.steps.suggestions import STEPS
 
 TOP = 200  # the findings of one kind that a scan keeps, the surest: it is for the top of the list, not for all the steps can say
@@ -69,10 +69,7 @@ def scan(steps: Sequence[str], workers: int) -> tuple[str, list[Finding]]:
     version = latest()
     dataset = f"hub:{DATASET_REPO}@{version}"
     ds = open_dataset(dataset)
-    sharp = sharp_projects()
-    projects = sorted(
-        (p for p in ds.projects if p in sharp and p not in SKIP), key=lambda p: -ds.projects[p]["tiles"]
-    )  # the big ones first
+    projects = sorted((p for p in ds.projects if p not in SKIP), key=lambda p: -ds.projects[p]["tiles"])  # the big ones first
     found: list[Finding] = []
     with ProcessPoolExecutor(workers) as pool:
         futures = {p: pool.submit(scan_project, dataset, p, list(steps), version) for p in projects}
