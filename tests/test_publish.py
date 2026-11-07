@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from training.publish import Json, Launch, bill, build, postprocess, problems, read, table, with_prediction, with_table
+from training.publish import Json, Launch, bill, build, metrics_files, postprocess, problems, read, table, with_prediction, with_table
 
 LAUNCH = Launch(
     name="v9.9-test",
@@ -170,3 +170,29 @@ def test_a_prediction_set_is_added_to_the_manifest_with_the_dataset_and_the_mode
     assert isinstance(second["predictions"], dict) and set(second["predictions"]) == {"v9.9-test", "other"}
     with pytest.raises(SystemExit, match="already"):
         with_prediction(second, "other", ["mask"], DATASET, "ghi")
+
+
+def test_the_scores_of_a_run_go_to_the_metrics_repo_without_touching_what_it_has(tmp_path: Path) -> None:
+    for path in (
+        "schema.json",
+        "benchmarks/v1.1/tiles.parquet",
+        "benchmarks/v1.1/benchmark.json",
+        "models/m/results/v1.1.json",
+        "models/m/tile_scores/v1.1.parquet",
+    ):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text("x")
+    assert set(metrics_files(tmp_path, [], "m")) == {
+        "schema.json",
+        "benchmarks/v1.1/tiles.parquet",
+        "benchmarks/v1.1/benchmark.json",
+        "models/m/results/v1.1.json",
+        "models/m/tile_scores/v1.1.parquet",
+    }
+    have = ["schema.json", "benchmarks/v1.1/tiles.parquet", "benchmarks/v1.1/benchmark.json", "models/other/results/v1.1.json"]
+    assert set(metrics_files(tmp_path, have, "m")) == {
+        "models/m/results/v1.1.json",
+        "models/m/tile_scores/v1.1.parquet",
+    }  # the schema and the benchmark are there
+    with pytest.raises(SystemExit, match="not overwritten"):
+        metrics_files(tmp_path, [*have, "models/m/results/v1.1.json"], "m")

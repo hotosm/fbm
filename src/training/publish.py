@@ -27,6 +27,9 @@ from training.hot_worker import recipe
 type Json = None | bool | int | float | str | list[Json] | dict[str, Json]
 
 MODEL_REPO = "LundAISociety/hot-models"
+METRICS_REPO = (
+    "LundAISociety/hot-metrics"  # the scores of every model on every benchmark: schema.json, benchmarks/<dataset version>/, models/<name>/
+)
 PREDICTIONS_REPO = "LundAISociety/hot-building-predictions"  # where the pod puts the strided predictions of a model (upload_worker.py), under predictions/<name>/
 TREE = f"https://huggingface.co/{MODEL_REPO}/tree/main"
 TABLE_HEADER = "| model | category | released | what it is |"
@@ -248,6 +251,37 @@ def add_prediction_entry(name: str, prediction: Path) -> None:
         repo_type="dataset",
         commit_message=f"manifest: add {name}",
     )
+
+
+def metrics_files(folder: Path, existing: Sequence[str], name: str) -> dict[str, Path]:
+    """The files of a run's scores (`folder` has schema.json, benchmarks/<version>/ and models/<name>/, as score_worker.py makes them) that the metrics repo should get, by their path in it: the run's own
+    `models/<name>/`, and the schema and the benchmark only when the repo does not have them (a benchmark is never changed). A model the repo has is refused: nothing is overwritten."""
+    if any(path.startswith(f"models/{name}/") for path in existing):
+        raise SystemExit(f"{METRICS_REPO} has scores of {name} already: not overwritten")
+    files = {f.relative_to(folder).as_posix(): f for f in sorted(folder.rglob("*")) if f.is_file()}
+    have_benchmarks = {"/".join(path.split("/")[:2]) for path in existing if path.startswith("benchmarks/")}
+    return {
+        path: f
+        for path, f in files.items()
+        if path.startswith(f"models/{name}/")
+        or (path == "schema.json" and path not in existing)
+        or (path.startswith("benchmarks/") and "/".join(path.split("/")[:2]) not in have_benchmarks)
+    }
+
+
+def upload_metrics(name: str, folder: Path, repo: str = METRICS_REPO) -> None:
+    """Add the scores of model `name` (and the benchmark, when it is new) to the metrics repo, in one commit."""
+    from huggingface_hub import CommitOperationAdd, HfApi
+
+    api = HfApi()
+    files = metrics_files(folder, api.list_repo_files(repo, repo_type="dataset"), name)
+    api.create_commit(
+        repo_id=repo,
+        repo_type="dataset",
+        operations=[CommitOperationAdd(path, str(f)) for path, f in files.items()],
+        commit_message=f"{name}: scores on every tile of its dataset version",
+    )
+    print(f"https://huggingface.co/datasets/{repo}/tree/main/models/{name}")
 
 
 def table(models: Mapping[str, Mapping[str, Json]]) -> str:

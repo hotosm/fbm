@@ -531,6 +531,7 @@ def publish_run(outdir: Path, pinned: Pinned) -> None:
     publish.upload(folder)
     if (outdir / "out" / "prediction.json").exists(): publish.add_prediction_entry(A.name, outdir / "out" / "prediction.json")  # after the model: the entry names its commit in the model repo
     else: log("no manifest entry: the predictions were not uploaded")
+    if metrics.exists(): publish.upload_metrics(A.name, outdir / "metrics")
 
 def main() -> None:
     if sys.argv[1:2] == ["--watchdog"]: return watchdog(sys.argv[2], int(sys.argv[3]), float(sys.argv[4]))  # the detached process started by run_runpod: run, parent pid, deadline
