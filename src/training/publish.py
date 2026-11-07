@@ -253,6 +253,52 @@ def add_prediction_entry(name: str, prediction: Path) -> None:
     )
 
 
+WRITES = (("model", MODEL_REPO), ("dataset", PREDICTIONS_REPO), ("dataset", METRICS_REPO))  # what a run writes to: (type of repo, repo)
+
+
+def at(value: Json, *path: str) -> Json:
+    """`value[path[0]][path[1]]...`, None where a step is not there."""
+    for key in path:
+        value = value.get(key) if isinstance(value, dict) else None
+    return value
+
+
+def unwritable(who: Mapping[str, Json], repos: Sequence[tuple[str, str]] = WRITES) -> list[str]:
+    """The repos (type, id) that the token behind `who` (the hub's whoami) may not write to. A token of role `write` may write everywhere it can read; a fine-grained one needs `repo.write` on the
+    organisation of the repo, or on the repo itself."""
+    role = at(dict(who), "auth", "accessToken", "role")
+    if role in ("write", "admin"):
+        return []
+    scoped = at(dict(who), "auth", "accessToken", "fineGrained", "scoped") if role == "fineGrained" else None
+    allowed: set[tuple[str, str]] = set()
+    for entry in scoped if isinstance(scoped, list) else []:
+        permissions = at(entry, "permissions")
+        if isinstance(permissions, list) and "repo.write" in permissions:
+            allowed.add((str(at(entry, "entity", "type")), str(at(entry, "entity", "name"))))
+    return [
+        f"{kind} {repo}" for kind, repo in repos if not {(kind, repo), ("org", repo.split("/")[0]), ("user", repo.split("/")[0])} & allowed
+    ]
+
+
+def check_write_access(token: str) -> None:
+    """Stop before anything is billed when the token is bad, may not write to the repos a run writes to, or when one of them is not there."""
+    from huggingface_hub import HfApi
+    from huggingface_hub.errors import HfHubHTTPError
+
+    api = HfApi(token=token)
+    try:
+        who: dict[str, Json] = api.whoami(token=token)  # pyright: ignore[reportUnknownMemberType]  # the hub's answer is a bare dict
+    except HfHubHTTPError as error:
+        raise SystemExit(f"the HF token is rejected by the hub: {error}") from error
+    if no := unwritable(who):
+        raise SystemExit(f"the HF token ({who.get('name')}) may not write to: {', '.join(no)}")
+    for kind, repo in WRITES:
+        try:
+            api.repo_info(repo, repo_type=kind)
+        except HfHubHTTPError as error:
+            raise SystemExit(f"{repo} ({kind}) is not reachable with this token: {error}") from error
+
+
 def metrics_files(folder: Path, existing: Sequence[str], name: str) -> dict[str, Path]:
     """The files of a run's scores (`folder` has schema.json, benchmarks/<version>/ and models/<name>/, as score_worker.py makes them) that the metrics repo should get, by their path in it: the run's own
     `models/<name>/`, and the schema and the benchmark only when the repo does not have them (a benchmark is never changed). A model the repo has is refused: nothing is overwritten."""

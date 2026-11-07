@@ -106,6 +106,8 @@ def dataset_id(link: str) -> str:
 
 def preflight_hf(ds: str, token: str, cfg: Config) -> tuple[str, str | None]:
     """checks the token, the datasets, the licence and the name before anything is billed; returns the dataset's and the context's commits"""
+    from training import publish
+    publish.check_write_access(token)  # first: a run that cannot upload its model, scores and predictions at the end is wasted
     try: _, b = hf_get("https://huggingface.co/api/whoami-v2", token); who: JSON = json.loads(b)
     except urllib.error.HTTPError as e: die(f"HF token rejected ({e.code})")
     vit = ENCODER  # gated: the token's account must have accepted the licence

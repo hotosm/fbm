@@ -3,7 +3,20 @@ from pathlib import Path
 
 import pytest
 
-from training.publish import Json, Launch, bill, build, metrics_files, postprocess, problems, read, table, with_prediction, with_table
+from training.publish import (
+    Json,
+    Launch,
+    bill,
+    build,
+    metrics_files,
+    postprocess,
+    problems,
+    read,
+    table,
+    unwritable,
+    with_prediction,
+    with_table,
+)
 
 LAUNCH = Launch(
     name="v9.9-test",
@@ -196,3 +209,22 @@ def test_the_scores_of_a_run_go_to_the_metrics_repo_without_touching_what_it_has
     }  # the schema and the benchmark are there
     with pytest.raises(SystemExit, match="not overwritten"):
         metrics_files(tmp_path, [*have, "models/m/results/v1.1.json"], "m")
+
+
+def who(role: str, scoped: list[Json] | None = None) -> dict[str, Json]:
+    token: dict[str, Json] = {"role": role}
+    if scoped is not None:
+        token["fineGrained"] = {"scoped": scoped}
+    return {"name": "me", "auth": {"accessToken": token}}
+
+
+def test_a_token_that_may_not_write_to_the_repos_of_a_run_is_found_before_the_run() -> None:
+    assert unwritable(who("write")) == []
+    assert len(unwritable(who("read"))) == 3
+    org: list[Json] = [{"entity": {"type": "org", "name": "LundAISociety"}, "permissions": ["repo.content.read", "repo.write"]}]
+    assert unwritable(who("fineGrained", org)) == []
+    read_only: list[Json] = [{"entity": {"type": "org", "name": "LundAISociety"}, "permissions": ["repo.content.read"]}]
+    assert len(unwritable(who("fineGrained", read_only))) == 3
+    one: list[Json] = [{"entity": {"type": "model", "name": "LundAISociety/hot-models"}, "permissions": ["repo.write"]}]
+    assert unwritable(who("fineGrained", one)) == ["dataset LundAISociety/hot-building-predictions", "dataset LundAISociety/hot-metrics"]
+    assert len(unwritable({"name": "me"})) == 3  # no token information: nothing is assumed
