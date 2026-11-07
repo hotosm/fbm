@@ -27,6 +27,7 @@ from training.hot_worker import recipe
 type Json = None | bool | int | float | str | list[Json] | dict[str, Json]
 
 MODEL_REPO = "LundAISociety/hot-models"
+PREDICTIONS_REPO = "LundAISociety/hot-building-predictions"  # where the pod puts the strided predictions of a model (upload_worker.py), under predictions/<name>/
 TREE = f"https://huggingface.co/{MODEL_REPO}/tree/main"
 TABLE_HEADER = "| model | category | released | what it is |"
 CATEGORY = "Lund AI Society"
@@ -195,6 +196,58 @@ def problems(folder: Path) -> list[str]:
     if read(folder / "model.json").get("name") != folder.name:
         found.append(f"model.json names the model {read(folder / 'model.json').get('name')!r}, the folder is {folder.name!r}")
     return found
+
+
+def with_prediction(
+    manifest: Mapping[str, Json], name: str, channels: Sequence[str], dataset: Mapping[str, Json], model_commit: str
+) -> dict[str, Json]:
+    """The predictions repo's manifest with the strided prediction set of model `name` added (the set is `predictions/<name>/`, made on `dataset` by the model at `model_commit` of the model repo, trained on
+    the same dataset version). An id the manifest has is never changed."""
+
+    def section(key: str) -> dict[str, Json]:
+        value = manifest.get(key)
+        return dict(value) if isinstance(value, dict) else {}
+
+    datasets, models, predictions = section("datasets"), section("models"), section("predictions")
+    if name in predictions or name in models:
+        raise SystemExit(f"the predictions manifest has {name} already: published ids are not changed")
+    revision = str(dataset["revision"])
+    datasets.setdefault(revision, dict(dataset))
+    models[name] = {"repo": MODEL_REPO, "revision": model_commit, "trained_on": revision}
+    predictions[name] = {
+        "label": name,
+        "model": name,
+        "dataset": revision,
+        "channels": list(channels),
+        "file": f"predictions/{name}/channels.parquet",
+        "polygons": f"predictions/{name}/polygons.parquet",
+    }
+    return {**manifest, "format": manifest.get("format", 1), "datasets": datasets, "models": models, "predictions": predictions}
+
+
+def add_prediction_entry(name: str, prediction: Path) -> None:
+    """Add the strided predictions that the pod uploaded (`prediction.json` of the run) to the manifest of the predictions repo, naming the model repo's current commit, which has the model."""
+    from huggingface_hub import HfApi
+
+    from predictions.models._common import hf_hub_download
+
+    info = read(prediction)
+    channels, dataset = info["channels"], info["dataset"]
+    if not isinstance(channels, list) or not isinstance(dataset, dict):
+        raise TypeError(f"{prediction} is not what upload_worker.py writes")
+    api = HfApi()
+    manifest = read(Path(hf_hub_download(PREDICTIONS_REPO, "manifest.json", None, "dataset")))
+    commit = api.model_info(MODEL_REPO).sha
+    if commit is None:
+        raise SystemExit(f"{MODEL_REPO} has no commit")
+    updated = with_prediction(manifest, name, [str(c) for c in channels], dataset, commit)
+    api.upload_file(
+        path_or_fileobj=(json.dumps(updated, indent=2) + "\n").encode(),
+        path_in_repo="manifest.json",
+        repo_id=PREDICTIONS_REPO,
+        repo_type="dataset",
+        commit_message=f"manifest: add {name}",
+    )
 
 
 def table(models: Mapping[str, Mapping[str, Json]]) -> str:

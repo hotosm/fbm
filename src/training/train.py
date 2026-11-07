@@ -271,6 +271,10 @@ def fmt_cost(t0: float) -> str: return f"${(time.time() - t0) / 3600 * A.price:.
 PREDICT_PIPELINE = ("__init__.py", "base.py", "layout.py", "tile.py")  # of pipeline/: what predictions/ reads of the dataset
 PREDICT_SKIPPED = ("cli.py", "image.py", "__main__.py")  # of predictions/: the command line tools
 
+def publish_repo() -> str:
+    from training import publish
+    return publish.PREDICTIONS_REPO
+
 def pack_job() -> bytes:
     """The worker as a tar to unpack into the job directory: train_worker.py, hot_worker/ and the watershed behind the panoptic quality, and for the predictions
     after the training sweep_worker.py and predict_worker.py with the packages they use (hot_worker/ again as training/hot_worker/, which is where predictions/ looks for the network)."""
@@ -281,6 +285,7 @@ def pack_job() -> bytes:
         tar.add(HERE / "sweep_worker.py", arcname="sweep_worker.py")
         tar.add(HERE / "predict_worker.py", arcname="predict_worker.py")
         tar.add(HERE / "score_worker.py", arcname="score_worker.py")
+        tar.add(HERE / "upload_worker.py", arcname="upload_worker.py")
         tar.add(src / "predictions" / "schema.json", arcname="predictions/schema.json")
         tar.add(src / "inference" / "postprocess_vector.py", arcname="postprocess_vector.py")
         for f in sorted((HERE / "hot_worker").glob("*.py")): tar.add(f, arcname=f"hot_worker/{f.name}"); tar.add(f, arcname=f"training/hot_worker/{f.name}")
@@ -299,7 +304,9 @@ def run_job(box: Box, keydir: str, wargs: list[str], tok: str, t0: float, hours:
               f"if [ $code -eq 0 ]; then uv run --python 3.12 sweep_worker.py out >> run.log 2>&1 || echo 'strided sweep failed' >> run.log;"
               f" uv run --python 3.12 predict_worker.py out >> run.log 2>&1 || echo 'strided predictions failed' >> run.log;"
               # and their scores on every tile of the dataset, as the metrics repo wants them (out/metrics.tar); the launcher names the model and the commit of the scorer
-              f" HOT_MODEL={shlex.quote(A.name)} HOT_SCORER={shlex.quote(JOB['scorer'])} uv run --python 3.12 score_worker.py out >> run.log 2>&1 || echo 'scoring failed' >> run.log; fi\necho $code > exit_code\n")
+              f" HOT_MODEL={shlex.quote(A.name)} HOT_SCORER={shlex.quote(JOB['scorer'])} uv run --python 3.12 score_worker.py out >> run.log 2>&1 || echo 'scoring failed' >> run.log;"
+              # the predictions go to the predictions repo from the pod (about 4 GB: too much for the ssh link); out/prediction.json is what the launcher adds to the manifest from
+              f" HOT_MODEL={shlex.quote(A.name)} HOT_PREDICTIONS_REPO={publish_repo()} uv run --python 3.12 upload_worker.py out >> run.log 2>&1 || echo 'uploading the predictions failed' >> run.log; fi\necho $code > exit_code\n")
     (Path(keydir) / "run.sh").write_text(run_sh)
     r = box.ssh("mkdir -p ~/job && tar xf - -C ~/job", input=pack_job(), text=False, timeout=300); assert r.returncode == 0, f"copying the worker to the machine failed: {r.stderr[-200:]!r}"
     assert box.put(Path(keydir) / "run.sh", "job/").returncode == 0, "scp failed"
@@ -522,6 +529,8 @@ def publish_run(outdir: Path, pinned: Pinned) -> None:
         log(f"scores for the metrics repo: {outdir / 'metrics'}")
     else: log("no scores: the scoring on the pod did not finish")
     publish.upload(folder)
+    if (outdir / "out" / "prediction.json").exists(): publish.add_prediction_entry(A.name, outdir / "out" / "prediction.json")  # after the model: the entry names its commit in the model repo
+    else: log("no manifest entry: the predictions were not uploaded")
 
 def main() -> None:
     if sys.argv[1:2] == ["--watchdog"]: return watchdog(sys.argv[2], int(sys.argv[3]), float(sys.argv[4]))  # the detached process started by run_runpod: run, parent pid, deadline

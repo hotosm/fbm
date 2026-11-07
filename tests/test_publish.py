@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from training.publish import Json, Launch, bill, build, postprocess, problems, read, table, with_table
+from training.publish import Json, Launch, bill, build, postprocess, problems, read, table, with_prediction, with_table
 
 LAUNCH = Launch(
     name="v9.9-test",
@@ -144,3 +144,29 @@ def test_the_readme_table_lists_ours_first_and_replaces_the_old_one() -> None:
     readme = "intro\n\n" + table({"old": models["a-ours"]}) + "\n\nAlso in this repo"
     updated = with_table(readme, models)
     assert "[old]" not in updated and updated.startswith("intro\n\n") and updated.endswith("\n\nAlso in this repo")
+
+
+DATASET: dict[str, Json] = {"repo": "x/y", "revision": "v1.1", "label": "v1.1", "tiles": 7, "commit": "c"}
+
+
+def test_a_prediction_set_is_added_to_the_manifest_with_the_dataset_and_the_model_commit() -> None:
+    first = with_prediction(
+        {"format": 1, "datasets": {}, "models": {}, "predictions": {}}, "v9.9-test", ["mask", "boundary"], DATASET, "abc"
+    )
+    assert first["datasets"] == {"v1.1": DATASET} and first["models"] == {
+        "v9.9-test": {"repo": "LundAISociety/hot-models", "revision": "abc", "trained_on": "v1.1"}
+    }
+    assert first["predictions"] == {
+        "v9.9-test": {
+            "label": "v9.9-test",
+            "model": "v9.9-test",
+            "dataset": "v1.1",
+            "channels": ["mask", "boundary"],
+            "file": "predictions/v9.9-test/channels.parquet",
+            "polygons": "predictions/v9.9-test/polygons.parquet",
+        }
+    }
+    second = with_prediction(first, "other", ["mask"], DATASET, "def")
+    assert isinstance(second["predictions"], dict) and set(second["predictions"]) == {"v9.9-test", "other"}
+    with pytest.raises(SystemExit, match="already"):
+        with_prediction(second, "other", ["mask"], DATASET, "ghi")
