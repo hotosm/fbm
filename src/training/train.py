@@ -65,6 +65,7 @@ class Pinned(NamedTuple):  # the commits a model records: the code it is trained
 A = Args()  # filled in place by main()
 EXTRA: list[str] = []  # the flags `ap` doesn't know, passed on to train_worker.py; filled by main()
 CFG: dict[str, JSON] = {}  # the worker's Config as a dict; filled by main()
+JOB: dict[str, str] = {'scorer': '<commit>'}  # what the pod's scoring step is told by the launcher: the commit of the code (filled by main())
 
 ap = argparse.ArgumentParser(description="train the building segmenter on an HF dataset on a RunPod GPU pod; flags it doesn't know are passed to train_worker.py (--revision, --epochs, --context, --no-ignore, ...: see `python src/training/train_worker.py --help`)")
 ap.add_argument("dataset", nargs="?", help="HF dataset link or id in the pipeline.layout format (project_id, tile_x, tile_y, image, labels)")
@@ -268,7 +269,7 @@ class Box:
 def fmt_cost(t0: float) -> str: return f"${(time.time() - t0) / 3600 * A.price:.2f} ({(time.time() - t0) / 60:.0f} min)"
 
 PREDICT_PIPELINE = ("__init__.py", "base.py", "layout.py", "tile.py")  # of pipeline/: what predictions/ reads of the dataset
-PREDICT_SKIPPED = ("cli.py", "score.py", "image.py", "__main__.py")  # of predictions/: the scoring and the single-image tools need libraries the pod does not install
+PREDICT_SKIPPED = ("cli.py", "image.py", "__main__.py")  # of predictions/: the command line tools
 
 def pack_job() -> bytes:
     """The worker as a tar to unpack into the job directory: train_worker.py, hot_worker/ and the watershed behind the panoptic quality, and for the predictions
@@ -279,6 +280,8 @@ def pack_job() -> bytes:
         tar.add(HERE / "train_worker.py", arcname="train_worker.py")
         tar.add(HERE / "sweep_worker.py", arcname="sweep_worker.py")
         tar.add(HERE / "predict_worker.py", arcname="predict_worker.py")
+        tar.add(HERE / "score_worker.py", arcname="score_worker.py")
+        tar.add(src / "predictions" / "schema.json", arcname="predictions/schema.json")
         tar.add(src / "inference" / "postprocess_vector.py", arcname="postprocess_vector.py")
         for f in sorted((HERE / "hot_worker").glob("*.py")): tar.add(f, arcname=f"hot_worker/{f.name}"); tar.add(f, arcname=f"training/hot_worker/{f.name}")
         tar.add(HERE / "__init__.py", arcname="training/__init__.py")
@@ -294,7 +297,9 @@ def run_job(box: Box, keydir: str, wargs: list[str], tok: str, t0: float, hours:
               f"uv run --python 3.12 train_worker.py {shlex.join(wargs)} > run.log 2>&1\ncode=$?\n"
               # after a training that went well, the strided predictions of the model; a failure of them does not fail the run (the weights are worth more)
               f"if [ $code -eq 0 ]; then uv run --python 3.12 sweep_worker.py out >> run.log 2>&1 || echo 'strided sweep failed' >> run.log;"
-              f" uv run --python 3.12 predict_worker.py out >> run.log 2>&1 || echo 'strided predictions failed' >> run.log; fi\necho $code > exit_code\n")
+              f" uv run --python 3.12 predict_worker.py out >> run.log 2>&1 || echo 'strided predictions failed' >> run.log;"
+              # and their scores on every tile of the dataset, as the metrics repo wants them (out/metrics.tar); the launcher names the model and the commit of the scorer
+              f" HOT_MODEL={shlex.quote(A.name)} HOT_SCORER={shlex.quote(JOB['scorer'])} uv run --python 3.12 score_worker.py out >> run.log 2>&1 || echo 'scoring failed' >> run.log; fi\necho $code > exit_code\n")
     (Path(keydir) / "run.sh").write_text(run_sh)
     r = box.ssh("mkdir -p ~/job && tar xf - -C ~/job", input=pack_job(), text=False, timeout=300); assert r.returncode == 0, f"copying the worker to the machine failed: {r.stderr[-200:]!r}"
     assert box.put(Path(keydir) / "run.sh", "job/").returncode == 0, "scp failed"
@@ -507,6 +512,11 @@ def publish_run(outdir: Path, pinned: Pinned) -> None:
     folder = outdir / A.name
     publish.build(outdir / "out", folder, publish.Launch(A.name, A.description, pinned.code, pinned.dataset, pinned.context, gpu, price, seconds, cost))
     log(f"model folder: {folder}")
+    metrics = outdir / "out" / "metrics.tar"
+    if metrics.exists():  # the scores on every tile of the dataset, for a clone of the metrics repo: nothing uploads them
+        with tarfile.open(metrics) as tar: tar.extractall(outdir / "metrics", filter="data")
+        log(f"scores for the metrics repo: {outdir / 'metrics'}")
+    else: log("no scores: the scoring on the pod did not finish")
     publish.upload(folder)
 
 def main() -> None:
@@ -523,6 +533,7 @@ def main() -> None:
     if not cfg.revision: die("--revision is required: the dataset tag the model is trained on, which is recorded with it")
     if not re.fullmatch(r"[\w.-]+", A.name): die(f"{A.name!r} is not a folder name: letters, digits, . _ -")
     pinned = Pinned("<commit>", "<dataset commit>", None) if A.dry_run else Pinned(code_commit(), *preflight_hf(ds, tok, cfg))
+    JOB['scorer'] = pinned.code
     run_runpod(run, wargs_for, tok, out_root() / run, pinned)
 
 if __name__ == "__main__":

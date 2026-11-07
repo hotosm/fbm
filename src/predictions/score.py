@@ -182,6 +182,38 @@ class Benchmark:
         return self.folder.parent.parent
 
 
+def write_benchmark(dataset: Dataset, folder: Path, name: str, description: str) -> None:
+    """benchmarks/<id>/ of the metrics repo for a dataset version: every tile of it, whatever its split, with the split and the country of its project to slice by. The id is the folder's name."""
+    keys = pa.concat_tables(
+        [
+            pq.read_table(dataset.file(f["path"]), columns=list(KEY)).append_column("split", pa.array([f["split"]] * f["rows"]))
+            for f in dataset.files
+        ]
+    )
+    keys = keys.sort_by([(k, "ascending") for k in KEY])
+    projects, xs, ys = keys["project_id"].to_pylist(), keys["tile_x"].to_pylist(), keys["tile_y"].to_pylist()
+    countries = {int(k): str(v["country"]) for k, v in dataset.manifest["projects"].items()}
+    folder.mkdir(parents=True, exist_ok=True)
+    meta = {
+        "format": FORMAT,
+        "id": folder.name,
+        "name": name,
+        "description": description,
+        "dataset": {"repo": str(dataset.manifest["dataset"]["repo"]), "revision": str(dataset.manifest["dataset"]["revision"])},
+        "slice_by": [{"attribute": "split", "label": "Split"}, {"attribute": "country", "label": "Country"}],
+    }
+    (folder / "benchmark.json").write_text(json.dumps(meta, indent=1) + "\n")
+    table = {
+        "project_id": pa.array(projects, pa.int32()),
+        "tile_id": [tile.tile_id(x, y) for x, y in zip(xs, ys, strict=True)],
+        "tile_x": pa.array(xs, pa.int32()),
+        "tile_y": pa.array(ys, pa.int32()),
+        "split": keys["split"].to_pylist(),
+        "country": [countries[p] for p in projects],
+    }
+    pq.write_table(pa.table(table), folder / "tiles.parquet")
+
+
 def load_benchmark(folder: Path) -> Benchmark:
     meta = json.loads((folder / "benchmark.json").read_text())
     if meta["id"] != folder.name:

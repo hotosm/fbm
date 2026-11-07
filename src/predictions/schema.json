@@ -1,0 +1,107 @@
+{
+ "format": 1,
+ "headline": "pq",
+ "counts": {
+  "tiles": "Tiles in the slice.",
+  "tp": "Labelled buildings matched one to one by a predicted polygon at IoU >= 0.5.",
+  "fp": "Predicted polygons with no match.",
+  "fn": "Labelled buildings with no match.",
+  "sum_iou": "Sum of the IoU of the matched pairs.",
+  "sum_polis": "Sum of the PoLiS distance in metres of the matched pairs.",
+  "px_tp": "Pixels predicted and labelled, in the scored part of the tile.",
+  "px_fp": "Pixels predicted but not labelled.",
+  "px_fn": "Pixels labelled but not predicted."
+ },
+ "metrics": [
+  {
+   "id": "pq",
+   "label": "Panoptic quality",
+   "group": "Buildings",
+   "higher_is_better": true,
+   "unit": null,
+   "formula": "sq * rq",
+   "description": "Segmentation quality times recognition quality, over buildings matched one to one."
+  },
+  {
+   "id": "sq",
+   "label": "Segmentation quality",
+   "group": "Buildings",
+   "higher_is_better": true,
+   "unit": null,
+   "formula": "sum_iou / tp",
+   "description": "Mean IoU of the matched buildings: how well the outlines fit once a building is found."
+  },
+  {
+   "id": "rq",
+   "label": "Recognition quality",
+   "group": "Buildings",
+   "higher_is_better": true,
+   "unit": null,
+   "formula": "tp / (tp + (fp + fn) / 2)",
+   "description": "How many buildings are found and how few are invented; F1 of the matching."
+  },
+  {
+   "id": "precision",
+   "label": "Precision",
+   "group": "Buildings",
+   "higher_is_better": true,
+   "unit": null,
+   "formula": "tp / (tp + fp)",
+   "description": "Share of the predicted buildings that match a labelled one."
+  },
+  {
+   "id": "recall",
+   "label": "Recall",
+   "group": "Buildings",
+   "higher_is_better": true,
+   "unit": null,
+   "formula": "tp / (tp + fn)",
+   "description": "Share of the labelled buildings that are found."
+  },
+  {
+   "id": "polis",
+   "label": "PoLiS distance",
+   "group": "Buildings",
+   "higher_is_better": false,
+   "unit": "m",
+   "formula": "sum_polis / tp",
+   "description": "Mean distance between the outlines of matched buildings, in metres; lower is better."
+  },
+  {
+   "id": "px_f1",
+   "label": "Pixel F1",
+   "group": "Pixels",
+   "higher_is_better": true,
+   "unit": null,
+   "formula": "2 * px_tp / (2 * px_tp + px_fp + px_fn)",
+   "description": "Footprint of the mask against the labels, pooled over all pixels of the slice."
+  },
+  {
+   "id": "px_iou",
+   "label": "Pixel IoU",
+   "group": "Pixels",
+   "higher_is_better": true,
+   "unit": null,
+   "formula": "px_tp / (px_tp + px_fp + px_fn)",
+   "description": "Intersection over union of the predicted and labelled footprint."
+  },
+  {
+   "id": "px_precision",
+   "label": "Pixel precision",
+   "group": "Pixels",
+   "higher_is_better": true,
+   "unit": null,
+   "formula": "px_tp / (px_tp + px_fp)",
+   "description": "Share of the predicted pixels that are labelled."
+  },
+  {
+   "id": "px_recall",
+   "label": "Pixel recall",
+   "group": "Pixels",
+   "higher_is_better": true,
+   "unit": null,
+   "formula": "px_tp / (px_tp + px_fn)",
+   "description": "Share of the labelled pixels that are predicted."
+  }
+ ]
+}

@@ -16,9 +16,9 @@ class Weights:
     subfolder: str = ""
 
 
-def hf_hub_download(repo_id: str, filename: str, revision: str | None = None) -> str:
+def hf_hub_download(repo_id: str, filename: str, revision: str | None = None, repo_type: str | None = None) -> str:
     """`huggingface_hub.hf_hub_download` with typed parameters."""
-    return _hf_hub_download(repo_id, filename, revision=revision)
+    return _hf_hub_download(repo_id, filename, revision=revision, repo_type=repo_type)
 
 
 def fetch(spec: str) -> Weights:
