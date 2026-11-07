@@ -58,7 +58,7 @@ INTEGER_COUNTS = frozenset({"tp", "fp", "fn", "px_tp", "px_fp", "px_fn"})  # the
 
 MARGIN = 10  # px of the tile edge that is not scored
 INNER = shapely.box(MARGIN, MARGIN, SIZE - MARGIN, SIZE - MARGIN)
-MASK_LEVEL = LEVELS // 2  # level 16 of 0..31 is 0.516: the first one above 0.5
+MASK_LEVEL = LEVELS // 2  # level 8 of 0..15 is 0.533: the first one above 0.5
 IOU_THRESHOLD = 0.5
 TILE_SCORES = pa.schema(
     [("project_id", pa.int32()), ("tile_id", pa.string())] + [(n, pa.int32() if n in INTEGER_COUNTS else pa.float32()) for n in TILE_COUNTS]

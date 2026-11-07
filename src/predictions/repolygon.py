@@ -1,6 +1,6 @@
 """Polygons made again from the stored channels of a prediction set, without the model: the same polygons as the run made.
 
-A run makes the polygons of a tile from its stored channels (as 5 bit levels) with MARGIN px of its neighbours' around them (`run._polygons`), and nothing else, so the channels file is enough
+A run makes the polygons of a tile from its stored channels (as 4 bit levels) with MARGIN px of its neighbours' around them (`run._polygons`), and nothing else, so the channels file is enough
 to make them again, with other settings or another version of the code. The neighbours are the tiles of the same project in the file; where there is none the margin is zero, as in the run.
 """
 

@@ -6,7 +6,7 @@ nothing: the next window has it nearer the middle) so what is stored is as if th
 same as for plain tiles: one row per tile, with the blended channels and the polygons that the watershed makes from the blended maps. There are no seams at tile
 borders, and a building cut by the border is found from both sides.
 
-The buildings are found on the blended channels of the tile and MARGIN px around it, taken from its neighbours (the channels are the ones the files store, 5 bit, so the polygons can be made from the files again), and cut to the tile (`geo.vectorise(margin=)`): a building across a tile's
+The buildings are found on the blended channels of the tile and MARGIN px around it, taken from its neighbours (the channels are the ones the files store, 4 bit, so the polygons can be made from the files again), and cut to the tile (`geo.vectorise(margin=)`): a building across a tile's
 edge is the same shape from both tiles, and its two pieces meet exactly at the edge. A building that reaches further out than MARGIN is cut by the map's edge, on the far side.
 
 Where the project has no tile (a gap between validated tasks, the edge of the project), the window is filled with the nearest pixels of a tile that is there, which the
@@ -158,7 +158,7 @@ class StridedStream(TileStream):
                 yield Batch(a, rows, np.zeros((0, SIZE, SIZE, 3), np.uint8), Prediction(channels))
 
     def levels_of(self, tiles: list[tuple[int, int, int]], size: int = WINDOW_BATCH) -> Iterator[NDArray[np.uint8]]:
-        """The stored channels (C, S, S) of each of `tiles` (project, x, y) as 5 bit levels, with MARGIN px of neighbours around the tile: what the polygons are made from, for the sweep of the
+        """The stored channels (C, S, S) of each of `tiles` (project, x, y) as 4 bit levels, with MARGIN px of neighbours around the tile: what the polygons are made from, for the sweep of the
         watershed settings. The tiles have to come in order of project and column, so that windows no tile needs again can be forgotten; any tiles of the dataset will do, not only neighbours."""
         for start in range(0, len(tiles), size):
             for blended in self._blended(tiles[start : start + size]):

@@ -25,8 +25,8 @@ import pyarrow.parquet as pq
 from numpy.typing import NDArray
 
 SIZE = 256  # px per side of a stored channel
-LEVELS = 32
-BITS = 5  # ceil(log2(LEVELS))
+LEVELS = 16
+BITS = 4  # ceil(log2(LEVELS))
 CELL = SIZE * SIZE * BITS // 8
 CHANNELS = ("mask", "boundary", "contact", "vector_x", "vector_y", "distance")  # every channel a model can store; a vector is stored as (v + 1) / 2
 SCHEMA_FILE = Path(__file__).parent / "schema.json"  # the metric registry of the metrics repo: THIS copy is the one, the metrics repo's is made from it and has to be the same

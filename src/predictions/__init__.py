@@ -1,6 +1,6 @@
 """Predictions of a model on every tile of a dataset version, in the formats of LundAISociety/hot-building-predictions.
 
-A prediction set is two files per model, `predictions/<id>/channels.parquet` (the model's maps, 256 px, 32 levels) and `predictions/<id>/polygons.parquet`
+A prediction set is two files per model, `predictions/<id>/channels.parquet` (the model's maps, 256 px, 16 levels) and `predictions/<id>/polygons.parquet`
 (the buildings it finds, as polygons), plus an entry in `manifest.json`. The pieces:
 
     format      the two file formats: quantising, bit packing, schemas, resumable part files

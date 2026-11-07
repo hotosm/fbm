@@ -6,7 +6,7 @@ A model does three things, and the rest (reading tiles, batching, the worker pro
     instances  the stored channels of one tile, decoded -> a label map and a score map (`Instances`); runs in worker processes (then the buildings are outlined)
     provenance where the model comes from, for the manifest and the file metadata
 
-The polygons are made from the stored channels only (5 bit, SIZE px, with the neighbours of the tile around it), never from anything the model knew and the files do not, so anyone can make the same polygons
+The polygons are made from the stored channels only (4 bit, SIZE px, with the neighbours of the tile around it), never from anything the model knew and the files do not, so anyone can make the same polygons
 again from the files.
 
 Add a model by subclassing `PredictionModel` in `predictions/models/`, filling in the class attributes, and decorating it with `@register`; `generate-predictions <key>` then runs it.

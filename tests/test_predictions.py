@@ -46,16 +46,16 @@ X, Y = 361313, 199746
 
 
 def test_levels_round_to_the_nearest_and_stay_in_range() -> None:
-    p = np.array([-0.2, 0.0, 0.017, 0.5, 1.0, 1.4], np.float32)
-    assert to_levels(p).tolist() == [0, 0, 1, 16, 31, 31]
+    p = np.array([-0.2, 0.0, 0.07, 0.5, 1.0, 1.4], np.float32)
+    assert to_levels(p).tolist() == [0, 0, 1, 8, 15, 15]
 
 
 def test_a_packed_cell_has_the_size_the_viewer_expects_and_decodes_with_the_viewers_algorithm() -> None:
     levels = np.random.default_rng(0).integers(0, LEVELS, (3, SIZE * SIZE), dtype=np.uint8)
     cells = pack(levels)
-    assert cells.shape == (3, CELL) and CELL == 40960
+    assert cells.shape == (3, CELL) and CELL == 32768
 
-    def viewer_unpack(b: bytes, bits: int = 5) -> NDArray[np.uint8]:  # port of hot-map/map-inspector/src/core/quant.ts
+    def viewer_unpack(b: bytes, bits: int = 4) -> NDArray[np.uint8]:  # port of hot-map/map-inspector/src/core/quant.ts
         out, mask = np.zeros(SIZE * SIZE, np.uint8), (1 << bits) - 1
         for i in range(SIZE * SIZE):
             bit = i * bits
@@ -181,7 +181,7 @@ def test_a_run_writes_both_files_in_output_order_and_reads_back_clean(dataset_fo
     raw_meta = pq.read_schema(report.channels_file).metadata
     assert raw_meta is not None
     meta = {k.decode(): v.decode() for k, v in raw_meta.items()}
-    assert (meta["size"], meta["levels"], meta["channels"]) == ("256", "32", "mask,boundary")
+    assert (meta["size"], meta["levels"], meta["channels"]) == ("256", "16", "mask,boundary")
     assert (
         sum(i["is_clipped"] for tile in polygons["instances"].to_pylist() for i in tile) == 7
     )  # one square on every tile touches the border
