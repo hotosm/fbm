@@ -2,16 +2,19 @@
 
 A model does three things, and the rest (reading tiles, batching, the worker processes, polygons, parts, the files, the manifest) is the same for all:
 
-    predict    a batch of tiles -> its maps (what channels.parquet stores) and whatever the polygon step needs (`Prediction`)
-    instances  one tile's polygon input -> a label map and a score map (`Instances`); runs in worker processes (then `polygons` outlines them)
+    predict    a batch of tiles -> its maps, the channels that channels.parquet stores (`Prediction`)
+    instances  the stored channels of one tile, decoded -> a label map and a score map (`Instances`); runs in worker processes (then the buildings are outlined)
     provenance where the model comes from, for the manifest and the file metadata
+
+The polygons are made from the stored channels only (5 bit, SIZE px, with the neighbours of the tile around it), never from anything the model knew and the files do not, so anyone can make the same polygons
+again from the files.
 
 Add a model by subclassing `PredictionModel` in `predictions/models/`, filling in the class attributes, and decorating it with `@register`; `generate-predictions <key>` then runs it.
 """
 
 import argparse
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, ClassVar, NamedTuple, Self
+from typing import ClassVar, NamedTuple, Self
 
 import numpy as np
 from numpy.typing import NDArray
@@ -19,32 +22,35 @@ from numpy.typing import NDArray
 from predictions import regular
 from predictions.format import CHANNELS, SIZE
 
-if TYPE_CHECKING:
-    from predictions.geo import Vectorised
-
-
-type Work = NDArray[np.uint8 | np.float16 | np.float32]  # `Prediction.work`: whatever the model needs (`tta` keeps its dtype)
+type Maps = NDArray[
+    np.float32
+]  # (C, S, S) the stored channels of one tile decoded to [0, 1], in the order of `PredictionModel.channels`; S is SIZE plus the neighbours around the tile, if any
 
 
 class Prediction(NamedTuple):
-    channels: dict[str, NDArray[np.float32]]  # name -> (B, SIZE, SIZE) float32 in [0, 1]: the maps as stored, one per name in `PredictionModel.channels`
-    work: Work  # (B, ...) what `instances` gets per tile: whatever it needs, as small as it can be (it is pickled to the worker processes)
+    channels: dict[
+        str, NDArray[np.float32]
+    ]  # name -> (B, S, S) float32 in [0, 1]: the maps as stored, one per name in `PredictionModel.channels`; S is SIZE for a model's own output
 
 
 class Instances(NamedTuple):
-    labels: NDArray[np.int32]  # (grid, grid) int32, 0 = background, 1..n the buildings
-    score: NDArray[np.float32]  # (grid, grid) float32: the polygon's score is the mean of this inside it
+    labels: NDArray[np.int32]  # (S * grid / SIZE, same) int32, 0 = background, 1..n the buildings
+    score: NDArray[np.float32]  # the same shape, float32: the polygon's score is the mean of this inside it
 
 
 class PredictionModel(ABC):
     key: ClassVar[str]  # the name on the command line
-    channels: ClassVar[tuple[str, ...]]  # the channels it stores, a subset of format.CHANNELS; a model without one leaves it out
-    channel_names: dict[str, str] = {}  # what the viewer calls a channel that holds something else than its slot is named for ({"contact": "vector pull"})
-    grid: ClassVar[int] = SIZE  # px per side at which `instances` finds the buildings (the model's native output size)
+    channels: tuple[str, ...]  # the channels it stores, a subset of format.CHANNELS, in the order `predict` and `instances` use
+    channel_names: dict[
+        str, str
+    ] = {}  # what the viewer calls a channel that holds something else than its slot is named for ({"contact": "vector pull"})
+    grid: ClassVar[int] = SIZE  # px per side of a tile at which `instances` finds the buildings
     simplify_px: ClassVar[float] = 1.0  # polygon simplification in px of that grid: about 1 removes the staircase of a pixel outline
-    vector_work: tuple[int, int] | None = None  # the x and y maps of a vector field in `Prediction.work` (axis 1, stored as (v + 1) / 2), which `predictions.tta` turns with the maps
+    vector_channels: tuple[str, str] | None = None  # the x and y channels of a vector field, which `predictions.tta` turns with the maps
     tta: int = 1  # copies of each tile whose maps are averaged (`generate-predictions --tta`, default 1; see predictions.tta)
-    regularise: regular.Settings | None = None  # regular outlines (squared walls, round huts) instead of simplified pixel outlines: `generate-predictions` sets it with `--regularise`
+    regularise: regular.Settings | None = (
+        None  # regular outlines (squared walls, round huts) instead of simplified pixel outlines: `generate-predictions` sets it with `--regularise`
+    )
 
     @classmethod
     def add_arguments(cls, parser: argparse.ArgumentParser) -> None:
@@ -63,15 +69,9 @@ class PredictionModel(ABC):
         """(B, SIZE, SIZE, 3) uint8 RGB tiles -> `Prediction`."""
 
     @abstractmethod
-    def instances(self, work: Work) -> Instances:
-        """One tile of `Prediction.work` -> its instances. Runs in a worker process: numpy, scipy, skimage or opencv only, nothing that touches the GPU."""
-
-    def polygons(self, work: Work, x: int, y: int) -> "Vectorised":
-        """One tile of `Prediction.work` -> its polygons in lon/lat. Runs in a worker process. `instances`, then `geo.vectorise`."""
-        from predictions.geo import vectorise
-
-        found = self.instances(work)
-        return vectorise(found.labels, found.score, x, y, self.simplify_px, regularise=self.regularise)
+    def instances(self, maps: Maps) -> Instances:
+        """The decoded stored channels of one tile (with its neighbours' around them, when it has any) -> its instances, at `grid` px per tile side. Runs in a worker process: numpy, scipy,
+        skimage or opencv only, nothing that touches the GPU."""
 
     @abstractmethod
     def provenance(self) -> dict[str, str]:

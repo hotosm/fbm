@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from numpy.typing import NDArray
 
-from predictions.model import Instances, Prediction, PredictionModel, Work, register
+from predictions.model import Instances, Maps, Prediction, PredictionModel, register
 from predictions.models._common import fetch, git_commit
 from predictions.watersheds import Contact
 
@@ -122,10 +122,9 @@ class Asymmetric(PredictionModel):
             xn = (x - self.mean) / self.std
             features = net.encode(self.vit, F.interpolate(xn, scale_factor=2, mode="bilinear"), xn.shape[-1] * 2 // 16, TAPS, DIM)
             maps = torch.sigmoid(self.decoder(features.float()).float()).cpu().numpy()
-        return Prediction({c: maps[:, i] for i, c in enumerate(self.channels)}, np.rint(maps * 255).astype(np.uint8))
+        return Prediction({c: maps[:, i] for i, c in enumerate(self.channels)})
 
-    def instances(self, work: Work) -> Instances:
-        maps = work.astype(np.float32) / np.float32(255)
+    def instances(self, maps: Maps) -> Instances:
         return Instances(self.watershed.instances(maps), maps[0])
 
     def provenance(self) -> dict[str, str]:

@@ -1,12 +1,11 @@
 """Test-time augmentation: a model's maps averaged over turned and mirrored copies of the tiles (`generate-predictions --tta N`).
 
 Each copy is the tiles turned by k quarter turns, mirrored first or not; its maps are turned back the same way before the
-maps of all copies are averaged, the stored channels and the polygon input (`Prediction.work`) alike, so the buildings are
-found in the averaged maps. N is 1 (no augmentation), 2 (a mirror), 4 (the quarter turns) or 8 (all of them), and a pass
+maps of all copies are averaged, so the buildings are found in the averaged channels. N is 1 (no augmentation), 2 (a mirror), 4 (the quarter turns) or 8 (all of them), and a pass
 costs N times the model's time; the polygons, which are made in the worker processes meanwhile, cost the same.
 
-A model whose `work` holds a vector field (the vector watershed of the by-dataset models) names its x and y maps in
-`PredictionModel.vector_work`, stored as (v + 1) / 2: turning the map back also turns the vectors, a mirror flips their x.
+A model with a vector field (the vector watershed of the by-dataset models) names its x and y channels in
+`PredictionModel.vector_channels`, stored as (v + 1) / 2: turning the map back also turns the vectors, a mirror flips their x.
 Arrays are indexed [..., row, column], with x to the right and y down.
 """
 
@@ -63,23 +62,18 @@ def predict(model: PredictionModel, tiles: NDArray[np.uint8], n: int) -> Predict
         raise ValueError(f"tta must be one of {sorted(TRANSFORMS)}, not {n}")
     if n == 1:
         return model.predict(tiles)
-    channels: dict[str, NDArray[np.float32]] = {}
-    work: NDArray[np.floating] | None = None
-    dtype: np.dtype[np.uint8 | np.float16 | np.float32] | None = None
+    names = list(model.channels)
+    vector = None if model.vector_channels is None else (names.index(model.vector_channels[0]), names.index(model.vector_channels[1]))
+    total: NDArray[np.float32] | None = None
     for k, mirrored in TRANSFORMS[n]:
         p = model.predict(forward(tiles, k, mirrored))
-        for name, c in p.channels.items():
-            channels[name] = channels.get(name, 0) + back(c.astype(np.float32), k, mirrored)
-        dtype = p.work.dtype
-        scale = 255.0 if dtype == np.uint8 else 1.0
-        w = p.work.astype(np.float32) / scale
-        if model.vector_work is not None:  # decoded, so turning and mirroring are plain signs
-            w[:, list(model.vector_work)] = w[:, list(model.vector_work)] * 2 - 1
-        w = back(w, k, mirrored, model.vector_work)
-        work = w if work is None else work + w
-    assert work is not None and dtype is not None
-    work /= n
-    if model.vector_work is not None:
-        work[:, list(model.vector_work)] = (work[:, list(model.vector_work)] + 1) / 2
-    stored = np.clip(np.rint(work * 255), 0, 255) if dtype == np.uint8 else work
-    return Prediction({name: np.ascontiguousarray(c / n, np.float32) for name, c in channels.items()}, np.ascontiguousarray(stored.astype(dtype)))
+        maps = np.stack([p.channels[c] for c in names], axis=1).astype(np.float32)  # (B, C, H, W)
+        if vector is not None:  # decoded, so turning and mirroring are plain signs
+            maps[:, list(vector)] = maps[:, list(vector)] * 2 - 1
+        maps = back(maps, k, mirrored, vector)
+        total = maps if total is None else total + maps
+    assert total is not None
+    total /= n
+    if vector is not None:
+        total[:, list(vector)] = (total[:, list(vector)] + 1) / 2
+    return Prediction({c: np.ascontiguousarray(total[:, i]) for i, c in enumerate(names)})

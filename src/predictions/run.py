@@ -1,7 +1,7 @@
 """One pass over the tiles of a dataset version with one model, writing `channels.parquet` and `polygons.parquet`.
 
-The pass is built for a model that is the slow part: tiles are read and decoded in the background, batches go to the model one after another (the GPU is never waited on for
-reading), the polygons of the previous batches are made in worker processes meanwhile, and a part of PART tiles is written as soon as it is complete, so an interrupted run
+The pass is built for a model that is the slow part: windows over the tiles are read and decoded, batches go to the model one after another, the polygons of the previous batches are made in
+worker processes meanwhile (from the stored channels, see `_polygons`), and a part of PART tiles is written as soon as it is complete, so an interrupted run
 picks up at the first missing part.
 """
 
@@ -31,8 +31,8 @@ from predictions.format import (
     to_levels,
 )
 from predictions.geo import DESCRIBE, Vectorised, vectorise
-from predictions.model import PredictionModel, Work
-from predictions.tiles import TileStream
+from predictions.model import PredictionModel
+from predictions.strided import StridedStream
 
 _worker_model: PredictionModel | None = None
 
@@ -51,14 +51,14 @@ def worker_pool(model: PredictionModel, processes: int = 8) -> Generator[Pool]:
         yield pool
 
 
-def _polygons(task: tuple[Work, int, int]) -> Vectorised:
-    work, x, y = task
+def _polygons(task: tuple[NDArray[np.uint8], int, int]) -> Vectorised:
+    """The polygons of tile (x, y) from its stored channels as levels (C, S, S), S = SIZE and the neighbours around the tile: made from nothing else, so the files can make them again."""
+    levels, x, y = task
     model = _worker_model
     assert model is not None
-    margin = (work.shape[-1] - model.grid) // 2  # a strided stream gives the tile with the maps of its neighbours around it
-    if not margin:
-        return model.polygons(work, x, y)
-    found = model.instances(work)
+    found = model.instances(levels.astype(np.float32) / np.float32(LEVELS - 1))
+    scale = found.labels.shape[-1] // levels.shape[-1]
+    margin = (levels.shape[-1] - SIZE) // 2 * scale  # a strided stream gives the tile with the channels of its neighbours around it
     return vectorise(found.labels, found.score, x, y, model.simplify_px, regularise=model.regularise, margin=margin)
 
 
@@ -80,7 +80,7 @@ def _log(message: str) -> None:
 
 def run(
     model: PredictionModel,
-    stream: TileStream,
+    stream: StridedStream,
     out: Path,
     prediction_id: str,
     source: str,
@@ -126,11 +126,13 @@ def run(
         if current is not None and item.part != current:
             flush(current)
         current = item.part
-        prediction = item.prediction or tta.predict(model, item.images, model.tta)  # a strided stream has made it
-        levels = {c: to_levels(prediction.channels[c]).reshape(len(item.rows), -1) for c in model.channels}
-        channel_tables.append(channel_table(stream.keys(item.rows), levels))
+        assert item.prediction is not None
+        levels = {c: to_levels(item.prediction.channels[c]) for c in model.channels}  # (B, S, S): the tiles and their neighbours
+        margin = (levels[model.channels[0]].shape[-1] - SIZE) // 2
+        stored = {c: v[:, margin : margin + SIZE, margin : margin + SIZE].reshape(len(item.rows), -1) for c, v in levels.items()}
+        channel_tables.append(channel_table(stream.keys(item.rows), stored))
         xy = stream.tile_xy(item.rows)
-        tasks = [(prediction.work[i], int(x), int(y)) for i, (x, y) in enumerate(xy)]
+        tasks = [(np.stack([levels[c][i] for c in model.channels]), int(x), int(y)) for i, (x, y) in enumerate(xy)]
         pending.append((item.rows, pool.map_async(_polygons, tasks, chunksize=4)))
         done += len(item.rows)
         if (done // batch) % 20 == 0:

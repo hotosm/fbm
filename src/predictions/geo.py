@@ -9,7 +9,6 @@ from numpy.typing import NDArray
 from shapely.geometry import MultiPolygon, Polygon, box
 from shapely.geometry.base import BaseGeometry
 
-from inference import postprocess_vector
 from pipeline.tile import Z
 from predictions import regular
 
@@ -108,11 +107,3 @@ def vectorise(
         g = g.geoms[0] if len(g.geoms) == 1 else g
         out.append((k, shapely.to_wkb(g, byte_order=1, output_dimension=2, flavor="iso"), float(sums[k] / max(counts[k], 1)), border))
     return Vectorised(out, int(np.count_nonzero(labels[margin : margin + h, margin : margin + w])), area)
-
-
-def vectorise_maps(
-    maps: np.ndarray, x: int, y: int, flow: postprocess_vector.Settings, simplify_px: float, regularise: regular.Settings | None = None
-) -> Vectorised:
-    """`vectorise` of the instances `postprocess_vector.instance_map` finds in uint8 maps [4, grid, grid] (value / 255), scored with the interior probability."""
-    p = np.asarray(maps).astype(np.float32) / np.float32(255)
-    return vectorise(postprocess_vector.instance_map(p[0], p[1], p[2:4], flow), p[0], x, y, simplify_px, regularise=regularise)

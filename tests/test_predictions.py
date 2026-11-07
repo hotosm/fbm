@@ -2,9 +2,7 @@ import importlib
 import io
 import json
 from pathlib import Path
-from typing import ClassVar
 
-import cv2
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -12,6 +10,7 @@ import pytest
 import shapely
 from numpy.typing import NDArray
 from PIL import Image
+from scipy import ndimage
 from shapely import wkb as shapely_wkb
 from shapely.geometry import Polygon, box
 from shapely.geometry.base import BaseGeometry
@@ -28,15 +27,18 @@ from pipeline.layout import (
     write_version,
 )
 from pipeline.tile import tile_bounds
-from predictions.format import CELL, LEVELS, SIZE, pack, to_levels, unpack
+from predictions.format import CELL, CHANNELS, LEVELS, SIZE, pack, to_levels, unpack
 from predictions.geo import lonlat, vectorise
 from predictions.manifest import DatasetEntry, add_prediction
-from predictions.model import REGISTRY, Instances, Prediction, PredictionModel, Work
+from predictions.model import REGISTRY, Instances, Maps, Prediction, PredictionModel
+from predictions.models.by_dataset import ByDataset
+from predictions.repolygon import polygons_again
 from predictions.run import run
 from predictions.score import TILE_COUNTS, Benchmark, Labels, load_benchmark, polis, score_set
 from predictions.strided import STRIDE, StridedStream, corners, fill, kernel
 from predictions.tiles import TileStream
 from predictions.verify import verify
+from predictions.watersheds import WATERSHEDS
 
 importlib.import_module("predictions.models")  # registers the models
 
@@ -105,18 +107,18 @@ class Squares(PredictionModel):
     """Finds the white squares of a tile; for the tests."""
 
     key = "squares"
-    channels: ClassVar[tuple[str, ...]] = ("mask", "boundary")
+    channels = ("mask", "boundary")
 
     def load(self, device: str | None = None) -> None:
         pass
 
     def predict(self, tiles: NDArray[np.uint8]) -> Prediction:
         mask = tiles.mean(axis=3, dtype=np.float32) / np.float32(255)
-        return Prediction({"mask": mask, "boundary": 1 - mask}, (mask * 255).astype(np.uint8))
+        return Prediction({"mask": mask, "boundary": 1 - mask})
 
-    def instances(self, work: Work) -> Instances:
-        _, labels = cv2.connectedComponents((work > 127).astype(np.uint8))
-        return Instances(labels.astype(np.int32), work.astype(np.float32) / np.float32(255))
+    def instances(self, maps: Maps) -> Instances:
+        labels, _ = ndimage.label(maps[0] > 0.5, np.ones((3, 3)))  # eight neighbours
+        return Instances(labels, maps[0])
 
     def provenance(self) -> dict[str, str]:
         return {
@@ -155,7 +157,7 @@ def dataset_folder(tmp_path: Path) -> Path:
 
 def test_a_run_writes_both_files_in_output_order_and_reads_back_clean(dataset_folder: Path, tmp_path: Path) -> None:
     out = tmp_path / "out"
-    stream = TileStream(open_dataset(str(dataset_folder)))
+    stream = StridedStream(open_dataset(str(dataset_folder)), Squares())
     report = run(Squares(), stream, out, "squares", str(dataset_folder), batch=3, workers=2)
     assert report.tiles == 7 and report.polygons == 21 and report.tiles_with_polygons == 7  # three squares on every tile
     assert verify(report.channels_file.parent, stream, Squares()) == []
@@ -190,7 +192,7 @@ def test_a_run_writes_both_files_in_output_order_and_reads_back_clean(dataset_fo
 
 
 def test_a_sample_is_spread_over_the_dataset_and_a_second_run_reuses_finished_parts(dataset_folder: Path, tmp_path: Path) -> None:
-    stream = TileStream(open_dataset(str(dataset_folder)), sample=3)
+    stream = StridedStream(open_dataset(str(dataset_folder)), Squares(), sample=3)
     assert len(stream) == 3 and stream.order[0] == TileStream(open_dataset(str(dataset_folder))).order[0]
     first = run(Squares(), stream, tmp_path, "s", str(dataset_folder), workers=1)
     part = tmp_path / ".work" / "s" / "channels" / "part-0000.parquet"
@@ -226,7 +228,22 @@ def test_the_manifest_gets_the_entries_and_published_ids_are_never_overwritten(t
 def test_every_registered_model_declares_valid_channels_and_a_grid() -> None:
     assert {"by-dataset", "unet"} <= set(REGISTRY)
     for cls in REGISTRY.values():
-        assert cls.channels and set(cls.channels) <= {"mask", "boundary", "contact"} and cls.grid >= SIZE and cls.simplify_px >= 0
+        assert cls.grid >= SIZE and cls.simplify_px >= 0
+        for channels in [w.channels for w in WATERSHEDS.values()] if cls is ByDataset else [cls.channels]:  # a by-dataset model stores what its watershed's decoder predicts
+            assert channels and set(channels) <= set(CHANNELS)
+
+
+def test_a_watershed_stores_every_map_of_its_decoder_and_a_vector_as_two_channels() -> None:
+    for watershed in WATERSHEDS.values():
+        assert len(watershed.channels) == len(watershed.pooling) == watershed.outputs and len(set(watershed.channels)) == watershed.outputs
+    assert WATERSHEDS["vector"].vector == ("vector_x", "vector_y") and WATERSHEDS["contact"].vector is None
+    maps = np.random.default_rng(0).random((2, 4, 512, 512)).astype(np.float32)
+    vector = WATERSHEDS["vector"].from_pairs([])
+    stored = vector.stored(maps)
+    assert stored.shape == (2, 4, SIZE, SIZE) and np.allclose(stored[:, 0], maps[:, 0].reshape(2, SIZE, 2, SIZE, 2).mean(axis=(2, 4)), atol=1e-6)
+    assert np.allclose(stored[:, 1], maps[:, 1].reshape(2, SIZE, 2, SIZE, 2).max(axis=(2, 4)))  # thin lines keep their peak
+    decoded = vector.decoded(stored[0], 2 * SIZE)
+    assert decoded.dtype == np.uint8 and decoded.shape == (4, 2 * SIZE, 2 * SIZE)
 
 
 # ---------------------------------------------------------------- scores
@@ -294,7 +311,7 @@ def make_benchmark(root: Path, keys: list[tuple[int, int, int]]) -> Benchmark:
 
 
 def test_a_set_is_scored_into_the_tile_scores_of_its_model_and_the_set_is_left_alone(labelled: dict[str, Path], tmp_path: Path) -> None:
-    stream = TileStream(open_dataset(str(labelled["v0"])))
+    stream = StridedStream(open_dataset(str(labelled["v0"])), Squares())
     report = run(Squares(), stream, tmp_path, "s", str(labelled["v0"]), workers=2)
     before = report.channels_file.read_bytes()
     benchmark = make_benchmark(tmp_path / "metrics", [(100, X + i, Y) for i in range(3)])
@@ -324,7 +341,7 @@ def test_a_set_is_scored_into_the_tile_scores_of_its_model_and_the_set_is_left_a
 def test_only_the_tiles_of_the_benchmark_are_scored_and_a_tile_the_labels_lack_is_refused(
     labelled: dict[str, Path], tmp_path: Path
 ) -> None:
-    stream = TileStream(open_dataset(str(labelled["v0"])))
+    stream = StridedStream(open_dataset(str(labelled["v0"])), Squares())
     report = run(Squares(), stream, tmp_path, "s", str(labelled["v0"]), workers=2)
     labels = Labels(open_dataset(str(labelled["v1"])))  # v1 does not have the second tile
     benchmark = make_benchmark(tmp_path / "metrics", [(100, X, Y), (100, X + 2, Y)])
@@ -348,22 +365,25 @@ def test_only_the_tiles_of_the_benchmark_are_scored_and_a_tile_the_labels_lack_i
         )
 
 
-def test_a_strided_run_of_a_model_that_looks_at_one_pixel_at_a_time_gives_the_plain_maps(dataset_folder: Path, tmp_path: Path) -> None:
+def test_a_strided_run_of_a_model_that_looks_at_one_pixel_at_a_time_stores_the_tiles_own_maps(dataset_folder: Path, tmp_path: Path) -> None:
     dataset = open_dataset(str(dataset_folder))
-    plain = run(Squares(), TileStream(dataset), tmp_path / "plain", "squares", str(dataset_folder), batch=3, workers=2)
-    strided_stream = StridedStream(dataset, Squares())
-    strided = run(Squares(), strided_stream, tmp_path / "strided", "squares", str(dataset_folder), batch=3, workers=2)
-    assert strided.tiles == plain.tiles == 7 and verify(strided.channels_file.parent, strided_stream, Squares()) == []
-    one, other = pq.read_table(plain.channels_file), pq.read_table(strided.channels_file)
-    assert one["tile_id"].to_pylist() == other["tile_id"].to_pylist()
-    for name in (
-        "mask",
-        "boundary",
-    ):  # tiles with gaps around them (the project has holes) are blended from windows with filled pixels, which weigh nothing
-        for a, b in zip(one[name].to_pylist(), other[name].to_pylist(), strict=True):
-            assert np.abs(unpack(a).astype(int) - unpack(b).astype(int)).max() <= 1
-    raw_meta = pq.read_schema(strided.channels_file).metadata
+    stream = StridedStream(dataset, Squares())
+    report = run(Squares(), stream, tmp_path / "strided", "squares", str(dataset_folder), batch=3, workers=2)
+    assert report.tiles == 7 and verify(report.channels_file.parent, stream, Squares()) == []
+    table = pq.read_table(report.channels_file)
+    images = np.concatenate([b.images for b in TileStream(dataset).batches([(0, 7)], 7)])
+    expected = to_levels(Squares().predict(images).channels["mask"]).reshape(7, -1)
+    for cell, own in zip(table["mask"].to_pylist(), expected, strict=True):  # tiles with gaps around them are blended from windows with filled pixels, which weigh nothing
+        assert np.abs(unpack(cell).astype(int) - own.astype(int)).max() <= 1
+    raw_meta = pq.read_schema(report.channels_file).metadata
     assert raw_meta is not None and raw_meta[b"stride"] == str(STRIDE).encode()
+
+
+def test_the_polygons_made_again_from_the_channels_file_are_the_ones_of_the_run(dataset_folder: Path, tmp_path: Path) -> None:
+    stream = StridedStream(open_dataset(str(dataset_folder)), Squares())
+    report = run(Squares(), stream, tmp_path, "squares", str(dataset_folder), batch=3, workers=2)
+    again = polygons_again(Squares(), report.channels_file, workers=2)
+    assert again.equals(pq.read_table(report.polygons_file).select(again.column_names)), "the same tiles, the same buildings, byte for byte"
 
 
 def test_the_windows_over_a_tile_cover_it_and_start_a_stride_apart() -> None:
@@ -402,7 +422,7 @@ def test_a_building_across_a_tile_border_is_one_shape_cut_in_two_along_the_borde
     write_version({"train": build_table(rows)}, projects, tmp_path / "v", version=0, label="v0 test", repo="x/y")
     dataset = open_dataset(str(tmp_path / "v"))
     pieces: dict[str, list[BaseGeometry]] = {}
-    for name, stream in (("plain", TileStream(dataset)), ("strided", StridedStream(dataset, Squares()))):
+    for name, stream in (("strided", StridedStream(dataset, Squares())),):
         report = run(Squares(), stream, tmp_path / name, name, str(tmp_path / "v"), batch=2, workers=2)
         table = pq.read_table(report.polygons_file).to_pydict()
         pieces[name] = [shapely_wkb.loads(i["geometry"]) for tile in table["instances"] for i in tile if i["is_clipped"]]

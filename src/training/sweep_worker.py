@@ -38,7 +38,7 @@ from hot_worker.tune import Sample, draw_samples, sweep
 from hot_worker.weights import NEUTRAL
 from postprocess_vector import DEFAULT
 
-from predictions.format import SIZE
+from predictions.format import LEVELS, SIZE
 from predictions.models.by_dataset import ByDataset
 from predictions.strided import MARGIN, StridedStream
 
@@ -75,10 +75,11 @@ def main() -> None:
     def sample(positions: np.ndarray) -> Sample:
         order = sorted((int(i) for i in positions), key=lambda i: train.keys[i])  # by project and column, as the stream wants them
         keys = [train.keys[i] for i in order]
-        blended = list(stream.work_of(keys))
-        maps = shared_array(np.uint8, (len(blended), *blended[0].shape))
-        for i, work in enumerate(blended):
-            maps[i] = work
+        # what the watershed is given when the polygons are made: the stored channels of the strided predictions, decoded
+        decoded = [model.watershed.decoded(levels.astype(np.float32) / np.float32(LEVELS - 1), levels.shape[-1] * model.grid // SIZE) for levels in stream.levels_of(keys)]
+        maps = shared_array(np.uint8, (len(decoded), *decoded[0].shape))
+        for i, one in enumerate(decoded):
+            maps[i] = one
         tiles = Tiles(train.ds, train.indices[order], cfg)
         weights = np.array([train.weights.get(key[0], NEUTRAL)[0] for key in keys])
         return Sample(maps, tiles.labels_of(0, len(tiles)), weights, MARGIN * maps.shape[-1] // (SIZE + 2 * MARGIN))

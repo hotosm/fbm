@@ -17,10 +17,9 @@ from numpy.typing import NDArray
 
 from predictions.encoders import Json, encoder_of, output_text
 from predictions.format import SIZE
-from predictions.geo import Vectorised
-from predictions.model import Instances, Prediction, PredictionModel, Work, register
+from predictions.model import Instances, Maps, Prediction, PredictionModel, register
 from predictions.models._common import Weights, fetch, git_commit, hf_hub_download
-from predictions.watersheds import WATERSHEDS, Vector, Watershed, kind_of, pool2
+from predictions.watersheds import WATERSHEDS, Vector, Watershed, kind_of
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -67,8 +66,7 @@ class ByDataset(PredictionModel):
     """The by-dataset models: a frozen DINOv3 ViT with a decoder trained on one dataset version."""
 
     key = "by-dataset"
-    channels = ("mask", "boundary", "contact")  # mask is the interior seeds
-    grid = 512  # the decoder's output size: the maps are reduced to SIZE for the file, the buildings are found on the full maps
+    grid = 512  # the maps are reduced to SIZE for the file, and enlarged to this to find the buildings
 
     def __init__(self, weights: Weights, pairs: Sequence[str] = ()) -> None:
         self.weights = weights
@@ -84,8 +82,9 @@ class ByDataset(PredictionModel):
         # the maps are enlarged to self.grid below, and so are the lengths and areas
         if isinstance(self.watershed, Vector) and size != self.grid:
             self.watershed = Vector(self.watershed.flow.scaled(self.grid, size))
+        self.channels = self.watershed.channels  # every map of the decoder is stored: the buildings can be found again from the files
         self.channel_names = self.watershed.channel_names
-        self.vector_work = (2, 3) if self.watershed.outputs == 4 else None  # `work` is the decoder's maps as they are
+        self.vector_channels = self.watershed.vector
 
     @classmethod
     def add_arguments(cls, parser: argparse.ArgumentParser) -> None:
@@ -149,33 +148,13 @@ class ByDataset(PredictionModel):
             p = torch.sigmoid(self.decoder(self.encode(xs), (size, size), xn).float())
         if size != self.grid:  # a model trained with --img-size 256: the watershed and the file expect self.grid (512) px maps
             p = F.interpolate(p, size=(self.grid, self.grid), mode="bilinear", align_corners=False)
-        maps = p.cpu().numpy()
-        # 2x2 mean for the interior, max for the thin perimeter, and whatever the watershed keeps in the third slot
-        stored = np.concatenate(
-            [
-                pool2(maps[:, :1], "mean"),
-                pool2(maps[:, 1:2], "max"),
-                self.watershed.third_channel(maps),
-            ],
-            1,
-        )
+        stored = self.watershed.stored(p.cpu().numpy())
         assert stored.shape[-1] == SIZE
-        work = np.rint(maps * 255).astype(np.uint8)  # 8 bits are enough for thresholds and keep what goes to the workers small
-        return Prediction({c: stored[:, i] for i, c in enumerate(self.channels)}, work)
+        return Prediction({c: stored[:, i] for i, c in enumerate(self.channels)})
 
-    def instances(self, work: Work) -> Instances:
-        """The Python reference of what `polygons` does."""
-        p = work.astype(np.float32) / np.float32(255)
-        return Instances(self.watershed.instances(p), p[0])
-
-    def polygons(self, work: Work, x: int, y: int) -> Vectorised:
-        return self.watershed.polygons(
-            np.ascontiguousarray(work, np.uint8),
-            x,
-            y,
-            self.simplify_px,
-            self.regularise,
-        )
+    def instances(self, maps: Maps) -> Instances:
+        decoded = self.watershed.decoded(maps, maps.shape[-1] * self.grid // SIZE).astype(np.float32) / np.float32(255)
+        return Instances(self.watershed.instances(decoded), decoded[0])
 
     def provenance(self) -> dict[str, str]:
         w = self.weights

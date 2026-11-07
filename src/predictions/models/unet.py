@@ -9,7 +9,7 @@ import numpy as np
 from huggingface_hub import HfApi
 from numpy.typing import NDArray
 
-from predictions.model import Instances, Prediction, PredictionModel, Work, register
+from predictions.model import Instances, Maps, Prediction, PredictionModel, register
 from predictions.models._common import hf_hub_download
 
 if TYPE_CHECKING:
@@ -51,7 +51,7 @@ class UNet(PredictionModel):
     """A U-Net with an EfficientNet encoder and three heads (mask, distance, boundary), by default nilsho01/unet-effb4-dist3-buildings."""
 
     key = "unet"
-    channels = ("mask", "boundary")  # the distance channel is only used to find the buildings
+    channels = ("mask", "distance", "boundary")  # the distance channel finds the seeds of the buildings
 
     def __init__(self, repo: str, revision: str | None) -> None:
         self.repo = repo
@@ -85,10 +85,10 @@ class UNet(PredictionModel):
         with torch.no_grad():
             x = torch.from_numpy(tiles).to(self.device).permute(0, 3, 1, 2).float() / 255  # pyright: ignore[reportUnknownMemberType]  # torch leaves the ndarray unannotated
             p = torch.sigmoid(self.net((x - self.mean) / self.std)).float().cpu().numpy()  # channels: mask, distance, boundary
-        return Prediction({"mask": p[:, 0], "boundary": p[:, 2]}, p[:, :2].astype(np.float16))
+        return Prediction({"mask": p[:, 0], "distance": p[:, 1], "boundary": p[:, 2]})
 
-    def instances(self, work: Work) -> Instances:
-        mask, edt = work[0].astype(np.float32), work[1].astype(np.float32)
+    def instances(self, maps: Maps) -> Instances:
+        mask, edt = maps[0], maps[1]
         fg = mask > self.threshold
         if not fg.any():
             return Instances(np.zeros(fg.shape, np.int32), mask)
