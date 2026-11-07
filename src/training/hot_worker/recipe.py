@@ -33,8 +33,10 @@ MIN_LR = 1e-5  # the learning rate at the last step of the cosine
 
 TRAIN_SPLIT = "train"
 
-# the validation that is logged after each epoch
-VAL_TILES = 2000  # training tiles whose loss and panoptic quality are logged: a fixed sample, drawn in proportion to the weights of their projects (every tile is trained on, so this measures fit, not generalisation)
+# the splits: the epoch with the lowest loss on VAL_SPLIT is the best one, and TEST_SPLIT is scored once with it, at the end
+VAL_SPLIT = "validation"
+TEST_SPLIT = "test"
+PATIENCE = 3  # epochs without a new lowest loss on VAL_SPLIT after which the run stops; the best epoch is kept, whatever the training loss does
 
 assert DECODER_HIDDEN >= 32 and DECODER_HIDDEN % 32 == 0 and DECODER_FINE in (1, 2, 4), "the trunk is a multiple of 32 channels and fine 1, 2 or 4"
 assert LR_SCHEDULE in ("constant", "cosine") and WARMUP_STEPS >= 0 and 0 <= MIN_LR <= LEARNING_RATE and WEIGHT_DECAY >= 0 and GRAD_ACCUM >= 1, "see the comments"

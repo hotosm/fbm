@@ -1,5 +1,5 @@
-"""The validation pass, and the sweep over the watershed settings after training. Both run on training tiles only (a sample of the train
-split, see cli.py): the validation and test splits are never loaded by the training, so nothing is tuned on them."""
+"""The validation pass, which runs on the validation split after each epoch and picks the best one, and the sweep over the watershed settings
+after training, which runs on training tiles only (see tune.py). The test split is scored once at the end, with the epoch and the settings chosen."""
 
 import time
 from collections.abc import Callable, Iterator

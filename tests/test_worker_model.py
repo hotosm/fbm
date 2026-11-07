@@ -5,7 +5,7 @@ from hot_worker.loss import Loss
 from hot_worker.model import DIM, OUTPUTS, Decoder, encode_stages
 from transformers import DINOv3ConvNextConfig, DINOv3ConvNextModel
 
-# the keys of the checkpoints on the hub (dinov3-building-segmenter-by-dataset): the decoder's parts must keep these names
+# the keys of the checkpoints on the hub (LundAISociety/hot-models): the decoder's parts must keep these names
 CHECKPOINT_PARTS = {"projections", "fusion_blocks", "trunk", "up1", "up2", "final_up", "head", "stem1", "stem2", "merge1", "merge2"}
 
 

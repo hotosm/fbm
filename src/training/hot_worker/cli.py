@@ -1,17 +1,16 @@
-"""The entry point: set up a run, train, sweep, and push the results."""
+"""The entry point: set up a run, train, sweep."""
 
 import sys
 import traceback
 from dataclasses import asdict
 
-import numpy as np
 import torch
 
 from . import recipe
 from .augment import Augment
-from .checkpoint import push_to_hub, write_json
+from .checkpoint import write_json
 from .config import ENCODER, Config, parse_args
-from .data import Tiles, WindowedTiles, load_windowed, training_sample
+from .data import Tiles, WindowedTiles, load_split, load_windowed
 from .hardware import system_info
 from .loss import Loss
 from .model import Networks
@@ -33,20 +32,18 @@ def run(cfg: Config, log: RunLog) -> None:
     write_json(cfg.out / "config.json", {**asdict(cfg), "encoder": ENCODER})  # the prediction code reads the encoder from it
     write_json(cfg.out / "system.json", system_info(cfg, device))
     train_tiles = load_windowed(cfg, recipe.TRAIN_SPLIT)  # before the encoder: a wrong dataset fails at once
-    train(cfg, log, Networks.load(cfg, device), train_tiles, training_sample(train_tiles, recipe.VAL_TILES, cfg.seed))
+    val_tiles, test_tiles = load_split(cfg, recipe.VAL_SPLIT), load_split(cfg, recipe.TEST_SPLIT)  # also before the encoder
+    train(cfg, log, Networks.load(cfg, device), train_tiles, val_tiles, test_tiles)
 
 
-def train(cfg: Config, log: RunLog, nets: Networks, train_tiles: WindowedTiles, val_tiles: Tiles) -> None:
-    """Train `nets` on the dataset of `cfg`, sweep the watershed settings with the best epoch, and push the results."""
+def train(cfg: Config, log: RunLog, nets: Networks, train_tiles: WindowedTiles, val_tiles: Tiles, test_tiles: Tiles) -> None:
+    """Train `nets` on the dataset of `cfg`, choosing the best epoch on `val_tiles`; sweep the watershed settings with it, score `test_tiles`
+    with it once, and push the results."""
     loss = Loss(recipe.LAMBDA_INTERIOR, recipe.LAMBDA_BORDER, recipe.LAMBDA_VECTOR).to(nets.device)
     validator = Validator(cfg, nets, loss, log)
-    trainer = Trainer(cfg, nets, loss, Augment(nets.device), validator, train_tiles, val_tiles, log)
+    trainer = Trainer(cfg, nets, loss, Augment(nets.device), validator, train_tiles, val_tiles, test_tiles, log)
     parameters = sum(p.numel() for p in nets.decoder.parameters())
-    positions = np.searchsorted(train_tiles.indices, val_tiles.indices)  # where the validated tiles sit in the training split
-    projects = len({train_tiles.keys[int(i)][0] for i in positions})
-    log(
-        f"training: {len(train_tiles)} tiles, {len(val_tiles)} of them validated on (from {projects} projects), params {parameters / 1e6:.2f}M"
-    )
+    log(f"training: {len(train_tiles)} tiles, validating on {len(val_tiles)} tiles, testing on {len(test_tiles)}, params {parameters / 1e6:.2f}M")
     log_inputs(cfg, log, train_tiles)
     trainer.fit()
     try:
@@ -54,7 +51,11 @@ def train(cfg: Config, log: RunLog, nets: Networks, train_tiles: WindowedTiles, 
     except Exception:  # the trained weights are worth more than the sweep
         traceback.print_exc()
         log("tune_best failed, continuing")
-    push_to_hub(cfg, log)
+    try:
+        trainer.test_best()
+    except Exception:
+        traceback.print_exc()
+        log("test_best failed, continuing")
 
 
 def log_inputs(cfg: Config, log: RunLog, train_tiles: WindowedTiles) -> None:
@@ -91,8 +92,4 @@ def main() -> None:
         sys.exit(EXIT_SLOW_HOST)
     except BaseException:  # any failure, ^C included: keep whatever was trained before it
         traceback.print_exc()
-        try:
-            push_to_hub(cfg, log)
-        except Exception as error:
-            log(f"push after failure also failed: {error}")
         sys.exit(1)

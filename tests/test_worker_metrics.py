@@ -85,3 +85,21 @@ def test_tile_pieces_add_up_to_match_buildings() -> None:
         assert (tp + matched, fp + len(pieces.ious) - matched, fn - matched) == whole[:3]
         assert np.isclose(iou_sum + pieces.ious.sum(), whole[3])
         assert pieces.features.shape == (len(pieces.ious), 5)
+
+
+def test_maps_with_a_margin_of_neighbours_score_as_the_tile_alone() -> None:
+    margin = 8
+    plain = match_buildings(probabilities(LABELS), LABELS, TILE, DEFAULT)
+    padded = np.pad(probabilities(LABELS), ((0, 0), (margin, margin), (margin, margin)))
+    assert match_buildings(padded, LABELS, TILE, DEFAULT, margin) == plain
+    maps = shared_array(np.float32, (2, 4, SIZE + 2 * margin, SIZE + 2 * margin))
+    maps[:] = padded
+    with PanopticPool(maps, procs=1, margin=margin) as pool:
+        assert pool.map([(0, LABELS, TILE, DEFAULT), (1, LABELS, TILE, DEFAULT)]) == [plain, plain]
+
+
+def test_a_sample_with_a_margin_has_the_size_of_its_tile() -> None:
+    from hot_worker.tune import Sample
+
+    sample = Sample(np.zeros((1, 4, SIZE + 16, SIZE + 16), np.uint8), [], np.ones(1), margin=8)
+    assert sample.size == SIZE and Sample(np.zeros((1, 4, SIZE, SIZE), np.uint8), [], np.ones(1)).size == SIZE

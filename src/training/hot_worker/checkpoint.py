@@ -1,4 +1,4 @@
-"""The files a run writes to out/, resuming from them, and the push to the hub.
+"""The files a run writes to out/, and resuming from them.
 
 dinov3_decoder_last.pt, epoch<N>.pt   the decoder's weights after each epoch (bare state dict, the format of the hub checkpoint)
 dinov3_decoder_best.pt, metrics.json  the epoch with the lowest validation loss, and its metrics
@@ -15,9 +15,6 @@ from pathlib import Path
 
 import torch
 from torch import nn
-
-from .config import Config
-from .runlog import RunLog
 
 
 @dataclass
@@ -81,20 +78,3 @@ def load_resume(
     optimizer.load_state_dict(state["opt"])
     return state["epoch"], state["step"], History.read(out / "loss_history.json")
 
-
-def push_to_hub(cfg: Config, log: RunLog) -> None:
-    """Upload out/ to runs/<run_id>/ of the hub repo, which is created private. Existing files of other runs are not touched."""
-    if not cfg.out_repo:
-        return
-    from huggingface_hub import HfApi
-
-    api = HfApi()
-    api.create_repo(cfg.out_repo, private=True, exist_ok=True)  # private: the run may be on a private dataset
-    api.upload_folder(
-        repo_id=cfg.out_repo,
-        folder_path=str(cfg.out),
-        path_in_repo=f"runs/{cfg.run_id}",
-        ignore_patterns=["*.log"],
-        commit_message=f"run {cfg.run_id}",
-    )
-    log(f"pushed to https://huggingface.co/{cfg.out_repo}/tree/main/runs/{cfg.run_id}")

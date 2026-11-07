@@ -8,7 +8,7 @@ import torch
 from hot_worker import recipe
 from hot_worker.cli import train
 from hot_worker.config import STAGE_DIMS, Config
-from hot_worker.data import SHARP, Tiles, WindowedTiles, load_windowed, training_sample
+from hot_worker.data import SHARP, Tiles, WindowedTiles, load_split, load_windowed
 from hot_worker.model import Decoder, Networks
 from hot_worker.runlog import RunLog
 from hot_worker.trainer import SlowHost, Trainer, seed_everything
@@ -27,9 +27,8 @@ EXPECTED_FILES = {
 }  # fmt: skip
 
 
-def splits(cfg: Config) -> tuple[WindowedTiles, Tiles]:
-    train = load_windowed(cfg, recipe.TRAIN_SPLIT)
-    return train, training_sample(train, recipe.VAL_TILES, cfg.seed)
+def splits(cfg: Config) -> tuple[WindowedTiles, Tiles, Tiles]:
+    return load_windowed(cfg, recipe.TRAIN_SPLIT), load_split(cfg, recipe.VAL_SPLIT), load_split(cfg, recipe.TEST_SPLIT)
 
 
 class RunChanges(TypedDict, total=False):
@@ -50,10 +49,10 @@ class MakeRun(Protocol):
 
 @pytest.fixture
 def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[MakeRun, Path]:
-    monkeypatch.setattr(recipe, "VAL_TILES", 4)
     monkeypatch.setattr(recipe, "WARMUP_STEPS", 1)
     write_split(tmp_path / "data", "train", tiles=8)
     write_split(tmp_path / "data", "validation", tiles=4)
+    write_split(tmp_path / "data", "test", tiles=3)
     out = tmp_path / "out"
     out.mkdir()
 
@@ -87,6 +86,19 @@ def test_a_run_writes_its_files_and_the_metrics_of_the_best_epoch(setup: tuple[M
     assert {"epoch", "tune"} <= kinds
 
 
+def test_the_best_epoch_is_chosen_on_the_validation_split_and_the_test_split_is_scored_with_it(setup: tuple[MakeRun, Path]) -> None:
+    make, out = setup
+    cfg, nets, log = make()
+    train_tiles, val_tiles, test_tiles = splits(cfg)
+    assert (len(val_tiles), len(test_tiles)) == (4, 3)
+    train(cfg, log, nets, train_tiles, val_tiles, test_tiles)
+    metrics = json.loads((out / "metrics.json").read_text())
+    test = metrics["test"]
+    assert test["epoch"] == metrics["epoch"] and test["tiles"] == 3 and test["loss"] > 0
+    assert {"panoptic", "panoptic_tuned"} <= test.keys()
+    assert test["panoptic_tuned"]["thresholds"] == metrics["panoptic_tuned_weighted"]["thresholds"]
+
+
 def test_a_run_learns_something(setup: tuple[MakeRun, Path], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(recipe, "LEARNING_RATE", 3e-3)  # a higher rate than the recipe's, to see it in four epochs of a few tiles
     make, out = setup
@@ -94,6 +106,24 @@ def test_a_run_learns_something(setup: tuple[MakeRun, Path], monkeypatch: pytest
     train(cfg, log, nets, *splits(cfg))
     history = json.loads((out / "loss_history.json").read_text())
     assert history["train_loss"][-1] < history["train_loss"][0]
+
+
+def test_a_run_stops_when_the_validation_loss_stops_improving(setup: tuple[MakeRun, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    from hot_worker.validate import Metrics, Validator
+
+    monkeypatch.setattr(recipe, "PATIENCE", 2)
+    losses = iter([1.0, 0.5, 0.6, 0.7, 0.2])  # the lowest at epoch 2, then two epochs without a new one: the 0.2 is never reached
+    validate = Validator.run
+
+    def run(self: Validator, tiles: Tiles) -> tuple[float, Metrics]:
+        return next(losses), validate(self, tiles)[1]
+
+    monkeypatch.setattr(Validator, "run", run)
+    make, out = setup
+    cfg, nets, log = make(epochs=5)
+    train(cfg, log, nets, *splits(cfg))
+    assert json.loads((out / "loss_history.json").read_text())["val_loss"] == [1.0, 0.5, 0.6, 0.7]
+    assert json.loads((out / "metrics.json").read_text())["epoch"] == 2  # the best epoch, not the last
 
 
 def test_a_run_can_be_resumed_where_it_stopped(setup: tuple[MakeRun, Path]) -> None:
@@ -125,13 +155,12 @@ def test_the_trainer_reports_its_loss_as_a_float(setup: tuple[MakeRun, Path]) ->
     make, _ = setup
     cfg, nets, log = make()
     from hot_worker.augment import Augment
-    from hot_worker.data import load_split, load_windowed
     from hot_worker.loss import Loss
     from hot_worker.validate import Validator
 
-    train_tiles, val_tiles = load_windowed(cfg, "train"), load_split(cfg, "validation")
+    train_tiles, val_tiles, test_tiles = splits(cfg)
     loss = Loss()
-    trainer = Trainer(cfg, nets, loss, Augment(nets.device, compiled=False), Validator(cfg, nets, loss, log), train_tiles, val_tiles, log)
+    trainer = Trainer(cfg, nets, loss, Augment(nets.device, compiled=False), Validator(cfg, nets, loss, log), train_tiles, val_tiles, test_tiles, log)
     stats = trainer._train_epoch(0, 0)  # pyright: ignore[reportPrivateUsage]  # the epoch loop is what is measured, without a run around it
     assert stats.steps == 2 and stats.seen == 8 and stats.loss > 0 and stats.samples_per_s > 0
 

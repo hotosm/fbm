@@ -111,9 +111,16 @@ def matched_instances(
     return np.array(list(parts), np.int32), ious, len(wanted)
 
 
-def match_buildings(maps: NDArray[np.float32], labels: Sequence[Label], tile_xy: TileXY, settings: Settings) -> TileCounts:
-    """Instances from the predicted maps (4, S, S) in [0, 1], matched one to one with the labelled buildings at IoU > 0.5."""
-    _, ious, wanted = matched_instances(instance_map(maps[0], maps[1], maps[2:4], settings), labels, tile_xy)
+def inside(instances: NDArray[np.int32], margin: int) -> NDArray[np.int32]:
+    """The instances of the tile itself, when the maps have `margin` px of its neighbours around them (the strided predictions): a building across the edge is
+    found whole on the big maps and cut to the tile here, as the polygons are."""
+    return instances[margin : instances.shape[0] - margin, margin : instances.shape[1] - margin] if margin else instances
+
+
+def match_buildings(maps: NDArray[np.float32], labels: Sequence[Label], tile_xy: TileXY, settings: Settings, margin: int = 0) -> TileCounts:
+    """Instances from the predicted maps (4, S, S) in [0, 1], matched one to one with the labelled buildings at IoU > 0.5. With a `margin`, the maps are
+    the tile with that many px of its neighbours around it, and the buildings are found on all of it and cut to the tile."""
+    _, ious, wanted = matched_instances(inside(instance_map(maps[0], maps[1], maps[2:4], settings), margin), labels, tile_xy)
     matched = int((ious > 0).sum())
     return matched, len(ious) - matched, wanted - matched, float(ious.sum())
 
@@ -127,10 +134,11 @@ class Pieces(NamedTuple):
     ious: NDArray[np.float64]  # (small instances,)
 
 
-def tile_pieces(maps: NDArray[np.float32], labels: Sequence[Label], tile_xy: TileXY, settings: Settings, below: int) -> Pieces:
-    """The instances of `settings` (with the keep rule off) split at `below` px, for fitting the keep rule."""
+def tile_pieces(maps: NDArray[np.float32], labels: Sequence[Label], tile_xy: TileXY, settings: Settings, below: int, margin: int = 0) -> Pieces:
+    """The instances of `settings` (with the keep rule off) split at `below` px, for fitting the keep rule. With a `margin` (see `match_buildings`) the matches
+    are of the buildings cut to the tile, and a building's size and features are those of the whole building."""
     instances = instance_map(maps[0], maps[1], maps[2:4], replace(settings, keep_max_area=0))
-    ids, ious, wanted = matched_instances(instances, labels, tile_xy)
+    ids, ious, wanted = matched_instances(inside(instances, margin), labels, tile_xy)
     small = np.bincount(instances.ravel(), minlength=int(ids.max(initial=0)) + 1)[ids] < below
     big = ious[~small]
     matched = int((big > 0).sum())
@@ -139,6 +147,7 @@ def tile_pieces(maps: NDArray[np.float32], labels: Sequence[Label], tile_xy: Til
 
 
 _maps: Maps | None = None  # the maps the workers of a pool read; set before the pool forks, so they share its memory
+_margin = 0  # px of neighbours around the tile in those maps, set with them
 
 
 def shared_array[S: np.generic](dtype: type[S], shape: tuple[int, ...]) -> NDArray[S]:
@@ -156,6 +165,7 @@ def _score(job: Job) -> TileCounts:
         labels,
         tile_xy,
         settings,
+        _margin,
     )
 
 
@@ -163,7 +173,7 @@ def _pieces(job: tuple[int, Sequence[Label], TileXY, Settings, int]) -> Pieces:
     index, labels, tile_xy, settings, below = job
     assert _maps is not None
     maps = _maps[index]
-    return tile_pieces(maps if maps.dtype == np.float32 else maps.astype(np.float32) / 255, labels, tile_xy, settings, below)
+    return tile_pieces(maps if maps.dtype == np.float32 else maps.astype(np.float32) / 255, labels, tile_xy, settings, below, _margin)
 
 
 def _init_worker() -> None:
@@ -171,15 +181,15 @@ def _init_worker() -> None:
 
 
 class PanopticPool:
-    """Processes that score tiles whose maps are in `maps` (tiles, 4, S, S), float32 probabilities or uint8 (0..255).
+    """Processes that score tiles whose maps are in `maps` (tiles, 4, S, S), float32 probabilities or uint8 (0..255), with `margin` px of the tile's neighbours around each.
 
     Fork, not spawn: the workers must see the module global `_maps`, which exists in a forked process only. The pool is
     created after `maps` is set, and the maps may be written to while it runs.
     """
 
-    def __init__(self, maps: Maps, procs: int) -> None:
-        global _maps
-        _maps = maps
+    def __init__(self, maps: Maps, procs: int, margin: int = 0) -> None:
+        global _maps, _margin
+        _maps, _margin = maps, margin
         self._pool = multiprocessing.get_context("fork").Pool(procs, initializer=_init_worker)
 
     def submit(self, jobs: Sequence[Job]) -> AsyncResult[list[TileCounts]]:
@@ -202,6 +212,6 @@ class PanopticPool:
         error: BaseException | None,
         trace: TracebackType | None,
     ) -> None:
-        global _maps
+        global _maps, _margin
         self._pool.terminate()
-        _maps = None  # do not keep the last maps alive after the pool is gone
+        _maps, _margin = None, 0  # do not keep the last maps alive after the pool is gone

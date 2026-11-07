@@ -11,7 +11,7 @@ A flag whose value may be none takes `none` (`--context none`); a yes/no flag ha
 # ruff: noqa: RUF009  (`option` is a dataclass field with a help text, not a default that is shared)
 import argparse
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import MISSING, dataclass, field, fields
 from pathlib import Path
 from typing import TYPE_CHECKING, get_args, get_type_hints
@@ -38,8 +38,7 @@ class Config:
     dataset: str = field(metadata={"help": "a folder or a hub repo in the pipeline.layout format"})
     work: Path = option(Path("work"), "where the dataset is downloaded")
     out: Path = option(Path("out"), "where everything the run writes goes")
-    run_id: str = option("run", "the name of the run on the hub")
-    out_repo: str | None = option(None, "hub repo (created private) that gets runs/<run-id>/ at the end")
+    run_id: str = option("run", "the id of the run")
     revision: str | None = option(None, "dataset tag or commit")
     seed: int = option(0, "the weights, the shuffling and the augmentation draws; the GPU kernels are still not deterministic")
     epochs: int = option(15, "epochs")
@@ -116,3 +115,17 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
                 kind = _or_none(kind)
             parser.add_argument(flag, dest=f.name, type=kind, default=f.default, help=text)
     return Config(**vars(parser.parse_args(argv)))
+
+
+def from_saved(saved: Mapping[str, object]) -> Config:
+    """The Config of a finished run, from the config.json it wrote (the fields it has; the others at their defaults)."""
+    argv = [str(saved["dataset"])]
+    for f in fields(Config):
+        if f.name == "dataset" or f.name not in saved:
+            continue
+        flag, value = "--" + f.name.replace("_", "-"), saved[f.name]
+        if isinstance(value, bool):
+            argv.append(flag if value else "--no-" + flag[2:])
+        else:
+            argv += [flag, "none" if value is None else str(value)]
+    return parse_args(argv)

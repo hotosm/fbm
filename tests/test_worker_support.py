@@ -9,6 +9,8 @@ from hot_worker.config import Config, parse_args
 from hot_worker.data import load_windowed
 from hot_worker.hardware import gpu_stats, host_stats, memory_limit
 from hot_worker.runlog import RunLog
+from postprocess_vector import Settings
+from sweep_worker import in_model_px
 from torch import nn
 
 
@@ -83,7 +85,9 @@ def test_an_epoch_that_is_not_the_best_leaves_the_best_files_alone(tmp_path: Pat
 
 
 def test_a_loss_history_from_before_the_schedule_is_read(tmp_path: Path) -> None:
-    (tmp_path / "loss_history.json").write_text(json.dumps({"train_loss": [1.0], "val_loss": [2.0], "val_pq": [0.5], "samples_per_s": [9.0]}))
+    (tmp_path / "loss_history.json").write_text(
+        json.dumps({"train_loss": [1.0], "val_loss": [2.0], "val_pq": [0.5], "samples_per_s": [9.0]})
+    )
     assert History.read(tmp_path / "loss_history.json").lr == []
 
 
@@ -116,3 +120,41 @@ def test_the_validation_and_test_splits_are_never_trained_on() -> None:
     for split in ("validation", "test", "train+validation", "train+validation+test"):
         with pytest.raises(ValueError, match="only the 'train' split"):
             load_windowed(cfg, split)
+
+
+def test_the_config_of_a_finished_run_is_read_back_from_its_config_json() -> None:
+    from dataclasses import asdict
+
+    from hot_worker.config import Config, from_saved
+
+    config = Config(dataset="somewhere", seed=3, img_size=512, context=None, ignore=False)
+    assert from_saved({**asdict(config), "encoder": "ignored"}) == config
+
+
+def test_the_settings_of_the_strided_sweep_are_given_in_px_of_the_models_own_maps() -> None:
+    found = {
+        "footprint_interior": 0.78,
+        "footprint_border": 0.01,
+        "flow_steps": 104,
+        "flow_min_px": 12,
+        "min_instance_area": 400,
+        "keep_max_area": 600,
+    }
+    own = in_model_px(found, 256, 512)  # the sweep scored 512 px maps of a model that sees 256 px
+    assert own == {
+        "footprint_interior": 0.78,
+        "footprint_border": 0.01,
+        "flow_steps": 52,
+        "flow_min_px": 3,
+        "min_instance_area": 100,
+        "keep_max_area": 150,
+    }
+    used = Settings.from_pairs([f"{name}={value}" for name, value in own.items()]).scaled(
+        512, 256
+    )  # what the model does with `--threshold`
+    assert (used.flow_steps, used.flow_min_px, used.min_instance_area, used.keep_max_area) == (
+        104,
+        12,
+        400,
+        600,
+    ) and used.footprint_interior == 0.78

@@ -1,6 +1,6 @@
 """The tiles of a split: images and target maps, made in loader processes.
 
-The tiles that are validated on are read tile by tile (`Tiles`). The training split is read through windows (`WindowedTiles`): each sample
+The validation and test splits are read tile by tile (`Tiles`). The training split is read through windows (`WindowedTiles`): each sample
 is a view of the map around a tile that is shifted, zoomed and rotated at random, made from that tile and its neighbours.
 With `--ignore` (the default), the areas of the dataset's `ignore.parquet` (where the labels are likely wrong, see the pipeline step
 `audit`) count for their own share of a pixel in each of the three losses; the pixels that see no tile count for nothing.
@@ -317,15 +317,6 @@ def _indices(ds: HFDataset) -> NDArray[np.intp]:
 def load_split(cfg: Config, split: str) -> Tiles:
     ds = _load(cfg, cfg.dataset, split, cfg.revision)
     return Tiles(ds, _indices(ds), cfg)
-
-
-def training_sample(train: WindowedTiles, count: int, seed: int) -> Tiles:
-    """A fixed sample of `count` training tiles, as they are stored (not windowed). A tile is drawn with a chance in proportion to the
-    weight of its project, so the sample counts the projects as the loss does, and it spreads over all of them instead of taking the
-    first tiles of a split, which are those of one project."""
-    weights = np.array([train.weights.get(project, NEUTRAL)[0] for project, _, _ in train.keys], np.float64)
-    picked = np.random.default_rng(seed).choice(len(weights), size=min(count, len(weights)), replace=False, p=weights / weights.sum())
-    return Tiles(train.ds, train.indices[np.sort(picked)], train.cfg)
 
 
 def load_windowed(cfg: Config, split: str) -> WindowedTiles:

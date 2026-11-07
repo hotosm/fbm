@@ -23,19 +23,8 @@ from .metrics import NAMES
 from .model import Networks, normalise
 from .runlog import RunLog
 from .schedule import lr_at
-from .tune import (
-    TUNE_TILES,
-    Sample,
-    defaults,
-    draw_samples,
-    fit_keep_rule,
-    keep_below,
-    keep_pieces,
-    score_weighted,
-    tune_weighted,
-    with_keep_rule,
-)
-from .validate import MIN_GAIN, Metrics, Validator
+from .tune import TUNE_TILES, Sample, draw_samples, score_weighted, sweep
+from .validate import Metrics, Thresholds, Validator
 from .weights import NEUTRAL
 
 EXIT_SLOW_HOST = 3  # also in train.py
@@ -82,7 +71,7 @@ def seed_everything(seed: int) -> None:
 
 class Trainer:
     def __init__(
-        self, cfg: Config, nets: Networks, loss: Loss, augment: Augment, validator: Validator, train: WindowedTiles, val: Tiles, log: RunLog
+        self, cfg: Config, nets: Networks, loss: Loss, augment: Augment, validator: Validator, train: WindowedTiles, val: Tiles, test: Tiles, log: RunLog
     ) -> None:
         self.cfg = cfg
         self.nets = nets
@@ -91,6 +80,7 @@ class Trainer:
         self.validator = validator
         self.train = train
         self.val = val
+        self.test = test
         self.log = log
         self.device = nets.device
         self.optimizer = torch.optim.AdamW(nets.decoder.parameters(), lr=recipe.LEARNING_RATE, weight_decay=recipe.WEIGHT_DECAY, fused=self.device.type == "cuda")
@@ -100,7 +90,8 @@ class Trainer:
         self._opt_step = 0  # optimizer steps done
 
     def fit(self) -> None:
-        """Train for cfg.epochs, or from the epoch of out/resume.pt with cfg.resume. Each epoch writes its files, see `checkpoint`."""
+        """Train for cfg.epochs, or from the epoch of out/resume.pt with cfg.resume, and stop early when the validation loss has not improved for `recipe.PATIENCE`
+        epochs. Each epoch writes its files, see `checkpoint`."""
         first, history, best = self._resume() if self.cfg.resume else (0, History(), float("inf"))
         epoch_seconds: list[float] = []
         for epoch in range(first, self.cfg.epochs):
@@ -122,44 +113,42 @@ class Trainer:
             if self.cfg.max_minutes and self.log.elapsed() / 60 + max(epoch_seconds) / 60 > self.cfg.max_minutes:
                 self.log("time budget reached, stopping")
                 break
+            if len(history.val_loss) - 1 - int(np.argmin(history.val_loss)) >= recipe.PATIENCE:  # the first lowest, as `is_best` takes it
+                self.log(f"validation loss has not improved for {recipe.PATIENCE} epochs, stopping")
+                break
 
     def tune_best(self) -> None:
         """Tune the watershed settings with the best epoch's weights on a sample of the training tiles, each counted by the weight of
         its project, and check them against the defaults on another sample. The result goes into metrics.json."""
         out = self.cfg.out
-        started = time.time()
         self.nets.decoder.load_state_dict(torch.load(out / "dinov3_decoder_best.pt", map_location=self.device))
         tune_at, check_at = draw_samples(len(self.train), TUNE_TILES, self.cfg.seed)
-        tune_sample = self._sample(tune_at)
-        thresholds, best, trail = tune_weighted(tune_sample, self.cfg.procs, self.log)
-        # the keep rule, fitted on the same tiles at the tuned settings; used if it also beats the tuned min area on the check tiles
-        rule, rule_best = fit_keep_rule(keep_pieces(tune_sample, thresholds, self.cfg.procs), tune_sample.weights, keep_below(self.cfg.img_size))
-        del tune_sample
-        ruled = with_keep_rule(thresholds, rule, self.cfg.img_size)
-        before, after, after_rule = score_weighted(self._sample(check_at), [defaults(self.cfg.img_size), thresholds, ruled], self.cfg.procs)
-        use_rule = rule.get("keep_max_area", 0) > 0 and after_rule["pq"] > after["pq"] + MIN_GAIN
-        self.log(
-            f"keep rule {rule}: PQ {rule_best['pq']:.4f} on the tune tiles; on the check tiles {after_rule['pq']:.4f} against"
-            f" {after['pq']:.4f} with min_instance_area {thresholds['min_instance_area']} -> {'used' if use_rule else 'not used'}"
-        )
-        if use_rule:
-            thresholds, best, after = ruled, rule_best, after_rule
-        self.log.perf(
-            kind="tune", s=round(time.time() - started, 1), evals=len(trail), pq=round(best["pq"], 4), checked_pq=round(after["pq"], 4)
-        )
+        found = sweep(self._sample(tune_at), lambda: self._sample(check_at), self.cfg.procs, self.log)
+        self.log.perf(kind="tune", s=round(found.seconds, 1), evals=len(found.trail), pq=round(found.tuned_pq, 4), checked_pq=round(found.checked_pq, 4))
         metrics = json.loads((out / "metrics.json").read_text())
-        metrics["panoptic_tuned_weighted"] = {
-            "thresholds": thresholds,
-            "tuned_on": best,
-            "checked_on": {"defaults": before, "tuned": after},
-            "keep_rule": {"rule": rule, "used": use_rule, "tuned_on": rule_best, "checked_on": after_rule},
-        }
+        metrics["panoptic_tuned_weighted"] = found.record
         write_json(out / "metrics.json", metrics)
-        write_json(out / "pq_sweep_weighted.json", trail)
-        self.log(
-            f"weighted sweep on {len(tune_at)} training tiles: PQ {trail[0]['pq']:.4f} at the defaults -> {best['pq']:.4f} at {thresholds};"
-            f" on {len(check_at)} others: {before['pq']:.4f} -> {after['pq']:.4f}"
-        )
+        write_json(out / "pq_sweep_weighted.json", found.trail)
+        self.log(f"weighted sweep on {len(tune_at)} training tiles, checked on {len(check_at)} others")
+
+    def test_best(self) -> None:
+        """Score the test split with the best epoch's weights, at the default watershed settings and at the tuned ones (when `tune_best`
+        found them), and put the result in metrics.json under `test`. Nothing is chosen with it: it is read once, after the epoch and the settings are."""
+        out = self.cfg.out
+        self.nets.decoder.load_state_dict(torch.load(out / "dinov3_decoder_best.pt", map_location=self.device))
+        recorded = json.loads((out / "metrics.json").read_text())
+        loss, metrics = self.validator.run(self.test)
+        result: dict[str, object] = {"epoch": recorded["epoch"], "tiles": len(self.test), "loss": loss, **metrics}
+        message = f"PQ {metrics['panoptic']['pq']:.4f} at the defaults"
+        if "panoptic_tuned_weighted" in recorded:
+            thresholds: Thresholds = recorded["panoptic_tuned_weighted"]["thresholds"]
+            sample = Sample(self.validator.maps_of(self.test), self.test.labels_of(0, len(self.test)), np.ones(len(self.test)))
+            tuned = score_weighted(sample, [thresholds], self.cfg.procs)[0]
+            result["panoptic_tuned"] = {"thresholds": thresholds, **tuned}
+            message += f", {tuned['pq']:.4f} at the tuned settings"
+        recorded["test"] = result
+        write_json(out / "metrics.json", recorded)
+        self.log(f"test split, epoch {recorded['epoch']}: {len(self.test)} tiles, {message}, loss {loss:.4f}")
 
     def _sample(self, positions: NDArray[np.intp]) -> Sample:
         """The maps, the labels and the project weights of the training tiles at `positions`, as the tiles are stored (not windowed)."""
