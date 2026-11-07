@@ -11,7 +11,7 @@
 # torch = [{ index = "pytorch-cu128", marker = "sys_platform == 'linux'" }]
 # torchvision = [{ index = "pytorch-cu128", marker = "sys_platform == 'linux'" }]
 # ///
-# runs ON the GPU pod after train_worker.py; train.py ships it with pipeline/, predictions/, inference/ and training/hot_worker/ next to it.
+# runs ON the GPU pod after train_worker.py; launch.py ships it with pipeline/, predictions/, inference/ and training/hot_worker/ next to it.
 """Strided predictions of the model that was just trained, on every tile of the dataset it was trained on: `out/predictions/<id>/{channels,polygons}.parquet`.
 
     uv run predict_worker.py out

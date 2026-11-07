@@ -23,7 +23,7 @@ generate-dataset = "pipeline.run:main"
 upload-dataset = "pipeline.upload:main"
 compile-dataset = "pipeline.review.compile:main"
 score-predictions = "predictions.cli:score_main"
-train-model = "training.train:main"
+train-model = "training.launch:main"
 upload-model = "training.publish:main"
 
 [build-system]

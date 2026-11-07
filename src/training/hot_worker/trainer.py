@@ -28,13 +28,13 @@ from .validate import Metrics, Thresholds, Validator
 from .watershed import VectorWatershed
 from .weights import NEUTRAL
 
-EXIT_SLOW_HOST = 3  # also in train.py
+EXIT_SLOW_HOST = 3  # also in launch.py
 STEPS_PER_WINDOW = 50  # steps between two log lines
 SLOW_HOST_STEP = 150  # the step of the first epoch at which a machine that is too slow is given up on
 
 
 class SlowHost(Exception):
-    """This machine trains much slower than a healthy one with its GPU: train.py should replace it."""
+    """This machine trains much slower than a healthy one with its GPU: launch.py should replace it."""
 
 
 @dataclass
@@ -110,7 +110,7 @@ class Trainer:
             best = min(best, val_loss)
             best_metrics = {"epoch": epoch + 1, "val_loss": val_loss, **metrics} if is_best else None
             save_epoch(self.cfg.out, epoch + 1, self.nets.decoder, self.optimizer, history, best_metrics, self._opt_step)
-            self.log(f"saved epoch {epoch + 1}")  # train.py copies the results off the machine when it sees this
+            self.log(f"saved epoch {epoch + 1}")  # launch.py copies the results off the machine when it sees this
             if self.cfg.max_minutes and self.log.elapsed() / 60 + max(epoch_seconds) / 60 > self.cfg.max_minutes:
                 self.log("time budget reached, stopping")
                 break

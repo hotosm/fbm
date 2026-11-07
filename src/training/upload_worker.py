@@ -2,7 +2,7 @@
 # requires-python = ">=3.12,<3.13"
 # dependencies = ["huggingface_hub", "pyarrow"]
 # ///
-# runs ON the GPU pod after score_worker.py; train.py ships it with pipeline/ next to it.
+# runs ON the GPU pod after score_worker.py; launch.py ships it with pipeline/ next to it.
 """Puts the strided predictions of the model that was just trained into the predictions repo, from the pod, where the 4 GB are not behind a slow link: `predictions/<model>/`.
 
     HOT_MODEL=<name> HOT_PREDICTIONS_REPO=<repo> uv run upload_worker.py out

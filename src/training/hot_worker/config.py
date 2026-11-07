@@ -63,7 +63,7 @@ class Config:
     max_minutes: float = option(0, "stop (and still save and push) after the epoch that would cross this; 0 = no limit")
     device: str = option("", "a torch device (default: cuda when there is one, else cpu)")
     procs: int = option(os.cpu_count() or 1, "loader and panoptic-quality processes")
-    resume: bool = option(False, "continue from out/resume.pt (train.py puts it there on a replacement machine)")
+    resume: bool = option(False, "continue from out/resume.pt (launch.py puts it there on a replacement machine)")
     min_sps: float = option(
         0, "exit with code 3 if training is slower than this many samples/s after the warm-up: a slow machine to replace; 0 = no check"
     )
@@ -80,7 +80,7 @@ class Config:
 
     @property
     def torch_device(self) -> "torch.device":
-        import torch  # not at the top: train.py parses the flags with this module before it rents a pod, and needs no torch for that
+        import torch  # not at the top: launch.py parses the flags with this module before it rents a pod, and needs no torch for that
 
         return torch.device(self.device or ("cuda" if torch.cuda.is_available() else "cpu"))
 
@@ -96,7 +96,7 @@ def _or_none(kind: Callable[[str], object]) -> Callable[[str], object]:
 
 
 def parse_args(argv: Sequence[str] | None = None) -> Config:
-    parser = argparse.ArgumentParser(description="Train the building segmenter's decoder; started by train.py.")
+    parser = argparse.ArgumentParser(description="Train the building segmenter's decoder; started by launch.py.")
     hints = get_type_hints(Config)  # the annotations as types (`f.type` is a string where the annotations are lazy)
     for f in fields(Config):
         text = f.metadata["help"].replace("%", "%%")  # argparse reads a % in a help text as a format

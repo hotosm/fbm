@@ -3,7 +3,7 @@
 dinov3_decoder_last.pt, epoch<N>.pt   the decoder's weights after each epoch (bare state dict, the format of the hub checkpoint)
 dinov3_decoder_best.pt, metrics.json  the epoch with the lowest validation loss, and its metrics
 loss_history.json                     the losses of every epoch
-resume.pt                             weights, optimizer and epoch, to continue from; train.py copies it to a replacement machine
+resume.pt                             weights, optimizer and epoch, to continue from; launch.py copies it to a replacement machine
 config.json, system.json, perf.jsonl  the settings, the machine, and measurements for later analysis
 """
 

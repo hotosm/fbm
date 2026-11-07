@@ -15,7 +15,7 @@ model trained on them learns those mistakes, and it cannot be fairly measured ag
    applies what was approved and writes the next version. Every version is kept, so any two can be compared.
 2. **Train one model on every version.** The architecture and recipe stay fixed (a frozen DINOv3 ConvNeXt-L encoder on the native 256 px tile and a
    small decoder; the earlier models used the ViT-S/16), so a difference between two models comes from the data.
-3. **Look at the result.** Predictions from every model are scored and can be browsed on a map next to the labels.
+3. **Look at the result.** Every model predicts every tile of the benchmark with overlapping (strided) windows, and the predictions are stored per tile. They are scored per project, weighted by the square root of a project's labels, with 95% intervals over projects, and can be browsed on a map next to the labels.
 
 ## Resources
 
@@ -24,7 +24,9 @@ model trained on them learns those mistakes, and it cannot be fairly measured ag
 | Interactive visualization | [hot-map.heimdal.dev](https://hot-map.heimdal.dev) |
 | Dataset | [LundAISociety/hot-building-segmentation](https://huggingface.co/datasets/LundAISociety/hot-building-segmentation) on Hugging Face |
 | Golden set | [LundAISociety/golden-set](https://huggingface.co/spaces/LundAISociety/golden-set) on Hugging Face, where reviewers correct labels by hand |
-| Models | [LundAISociety/dinov3-building-segmenter-by-dataset](https://huggingface.co/LundAISociety/dinov3-building-segmenter-by-dataset) on Hugging Face |
+| Models | [LundAISociety/hot-models](https://huggingface.co/LundAISociety/hot-models) on Hugging Face, one folder per model |
+| Predictions | [LundAISociety/hot-building-predictions](https://huggingface.co/datasets/LundAISociety/hot-building-predictions) on Hugging Face, the strided channels of every model per tile |
+| Scores | [LundAISociety/hot-metrics](https://huggingface.co/datasets/LundAISociety/hot-metrics) on Hugging Face, the benchmarks, the schema of the metrics and every model's results |
 | Original data | [hotosm/vhr-building-segmentation](https://huggingface.co/datasets/hotosm/vhr-building-segmentation) |
 
 ## Where things are
@@ -34,7 +36,7 @@ model trained on them learns those mistakes, and it cannot be fairly measured ag
 | `src/pipeline` | dataset version in, next version out (`generate-dataset`, `compile-dataset`, `upload-dataset`) |
 | `src/pipeline/steps` | the steps that propose changes: missing, shifted, rotated, ghost and wrongly split or merged labels |
 | `src/pipeline/review` | findings, votes, the scan, the compile and the benchmark |
-| `src/training` | training on a rented GPU (`train-model`) |
+| `src/training` | training on a rented GPU (`train-model`): trains, tunes the postprocessing, makes the strided predictions and scores on the pod, and uploads the model, predictions and scores |
 | `src/predictions` | run models over a dataset and score them (`generate-predictions`, `score-predictions`), or over a single image (`generate-predictions image`) |
 | `src/inference` | the postprocessing that turns model output into building instances, shared by training and predictions |
 | `scripts` | the ONNX export of the model that `generate-predictions image` runs |
@@ -49,4 +51,4 @@ uv sync
 uv run generate-predictions image image.tif     # -> image.geojson, the buildings with a score each
 ```
 
-Needs the ONNX model first; the command says how to make it when it is missing.
+Needs the ONNX model first (`onnx/` in the model's folder of a `hot-models` clone next to this repo); the command says how to make it when it is missing.

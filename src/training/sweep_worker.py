@@ -11,7 +11,7 @@
 # torch = [{ index = "pytorch-cu128", marker = "sys_platform == 'linux'" }]
 # torchvision = [{ index = "pytorch-cu128", marker = "sys_platform == 'linux'" }]
 # ///
-# runs ON the GPU pod after train_worker.py and before predict_worker.py; train.py ships it with the same packages as predict_worker.py.
+# runs ON the GPU pod after train_worker.py and before predict_worker.py; launch.py ships it with the same packages as predict_worker.py.
 """The sweep of the watershed settings on strided predictions: `out/metrics.json["panoptic_tuned_strided"]`, which predict_worker.py then uses.
 
     uv run sweep_worker.py out

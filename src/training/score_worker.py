@@ -2,7 +2,7 @@
 # requires-python = ">=3.12,<3.13"
 # dependencies = ["huggingface_hub", "numpy", "shapely", "geopandas", "polymetrics>=0.2.2", "rasterio", "affine", "pyarrow", "scipy"]
 # ///
-# runs ON the GPU pod after predict_worker.py; train.py ships it with pipeline/ and predictions/ next to it.
+# runs ON the GPU pod after predict_worker.py; launch.py ships it with pipeline/ and predictions/ next to it.
 """Scores the strided predictions of the model that was just trained on every tile of its dataset, as the metrics repo wants them: `out/metrics.tar`.
 
     HOT_MODEL=<name> HOT_SCORER=<commit> uv run score_worker.py out

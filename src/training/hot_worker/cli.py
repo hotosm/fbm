@@ -24,7 +24,7 @@ def run(cfg: Config, log: RunLog) -> None:
     if device.type == "cuda":
         try:
             torch.zeros(1, device=device)  # fail now if cuda does not work on this machine, instead of finding out from a CPU-speed epoch
-        except RuntimeError as error:  # a broken host ("CUDA unknown error"): train.py replaces it, as it does a slow one
+        except RuntimeError as error:  # a broken host ("CUDA unknown error"): launch.py replaces it, as it does a slow one
             raise SlowHost(f"cuda does not work on this machine: {error}") from error
     torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = True
     torch.backends.cudnn.benchmark = True

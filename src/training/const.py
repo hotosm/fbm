@@ -1,7 +1,7 @@
-"""What `train.py` asks RunPod for. Fixed: change them here, there are no flags."""
+"""What `launch.py` asks RunPod for. Fixed: change them here, there are no flags."""
 
 MAX_HOURS = 8.0  # hard limit on the pod's lifetime: the worker stops itself ~25 min before, the watchdog deletes the pod at it (+30 min grace)
-BUDGET = 10.0
+BUDGET = 5.0
 GPUS = (  # RunPod GPU type ids, tried in this order: the two cheap ones, a run that has none waits (the community cloud first, then the secure one)
     "NVIDIA GeForce RTX 4090",
     "NVIDIA GeForce RTX 3090",

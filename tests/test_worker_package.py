@@ -28,8 +28,8 @@ def test_the_pack_for_the_pod_holds_the_worker_and_its_watershed() -> None:
     import io
     import tarfile
 
-    from training.train import pack_job
+    from training.launch import bundle
 
-    with tarfile.open(fileobj=io.BytesIO(pack_job())) as tar:
+    with tarfile.open(fileobj=io.BytesIO(bundle())) as tar:
         names = set(tar.getnames())
     assert {"train_worker.py", "postprocess_vector.py", "hot_worker/cli.py", "hot_worker/__init__.py"} <= names

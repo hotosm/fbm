@@ -1,4 +1,4 @@
-"""The training run that train.py starts on a GPU machine.
+"""The training run that launch.py starts on a GPU machine.
 
 It trains the decoder of the building segmenter on top of a frozen DINOv3 ConvNeXt, on any dataset in the `pipeline.layout`
 format. The modules, from the data to the loop:
@@ -22,5 +22,5 @@ format. The modules, from the data to the loop:
     cli         everything above, in order
 
 The pod has no other code of this repository: apart from the standard library and the packages of train_worker.py, this
-package imports only `postprocess_vector`, which train.py copies next to it.
+package imports only `postprocess_vector`, which launch.py copies next to it.
 """
