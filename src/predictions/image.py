@@ -34,7 +34,7 @@ from pipeline.tile import SIZE, Z
 from predictions import regular
 
 ROOT = Path(__file__).resolve().parents[2]
-MODEL = ROOT.parent / "hot-map" / "map-inspector" / "public" / "models" / "model_fp32.onnx"  # v0.4.1-lr-wide, where export_web_onnx.py writes it
+MODEL = ROOT.parent / "hot-models" / "v0.4.1-lr-wide" / "onnx" / "model_fp32.onnx"  # a clone of hot-models next to this one, where export_web_onnx.py writes it
 CHIP = SIZE
 Z19_M = 2 * math.pi * 6378137 / (CHIP * 2**Z)  # metres per pixel of a zoom 19 tile at the equator; times cos(latitude) elsewhere
 
@@ -97,7 +97,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if not MODEL.exists():
         raise SystemExit(f"no model at {MODEL}: export one with\n  uv run --with torch --with transformers --with onnx --with onnxscript "
-                         f"--with onnxconverter-common python scripts/export_web_onnx.py v0.4.1-lr-wide {MODEL.parent}")
+                         f"--with onnxconverter-common python scripts/export_web_onnx.py v0.4.1-lr-wide {MODEL.parent.parent}")
 
     rgb, transform, crs = read(args.image)
     h, w, _ = rgb.shape

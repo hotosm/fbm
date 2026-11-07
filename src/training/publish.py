@@ -287,7 +287,7 @@ def check_write_access(token: str) -> None:
 
     api = HfApi(token=token)
     try:
-        who: dict[str, Json] = api.whoami(token=token)  # pyright: ignore[reportUnknownMemberType]  # the hub's answer is a bare dict
+        who: dict[str, Json] = api.whoami(token=token)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # the hub's answer is a bare dict
     except HfHubHTTPError as error:
         raise SystemExit(f"the HF token is rejected by the hub: {error}") from error
     if no := unwritable(who):
@@ -341,6 +341,8 @@ def table(models: Mapping[str, Mapping[str, Json]]) -> str:
 
 def with_table(readme: str, models: Mapping[str, Mapping[str, Json]]) -> str:
     """The README with its table of models replaced."""
+    if TABLE_HEADER not in readme:
+        raise SystemExit(f"the README of {MODEL_REPO} has no table with the header {TABLE_HEADER!r}: it is not in the new layout yet (scripts/migrate_model_repo.py)")
     start = readme.index(TABLE_HEADER)
     return readme[:start] + table(models) + readme[readme.index("\n\n", start) :]
 

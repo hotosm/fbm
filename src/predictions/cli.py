@@ -70,7 +70,7 @@ def _parser(model_class: type[PredictionModel]) -> argparse.ArgumentParser:
         "--benchmark",
         type=Path,
         required=True,
-        help="the benchmark to score the set on: its folder in a clone of the metrics repo (hot-building-metrics/benchmarks/<id>)",
+        help="the benchmark to score the set on: its folder in a clone of the metrics repo (hot-metrics/benchmarks/<id>)",
     )
     common.add_argument(
         "--regularise",
@@ -140,7 +140,7 @@ def score_main(argv: list[str] | None = None) -> None:
         "--benchmark",
         type=Path,
         required=True,
-        help="the benchmark folder in the clone of the metrics repo (hot-building-metrics/benchmarks/<id>)",
+        help="the benchmark folder in the clone of the metrics repo (hot-metrics/benchmarks/<id>)",
     )
     parser.add_argument("--model-id", help="the model's folder name in the model repo (default: the name of the prediction folder)")
     parser.add_argument("--workers", type=int, default=8, help="processes scoring tiles")
