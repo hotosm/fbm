@@ -1,0 +1,210 @@
+"""A trained model as a folder of the model repo, built from a run and uploaded to the hub.
+
+The folder is what the repo's standard asks of every new model (LundAISociety/hot-models/<name>/):
+
+decoder.pt          the weights of the epoch with the lowest validation loss (a bare state dict)
+config.json         the run's config.json without the settings of the machine it ran on
+loss_history.json,  perf.jsonl, metrics.json: written by the worker
+postprocess.json    the tuned watershed settings of metrics.json
+run.json            what the run was and cost: the commits it ran on, the pods, the price
+model.json          what the model is called and is: name, description, release date, category, the splits it trained on, inference timing
+
+`train-model` builds and uploads the folder when a run has finished; `upload-model <folder>` uploads one that was built before. Nothing is overwritten.
+"""
+
+import argparse
+import json
+import shutil
+import sys
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+
+from training.hot_worker import recipe
+
+type Json = None | bool | int | float | str | list[Json] | dict[str, Json]
+
+MODEL_REPO = "LundAISociety/hot-models"
+TREE = f"https://huggingface.co/{MODEL_REPO}/tree/main"
+TABLE_HEADER = "| model | category | released | what it is |"
+CATEGORY = "Lund AI Society"
+REFERENCE = "Reference"  # the category of a model trained elsewhere, scored for comparison
+THIRD_OUTPUT = "vector"  # what the decoder predicts besides the interior and the border (watersheds.kind_of): every model of this recipe
+MACHINE_SETTINGS = (
+    "work",
+    "out",
+    "device",
+    "procs",
+    "resume",
+    "min_sps",
+    "max_minutes",
+)  # of config.json: where and how long it ran, not what it trained
+FILES = ("decoder.pt", "config.json", "loss_history.json", "perf.jsonl", "metrics.json", "postprocess.json", "run.json", "model.json")
+RUN_KEYS = ("run_id", "code_commit", "dataset_commit", "context_commit", "provider", "gpu", "price_usd_per_h", "billed_s", "cost_usd")
+MODEL_KEYS = ("name", "description", "released", "category", "trained_on_splits", "inference")
+FORMAT = 1
+STRIDED_SETTINGS = (
+    "panoptic_tuned_strided"  # the keys of metrics.json that hold the watershed settings (sweep_worker.py, trainer.tune_best)
+)
+TILE_SETTINGS = "panoptic_tuned_weighted"
+
+
+@dataclass(frozen=True)
+class Launch:
+    """What the launcher knows about a run and the worker does not."""
+
+    name: str
+    description: str
+    code_commit: str
+    dataset_commit: str
+    context_commit: str | None
+    gpu: str
+    price_usd_per_h: float
+    billed_s: int
+    cost_usd: float
+
+
+def read(path: Path) -> dict[str, Json]:
+    data: Json = json.loads(path.read_text())
+    if not isinstance(data, dict):
+        raise TypeError(f"{path} is not a json object")
+    return data
+
+
+def write(path: Path, data: Mapping[str, Json]) -> None:
+    path.write_text(json.dumps(data, indent=1) + "\n")
+
+
+def number(value: Json) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise TypeError(f"{value!r} is not a number")
+    return float(value)
+
+
+def bill(events: Sequence[Mapping[str, Json]]) -> tuple[int, float, float, str]:
+    """The seconds the pods were up, what they cost, the price per hour and the GPU of the last pod.
+
+    A pod is billed from its `pod_created` event to the one that ended it: `pod_lost`, `pod_slow`, or `torn_down` for the last."""
+    seconds, cost, started, price, gpu = 0.0, 0.0, None, 0.0, ""
+    for event in events:
+        what, at = event["event"], number(event["t"])
+        if what == "pod_created":
+            started, price = at, number(event["cost_per_hr"])
+        elif what == "ssh_ready":
+            line = event["gpu"]
+            gpu = line.split(",")[0] if isinstance(line, str) else gpu
+        elif what in ("pod_lost", "pod_slow", "torn_down") and started is not None:
+            seconds += at - started
+            cost += (at - started) / 3600 * price
+            started = None
+    if started is not None:
+        raise ValueError("a pod was created and never ended")
+    return round(seconds), round(cost, 2), price, gpu
+
+
+def postprocess(metrics: Mapping[str, Json], img_size: int) -> dict[str, Json]:
+    """The settings the predictions were made with, named as the other models' postprocess.json does: those the strided sweep chose (predict_worker.py uses
+    them), or those of the sweep over single tiles when the strided one did not run."""
+    tuned = metrics.get(STRIDED_SETTINGS) or metrics.get(TILE_SETTINGS)
+    if tuned is None:
+        raise ValueError("metrics.json has no tuned settings: the sweep did not run")
+    if not isinstance(tuned, dict) or not isinstance(tuned["thresholds"], dict):
+        raise TypeError("metrics.json: the tuned settings have no thresholds")
+    return {
+        "format": FORMAT,
+        "third_output": THIRD_OUTPUT,
+        "grid_px": img_size,
+        "settings_used": {k.upper(): v for k, v in tuned["thresholds"].items()},
+    }
+
+
+def build(out: Path, folder: Path, launch: Launch) -> None:
+    """Make `folder` from the worker's `out`; the folder's name is the model's."""
+    folder.mkdir(parents=True)
+    shutil.copy(out / "dinov3_decoder_best.pt", folder / "decoder.pt")
+    for name in ("loss_history.json", "perf.jsonl", "metrics.json"):
+        shutil.copy(out / name, folder / name)
+    config = read(out / "config.json")
+    write(folder / "config.json", {k: v for k, v in config.items() if k not in MACHINE_SETTINGS})
+    write(folder / "postprocess.json", postprocess(read(out / "metrics.json"), int(number(config["img_size"]))))
+    write(folder / "run.json", {
+        "format": FORMAT, "run_id": config["run_id"], "code_commit": launch.code_commit, "dataset_commit": launch.dataset_commit,
+        "context_commit": launch.context_commit, "provider": "RunPod", "gpu": launch.gpu, "price_usd_per_h": launch.price_usd_per_h,
+        "billed_s": launch.billed_s, "cost_usd": launch.cost_usd,
+    })  # fmt: skip
+    write(folder / "model.json", {
+        "format": FORMAT, "name": launch.name, "description": launch.description, "released": date.today().isoformat(), "category": CATEGORY,
+        "trained_on_splits": [recipe.TRAIN_SPLIT], "inference": None,
+    })  # fmt: skip
+
+
+def problems(folder: Path) -> list[str]:
+    """What is wrong with a model folder, as sentences; empty when it can be uploaded."""
+    found = [f"{name} is missing" for name in FILES if not (folder / name).is_file()]
+    if found:
+        return found
+    for name, keys in (("run.json", RUN_KEYS), ("model.json", MODEL_KEYS)):
+        data = read(folder / name)
+        found += [f"{name} has no {key}" for key in keys if key not in data]
+        found += [
+            f"{name}: {key} is empty"
+            for key in keys
+            if key in data and data[key] in (None, "") and key not in ("context_commit", "inference")
+        ]
+    found += [f"config.json still has {key}, a setting of the machine" for key in MACHINE_SETTINGS if key in read(folder / "config.json")]
+    settings = read(folder / "postprocess.json").get("settings_used")
+    if not isinstance(settings, dict) or not settings:
+        found.append("postprocess.json has no settings_used")
+    if read(folder / "model.json").get("name") != folder.name:
+        found.append(f"model.json names the model {read(folder / 'model.json').get('name')!r}, the folder is {folder.name!r}")
+    return found
+
+
+def table(models: Mapping[str, Mapping[str, Json]]) -> str:
+    """The README's table of models, one row per model.json: ours first, then the references."""
+    rows = [
+        f"| [{m['name']}]({TREE}/{folder}) | {m['category']} | {m['released']} | {m['description']} |"
+        for folder, m in sorted(models.items(), key=lambda item: (item[1]["category"] == REFERENCE, item[0]))
+    ]
+    return "\n".join([TABLE_HEADER, "|---|---|---|---|", *rows])
+
+
+def with_table(readme: str, models: Mapping[str, Mapping[str, Json]]) -> str:
+    """The README with its table of models replaced."""
+    start = readme.index(TABLE_HEADER)
+    return readme[:start] + table(models) + readme[readme.index("\n\n", start) :]
+
+
+def upload(folder: Path) -> None:
+    """Add the folder to the model repo, on main, and the model to the README's table. Refuses a folder with problems and a name the repo already has."""
+    found = problems(folder)
+    if found:
+        raise SystemExit("not uploaded:\n  " + "\n  ".join(found))
+    from huggingface_hub import HfApi
+
+    from predictions.models._common import (
+        hf_hub_download,
+    )  # here: the launcher imports this module and does not need the predictions' packages
+
+    api = HfApi()
+    if any(f.startswith(f"{folder.name}/") for f in api.list_repo_files(MODEL_REPO)):
+        raise SystemExit(f"not uploaded: {MODEL_REPO} already has a model called {folder.name}")
+    description = read(folder / "model.json")["description"]
+    api.upload_folder(repo_id=MODEL_REPO, folder_path=folder, path_in_repo=folder.name, commit_message=f"add {folder.name}: {description}")
+    models = {
+        f.split("/")[0]: read(Path(hf_hub_download(MODEL_REPO, f)))
+        for f in api.list_repo_files(MODEL_REPO)
+        if f.count("/") == 1 and f.endswith("/model.json")
+    }
+    readme = with_table(Path(hf_hub_download(MODEL_REPO, "README.md")).read_text(), models)
+    api.upload_file(
+        path_or_fileobj=readme.encode(), path_in_repo="README.md", repo_id=MODEL_REPO, commit_message=f"readme: add {folder.name}"
+    )
+    print(f"{TREE}/{folder.name}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=f"upload a model folder (built by train-model) to {MODEL_REPO}")
+    parser.add_argument("folder", type=Path)
+    upload(parser.parse_args(sys.argv[1:]).folder.resolve())

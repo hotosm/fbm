@@ -1,6 +1,6 @@
 """Model maps -> building instances for the decoders that predict contact dams or a depth map instead of a vector.
 
-Two kinds, both from `postprocess_v02.py` in LundAISociety/dinov3-building-segmenter-by-dataset (which the v0.2 to v0.4 models were published with):
+Two kinds, both from `postprocess_v02.py` in LundAISociety/hot-models (which the v0.2 to v0.4 models were published with):
 
 - contact (the v0.0 and v0.1 models, v0.2-contact, the asymmetric-loss model): the third map is the dams between touching
   buildings. Seeds are the interior probability above `interior_thresh`, cut apart where the dams are, and flooded over the inverted

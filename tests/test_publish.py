@@ -1,0 +1,123 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from training.publish import Json, Launch, bill, build, postprocess, problems, read, table, with_table
+
+LAUNCH = Launch(
+    name="v9.9-test",
+    description="A test model.",
+    code_commit="abc1234",
+    dataset_commit="def5678",
+    context_commit=None,
+    gpu="NVIDIA GeForce RTX 4090",
+    price_usd_per_h=0.34,
+    billed_s=3600,
+    cost_usd=0.34,
+)
+METRICS: dict[str, Json] = {
+    "panoptic_tuned_weighted": {"thresholds": {"footprint_interior": 0.5, "flow_steps": 40, "min_instance_area": 30}}
+}
+CONFIG: dict[str, Json] = {
+    "run_id": "trn-1",
+    "img_size": 256,
+    "revision": "v1.0",
+    "epochs": 15,
+    "work": "work",
+    "out": "out",
+    "procs": 8,
+    "min_sps": 0,
+}
+
+
+def made_run(tmp_path: Path) -> Path:
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "dinov3_decoder_best.pt").write_bytes(b"weights")
+    (out / "loss_history.json").write_text("{}")
+    (out / "perf.jsonl").write_text("{}\n")
+    (out / "metrics.json").write_text(json.dumps(METRICS))
+    (out / "config.json").write_text(json.dumps(CONFIG))
+    return out
+
+
+def test_a_built_folder_passes_its_own_check(tmp_path: Path) -> None:
+    folder = tmp_path / "v9.9-test"
+    build(made_run(tmp_path), folder, LAUNCH)
+    assert problems(folder) == []
+    assert (folder / "decoder.pt").read_bytes() == b"weights"
+    assert read(folder / "model.json")["trained_on_splits"] == ["train"]
+
+
+def test_the_config_loses_the_settings_of_the_machine(tmp_path: Path) -> None:
+    folder = tmp_path / "v9.9-test"
+    build(made_run(tmp_path), folder, LAUNCH)
+    assert read(folder / "config.json") == {"run_id": "trn-1", "img_size": 256, "revision": "v1.0", "epochs": 15}
+
+
+def test_the_postprocess_names_the_tuned_settings_as_the_other_models_do() -> None:
+    assert postprocess(METRICS, 256) == {
+        "format": 1,
+        "third_output": "vector",
+        "grid_px": 256,
+        "settings_used": {"FOOTPRINT_INTERIOR": 0.5, "FLOW_STEPS": 40, "MIN_INSTANCE_AREA": 30},
+    }
+
+
+def test_the_settings_of_the_strided_sweep_come_before_those_of_single_tiles() -> None:
+    metrics: dict[str, Json] = {**METRICS, "panoptic_tuned_strided": {"thresholds": {"footprint_interior": 0.78, "flow_steps": 52}}}
+    assert postprocess(metrics, 256)["settings_used"] == {"FOOTPRINT_INTERIOR": 0.78, "FLOW_STEPS": 52}
+
+
+def test_a_run_without_a_sweep_has_no_postprocess() -> None:
+    with pytest.raises(ValueError, match="sweep"):
+        postprocess({"panoptic": {}}, 256)
+
+
+def test_a_folder_with_a_file_missing_or_a_wrong_name_is_refused(tmp_path: Path) -> None:
+    folder = tmp_path / "other-name"
+    build(made_run(tmp_path), folder, LAUNCH)
+    assert any("names the model" in p for p in problems(folder))
+    (folder / "perf.jsonl").unlink()
+    assert problems(folder) == ["perf.jsonl is missing"]
+
+
+def test_an_unknown_commit_is_refused(tmp_path: Path) -> None:
+    folder = tmp_path / "v9.9-test"
+    build(made_run(tmp_path), folder, LAUNCH)
+    run = read(folder / "run.json")
+    run["code_commit"] = None
+    (folder / "run.json").write_text(json.dumps(run))
+    assert problems(folder) == ["run.json: code_commit is empty"]
+
+
+def test_the_pods_are_billed_from_their_creation_to_the_event_that_ended_them() -> None:
+    events: list[dict[str, Json]] = [
+        {"event": "pod_created", "t": 2.0, "cost_per_hr": 0.22},
+        {"event": "ssh_ready", "t": 40.0, "gpu": "NVIDIA GeForce RTX 3090, 24576 MiB, 570"},
+        {"event": "pod_lost", "t": 3602.0},
+        {"event": "pod_created", "t": 3610.0, "cost_per_hr": 0.34},
+        {"event": "ssh_ready", "t": 3650.0, "gpu": "NVIDIA GeForce RTX 4090, 24564 MiB, 570"},
+        {"event": "torn_down", "t": 7210.0},
+    ]
+    seconds, cost, price, gpu = bill(events)
+    assert (seconds, price, gpu) == (7200, 0.34, "NVIDIA GeForce RTX 4090")
+    assert cost == round(3600 / 3600 * 0.22 + 3600 / 3600 * 0.34, 2)
+
+
+def test_a_pod_that_was_never_ended_is_an_error() -> None:
+    with pytest.raises(ValueError, match="never ended"):
+        bill([{"event": "pod_created", "t": 1.0, "cost_per_hr": 0.2}])
+
+
+def test_the_readme_table_lists_ours_first_and_replaces_the_old_one() -> None:
+    models: dict[str, dict[str, Json]] = {
+        "b-ref": {"name": "b-ref", "category": "Reference", "released": "2025-01-01", "description": "elsewhere"},
+        "a-ours": {"name": "a-ours", "category": "Lund AI Society", "released": "2026-11-01", "description": "ours"},
+    }
+    rows = table(models).splitlines()
+    assert rows[2].startswith("| [a-ours]") and rows[3].startswith("| [b-ref]")
+    readme = "intro\n\n" + table({"old": models["a-ours"]}) + "\n\nAlso in this repo"
+    updated = with_table(readme, models)
+    assert "[old]" not in updated and updated.startswith("intro\n\n") and updated.endswith("\n\nAlso in this repo")

@@ -28,7 +28,7 @@ import hot_worker.model as net
 
 from predictions.models._common import fetch
 
-MODELS = "LundAISociety/dinov3-building-segmenter-by-dataset"
+MODELS = "LundAISociety/hot-models"
 
 
 class ViTConfig(Protocol):
@@ -122,7 +122,7 @@ def main() -> None:
     vit = load_backbone(net.VIT, attn_implementation="eager")
     vit.model.layer = vit.model.layer[: max(net.TAPS) + 1]  # truncated ViT: the later blocks are not in the graph
     vit = vit.eval().requires_grad_(False)
-    state = torch.load((args.weights or fetch(f"hub:{MODELS}/{args.folder}/dinov3_decoder.pt").path), map_location="cpu")
+    state = torch.load((args.weights or fetch(f"hub:{MODELS}/{args.folder}/decoder.pt").path), map_location="cpu")
     decoder = net.Decoder.from_state(state).eval()
     model = Full(vit, decoder, cfg).eval()
 

@@ -2,9 +2,9 @@
 # requires-python = ">=3.10"
 # dependencies = []
 # ///
-# one command: uv run train-model <hf-dataset-link> [--out-repo <user/repo>]   trains the building segmenter's decoder (train_worker.py, the v0.4.1-lr-wide recipe unless flags change it, see hot_worker/config.py) on a dataset in the pipeline.layout format on a RunPod GPU pod and always deletes the pod
+# one command: uv run train-model <hf-dataset-link> --revision <tag> --name <model> --description <text>   trains the building segmenter's decoder (train_worker.py, the v0.4.1-lr-wide recipe unless flags change it, see hot_worker/config.py) on a dataset in the pipeline.layout format on a RunPod GPU pod and always deletes the pod
 # stdlib only: the pod is created over RunPod's REST API (key in $RUNPOD_API_KEY or ~/.config/runpod/api_key) and the job runs over ssh with a key made for the run
-# flow: preflight (cheap, before any billing) -> pod -> ship train_worker.py + the HF token -> run it, stream the log with a running cost, copy the results after every epoch -> pull results -> delete the pod. the worker pushes the checkpoints to --out-repo itself
+# flow: preflight (cheap, before any billing) -> pod -> ship train_worker.py + the HF token -> run it, stream the log with a running cost, copy the results after every epoch -> pull results -> delete the pod. the model folder is then built from the results and uploaded to the model repo (training/publish.py)
 # what stops a forgotten pod, outermost last:
 #   1. try/finally here, with SIGTERM/SIGHUP turned into exceptions so a kill and a closed terminal still tear down; ^C is ignored while tearing down
 #   2. a detached watchdog process (own session) that tears the run down if this process dies without cleaning up (kill -9) or MAX_HOURS (+ grace) passes. it does not survive the laptop being off
@@ -34,11 +34,12 @@ from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
 from types import FrameType
-from typing import Literal, NoReturn, TypedDict, overload
+from typing import Literal, NamedTuple, NoReturn, TypedDict, overload
 
 from training.const import BUDGET, CLOUD, CLOUDS, CUDA, GPUS, IMAGE, MAX_HOURS, MIN_DRIVER, MIN_VCPU, POD_DISK_GB, SLOW_FRAC
 from training.hot_worker import recipe as worker_recipe
 from training.hot_worker.config import ENCODER, Config, parse_args
+from training.publish import MODEL_REPO
 
 HERE = Path(__file__).resolve().parent
 OUTPUTS = HERE.parents[1] / "outputs"  # gitignored; a run lands in outputs/runpod/<run>
@@ -49,11 +50,17 @@ type JSON = None | bool | int | float | str | list[JSON] | dict[str, JSON]  # wh
 
 class Args(argparse.Namespace):  # what `ap` parses, for the type checker; price is set by run_runpod / start_pod
     dataset: str | None
-    out_repo: str | None
+    name: str
+    description: str
     resume_from: str | None
     dry_run: bool
     reap: bool
     price: float
+
+class Pinned(NamedTuple):  # the commits a model records: the code it is trained with, the dataset's tag and the context's main as they are at the start
+    code: str
+    dataset: str
+    context: str | None
 
 A = Args()  # filled in place by main()
 EXTRA: list[str] = []  # the flags `ap` doesn't know, passed on to train_worker.py; filled by main()
@@ -61,7 +68,8 @@ CFG: dict[str, JSON] = {}  # the worker's Config as a dict; filled by main()
 
 ap = argparse.ArgumentParser(description="train the building segmenter on an HF dataset on a RunPod GPU pod; flags it doesn't know are passed to train_worker.py (--revision, --epochs, --context, --no-ignore, ...: see `python src/training/train_worker.py --help`)")
 ap.add_argument("dataset", nargs="?", help="HF dataset link or id in the pipeline.layout format (project_id, tile_x, tile_y, image, labels)")
-ap.add_argument("--out-repo", help="HF repo for the results (created private); results land in runs/<run>/")
+ap.add_argument("--name", required=True, help="the model's name, its folder in the model repo (v1.0-d, ...): a name the repo has is refused before anything is billed")
+ap.add_argument("--description", required=True, help="what the model is, one line, for the model repo's table")
 ap.add_argument("--resume-from", help="RunPod: an earlier run (trn-..., a folder in outputs/runpod) to continue from its last finished epoch: its out/resume.pt is copied to the pod. --epochs is the total, not the epochs added")
 ap.add_argument("--dry-run", action="store_true", help="print the plan, run nothing")
 ap.add_argument("--reap", action="store_true", help="list the leftover pods of runs (trn-*) and delete them")
@@ -84,7 +92,7 @@ def hf_token() -> str:
     if os.environ.get("HF_TOKEN"): return os.environ["HF_TOKEN"].strip()
     f = Path("~/.cache/huggingface/token").expanduser()
     if f.exists(): return f.read_text().strip()
-    die("no HF token: set HF_TOKEN or run `hf auth login` (needs read on the dataset + the gated DINOv3 licence + write on --out-repo)")
+    die("no HF token: set HF_TOKEN or run `hf auth login` (needs read on the dataset + the gated DINOv3 licence + write on the model repo)")
 
 def hf_get(url: str, token: str | None, method: str = "GET") -> tuple[int, bytes]:
     r = urllib.request.Request(url, method=method, headers={"Authorization": f"Bearer {token}"} if token else {})
@@ -95,18 +103,26 @@ def dataset_id(link: str) -> str:
     if not m: die(f"can't read a dataset id from {link!r}")
     return m.group(1)
 
-def preflight_hf(ds: str, token: str, cfg: Config) -> None:
+def preflight_hf(ds: str, token: str, cfg: Config) -> tuple[str, str | None]:
+    """checks the token, the datasets, the licence and the name before anything is billed; returns the dataset's and the context's commits"""
     try: _, b = hf_get("https://huggingface.co/api/whoami-v2", token); who: JSON = json.loads(b)
     except urllib.error.HTTPError as e: die(f"HF token rejected ({e.code})")
     vit = ENCODER  # gated: the token's account must have accepted the licence
     log(f"HF: token of {dig(who, 'name')} ({dig(who, 'auth', 'accessToken', 'displayName') or 'unnamed token'})")
     hub = [s for s in [ds, *(cfg.context or "").split(",")] if s]
-    for what, url in (*((f"dataset {s}", f"https://huggingface.co/api/datasets/{s}" + (f"/revision/{cfg.revision}" if s == ds and cfg.revision else "")) for s in hub), ("DINOv3 licence", f"https://huggingface.co/{vit}/resolve/main/config.json")):
-        try: hf_get(url, token, "HEAD" if "resolve" in url else "GET")
-        except urllib.error.HTTPError as e: die(f"no access to {what} ({e.code}): " + ("accept the licence at https://huggingface.co/" + vit if "licence" in what else "check the link / token"))
-    ns = (A.out_repo or "/").split("/")[0]
-    orgs = dig(who, "orgs")
-    if A.out_repo and ns != dig(who, "name") and ns not in [dig(o, "name") for o in (orgs if isinstance(orgs, list) else [])]: log(f"WARNING: {ns} isn't {dig(who, 'name')} or one of its orgs as far as this token shows; the final push may fail (fine-grained tokens often hide orgs)")
+    shas: dict[str, str] = {}
+    for s in hub:  # the dataset at its tag and the context at its main: the commits the model records
+        try: _, b = hf_get(f"https://huggingface.co/api/datasets/{s}" + (f"/revision/{cfg.revision}" if s == ds else ""), token)
+        except urllib.error.HTTPError as e: die(f"no access to dataset {s} ({e.code}): check the link / token")
+        sha = string(dig(json.loads(b), "sha"))
+        if not sha: die(f"the hub gave no commit for dataset {s}")
+        shas[s] = sha
+    try: hf_get(f"https://huggingface.co/{vit}/resolve/main/config.json", token, "HEAD")
+    except urllib.error.HTTPError as e: die(f"no access to the DINOv3 licence ({e.code}): accept the licence at https://huggingface.co/{vit}")
+    try: hf_get(f"https://huggingface.co/api/models/{MODEL_REPO}/tree/main/{A.name}", token)
+    except urllib.error.HTTPError as e:
+        if e.code != 404: die(f"couldn't look in the model repo ({e.code})")
+    else: die(f"{MODEL_REPO} already has a model called {A.name}")
     try:  # best effort: catch wrong column names before paying for a GPU
         _, b = hf_get(f"https://datasets-server.huggingface.co/splits?dataset={ds}", token); sp = dig(json.loads(b), "splits")
         pairs = [(c, n) for s in (sp if isinstance(sp, list) else []) if isinstance(c := dig(s, "config"), str) and isinstance(n := dig(s, "split"), str)]
@@ -116,10 +132,12 @@ def preflight_hf(ds: str, token: str, cfg: Config) -> None:
         cols = set(features)
         want = ["project_id", "tile_x", "tile_y", "image", "labels"]  # pipeline.layout.SCHEMA
         if [c for c in want if c not in cols]: die(f"dataset columns {sorted(cols)} lack {[c for c in want if c not in cols]}: not the pipeline.layout format")
-        if worker_recipe.TRAIN_SPLIT not in have: die(f"no {worker_recipe.TRAIN_SPLIT!r} split (has {sorted(have)})")
+        for need in (worker_recipe.TRAIN_SPLIT, worker_recipe.VAL_SPLIT, worker_recipe.TEST_SPLIT):
+            if need not in have: die(f"no {need!r} split (has {sorted(have)})")
         log(f"HF: columns ok, splits {sorted(have)}")
     except SystemExit: raise
     except Exception as e: log(f"HF: couldn't pre-check columns/splits ({type(e).__name__}); the worker will check after the download")
+    return shas[ds], ",".join(shas[s] for s in hub[1:]) or None
 
 def out_root() -> Path: return OUTPUTS / "runpod"
 
@@ -249,19 +267,34 @@ class Box:
 
 def fmt_cost(t0: float) -> str: return f"${(time.time() - t0) / 3600 * A.price:.2f} ({(time.time() - t0) / 60:.0f} min)"
 
+PREDICT_PIPELINE = ("__init__.py", "base.py", "layout.py", "tile.py")  # of pipeline/: what predictions/ reads of the dataset
+PREDICT_SKIPPED = ("cli.py", "score.py", "image.py", "__main__.py")  # of predictions/: the scoring and the single-image tools need libraries the pod does not install
+
 def pack_job() -> bytes:
-    """The worker as a tar to unpack into the job directory: train_worker.py, hot_worker/ and the watershed behind the panoptic quality."""
+    """The worker as a tar to unpack into the job directory: train_worker.py, hot_worker/ and the watershed behind the panoptic quality, and for the predictions
+    after the training sweep_worker.py and predict_worker.py with the packages they use (hot_worker/ again as training/hot_worker/, which is where predictions/ looks for the network)."""
     buf = io.BytesIO()
+    src = HERE.parent
     with tarfile.open(fileobj=buf, mode="w") as tar:
         tar.add(HERE / "train_worker.py", arcname="train_worker.py")
-        tar.add(HERE.parent / "inference" / "postprocess_vector.py", arcname="postprocess_vector.py")
-        for f in sorted((HERE / "hot_worker").glob("*.py")): tar.add(f, arcname=f"hot_worker/{f.name}")
+        tar.add(HERE / "sweep_worker.py", arcname="sweep_worker.py")
+        tar.add(HERE / "predict_worker.py", arcname="predict_worker.py")
+        tar.add(src / "inference" / "postprocess_vector.py", arcname="postprocess_vector.py")
+        for f in sorted((HERE / "hot_worker").glob("*.py")): tar.add(f, arcname=f"hot_worker/{f.name}"); tar.add(f, arcname=f"training/hot_worker/{f.name}")
+        tar.add(HERE / "__init__.py", arcname="training/__init__.py")
+        for f in sorted((src / "inference").glob("*.py")): tar.add(f, arcname=f"inference/{f.name}")
+        for name in PREDICT_PIPELINE: tar.add(src / "pipeline" / name, arcname=f"pipeline/{name}")
+        for f in sorted((src / "predictions").rglob("*.py")):
+            if f.name not in PREDICT_SKIPPED: tar.add(f, arcname=f"predictions/{f.relative_to(src / 'predictions')}")
     return buf.getvalue()
 
 def run_job(box: Box, keydir: str, wargs: list[str], tok: str, t0: float, hours: float, outdir: Path | None = None, alive: Callable[[], bool] | None = None) -> int:
     """ship the worker to ~/job on the machine, start it and stream its log; the worker's exit code. outdir: the results are copied there after every finished epoch; alive: tells if the machine still exists"""
     run_sh = ("#!/bin/bash\ncd ~/job\nset -a; . ./.env; set +a\nexport UV_NO_PROGRESS=1\n"
-              f"uv run --python 3.12 train_worker.py {shlex.join(wargs)} > run.log 2>&1\necho $? > exit_code\n")
+              f"uv run --python 3.12 train_worker.py {shlex.join(wargs)} > run.log 2>&1\ncode=$?\n"
+              # after a training that went well, the strided predictions of the model; a failure of them does not fail the run (the weights are worth more)
+              f"if [ $code -eq 0 ]; then uv run --python 3.12 sweep_worker.py out >> run.log 2>&1 || echo 'strided sweep failed' >> run.log;"
+              f" uv run --python 3.12 predict_worker.py out >> run.log 2>&1 || echo 'strided predictions failed' >> run.log; fi\necho $code > exit_code\n")
     (Path(keydir) / "run.sh").write_text(run_sh)
     r = box.ssh("mkdir -p ~/job && tar xf - -C ~/job", input=pack_job(), text=False, timeout=300); assert r.returncode == 0, f"copying the worker to the machine failed: {r.stderr[-200:]!r}"
     assert box.put(Path(keydir) / "run.sh", "job/").returncode == 0, "scp failed"
@@ -400,7 +433,7 @@ def restore(box: Box, outdir: Path) -> bool:
     if r.returncode: raise RuntimeError("copying the resume files to the pod failed")
     log("continuing from the last finished epoch of the earlier pod"); return True
 
-def run_runpod(run: str, wargs_for: Callable[[float], list[str]], tok: str, outdir: Path) -> None:
+def run_runpod(run: str, wargs_for: Callable[[float], list[str]], tok: str, outdir: Path, pinned: Pinned) -> None:
     """the same job on a RunPod pod: created over the REST API with a per-run ssh key, always deleted at the end (try/finally, the watchdog, or --reap). a pod that trains too slowly or disappears is replaced and the job resumes"""
     price: float | None = None; A.price = 0  # until the pod reports its own price
     try:
@@ -457,8 +490,24 @@ def run_runpod(run: str, wargs_for: Callable[[float], list[str]], tok: str, outd
             else: log(f"pod {run} deleted")
         if t0: log(f"estimated cost {fmt_cost(t0)}  (${A.price}/h; actual billing may differ)")
         log(f"outputs: {outdir}")
+    if code == 0 and not A.dry_run: publish_run(outdir, pinned)
     sys.exit(code)
 
+
+def code_commit() -> str:
+    """the commit of the code the model is trained with; a working tree with changes has none, so it is refused"""
+    def git(*args: str) -> str: return subprocess.run(["git", *args], cwd=HERE, capture_output=True, text=True, check=True).stdout.strip()
+    if git("status", "--porcelain"): die("the working tree has uncommitted changes: commit them first, the model records the commit it was trained with")
+    return git("rev-parse", "HEAD")
+
+def publish_run(outdir: Path, pinned: Pinned) -> None:
+    """build the model folder from the results and upload it to the model repo; when the upload fails the folder stays, `uv run upload-model <folder>` tries again"""
+    from training import publish
+    seconds, cost, price, gpu = publish.bill(EVENTS)
+    folder = outdir / A.name
+    publish.build(outdir / "out", folder, publish.Launch(A.name, A.description, pinned.code, pinned.dataset, pinned.context, gpu, price, seconds, cost))
+    log(f"model folder: {folder}")
+    publish.upload(folder)
 
 def main() -> None:
     if sys.argv[1:2] == ["--watchdog"]: return watchdog(sys.argv[2], int(sys.argv[3]), float(sys.argv[4]))  # the detached process started by run_runpod: run, parent pid, deadline
@@ -469,10 +518,12 @@ def main() -> None:
     run = f"{PREFIX}{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)[:3]}"
     tok = "<token>" if A.dry_run else hf_token()
     # worker arguments: what we know + whatever the user passed that we don't parse (epochs, ...)
-    def wargs_for(hours: float) -> list[str]: return [ds, "--work", "work", "--out", "out", "--run-id", run, *(["--out-repo", A.out_repo] if A.out_repo else []), "--max-minutes", str(int(hours * 60 - 25)), *EXTRA]
+    def wargs_for(hours: float) -> list[str]: return [ds, "--work", "work", "--out", "out", "--run-id", run, "--max-minutes", str(int(hours * 60 - 25)), *EXTRA]
     cfg = parse_args(wargs_for(MAX_HOURS)); CFG.update({**dataclasses.asdict(cfg), "encoder": ENCODER})  # the worker's own parser: a flag it does not know stops the launcher here, not on the pod after billing has started
-    if not A.dry_run: preflight_hf(ds, tok, cfg)
-    run_runpod(run, wargs_for, tok, out_root() / run)
+    if not cfg.revision: die("--revision is required: the dataset tag the model is trained on, which is recorded with it")
+    if not re.fullmatch(r"[\w.-]+", A.name): die(f"{A.name!r} is not a folder name: letters, digits, . _ -")
+    pinned = Pinned("<commit>", "<dataset commit>", None) if A.dry_run else Pinned(code_commit(), *preflight_hf(ds, tok, cfg))
+    run_runpod(run, wargs_for, tok, out_root() / run, pinned)
 
 if __name__ == "__main__":
     main()
