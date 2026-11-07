@@ -15,6 +15,7 @@ LAUNCH = Launch(
     price_usd_per_h=0.34,
     billed_s=3600,
     cost_usd=0.34,
+    vcpus=16,
 )
 METRICS: dict[str, Json] = {
     "panoptic_tuned_weighted": {"thresholds": {"footprint_interior": 0.5, "flow_steps": 40, "min_instance_area": 30}}
@@ -36,7 +37,16 @@ def made_run(tmp_path: Path) -> Path:
     out.mkdir()
     (out / "dinov3_decoder_best.pt").write_bytes(b"weights")
     (out / "loss_history.json").write_text("{}")
-    (out / "perf.jsonl").write_text("{}\n")
+    steps = [
+        {"kind": "train", "samples_per_s": s, "data_wait_frac": w, "gpu_util": g}
+        for s, w, g in ((100.0, 0.1, 90.0), (200.0, 0.3, 95.0), (300.0, 0.2, 99.0))
+    ]
+    epochs = [
+        {"kind": "epoch", "train_s": 400.0, "val_s": 40.0, "pq_s": 10.0},
+        {"kind": "epoch", "train_s": 500.0, "val_s": 50.0, "pq_s": 0.0},
+    ]
+    (out / "perf.jsonl").write_text("".join(json.dumps(r) + "\n" for r in [*steps, *epochs]))
+    (out / "system.json").write_text(json.dumps({"torch": "2.11.0", "ram_gb": 125, "gpu": "x", "gpu_mem_gb": 23.5, "cuda": "12.8"}))
     (out / "metrics.json").write_text(json.dumps(METRICS))
     (out / "config.json").write_text(json.dumps(CONFIG))
     return out
@@ -48,6 +58,19 @@ def test_a_built_folder_passes_its_own_check(tmp_path: Path) -> None:
     assert problems(folder) == []
     assert (folder / "decoder.pt").read_bytes() == b"weights"
     assert read(folder / "model.json")["trained_on_splits"] == ["train"]
+
+
+def test_the_run_keeps_the_hardware_and_the_speed_it_trained_at(tmp_path: Path) -> None:
+    folder = tmp_path / "v9.9-test"
+    build(made_run(tmp_path), folder, LAUNCH)
+    run = read(folder / "run.json")
+    assert run["hardware"] == {"gpu_mem_gb": 23.5, "cuda": "12.8", "torch": "2.11.0", "ram_gb": 125, "vcpus_allocated": 16}
+    assert run["throughput"] == {
+        "median_train_samples_per_s": 200.0,
+        "median_data_wait_frac": 0.2,
+        "median_gpu_util": 95.0,
+        "epoch_wall_s_median": 500.0,
+    }
 
 
 def test_the_config_loses_the_settings_of_the_machine(tmp_path: Path) -> None:

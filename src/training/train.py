@@ -509,8 +509,12 @@ def publish_run(outdir: Path, pinned: Pinned) -> None:
     """build the model folder from the results and upload it to the model repo; when the upload fails the folder stays, `uv run upload-model <folder>` tries again"""
     from training import publish
     seconds, cost, price, gpu = publish.bill(EVENTS)
+    vcpus = 0  # of the last pod
+    for e in EVENTS:
+        v = e.get("vcpu")
+        if e["event"] == "pod_created" and isinstance(v, int | float): vcpus = int(v)
     folder = outdir / A.name
-    publish.build(outdir / "out", folder, publish.Launch(A.name, A.description, pinned.code, pinned.dataset, pinned.context, gpu, price, seconds, cost))
+    publish.build(outdir / "out", folder, publish.Launch(A.name, A.description, pinned.code, pinned.dataset, pinned.context, gpu, price, seconds, cost, vcpus))
     log(f"model folder: {folder}")
     metrics = outdir / "out" / "metrics.tar"
     if metrics.exists():  # the scores on every tile of the dataset, for a clone of the metrics repo: nothing uploads them

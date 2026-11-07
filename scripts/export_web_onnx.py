@@ -2,13 +2,14 @@
 
 Input `image` uint8 [1, H, W, 3] RGB (any H, W; the benchmark chips are 256). The graph does what ByDataset.predict does: /255, bilinear
 to 512, ImageNet normalisation, ViT, decoder, sigmoid, round(p * 255) -> output `maps` uint8 [1, 4, 512, 512] (interior, perimeter, vx, vy),
-the `work` array the watershed reads. fp16 traces the attention scores in fp32 (`eager32`): in fp16, q.k of DINOv3's layer 0 overflows.
+the decoder's four maps as the watershed reads them (the stored channels of a prediction set are these pooled to 256 px). fp16 traces the attention scores in fp32 (`eager32`): in fp16, q.k of DINOv3's layer 0 overflows.
 int8 quantises only MatMul/Gemm weights (dynamic); int8conv also the convolutions, which costs accuracy (strict PQ 0.439 against 0.454).
 
-    uv run --with onnx --with onnxscript --with onnxconverter-common python scripts/export_web_onnx.py v0.4.1-lr-wide ../hot-map/map-inspector/public/models
-    ... export_web_onnx.py --weights outputs/runpod/<run>/out/dinov3_decoder_best.pt <empty folder>   (a local decoder, its config.json next to it)
+    uv run --with onnx --with onnxscript --with onnxconverter-common python scripts/export_web_onnx.py v0.4.1-lr-wide <clone of hot-models>/v0.4.1-lr-wide
+    ... export_web_onnx.py --weights outputs/runpod/<run>/out/dinov3_decoder_best.pt <clone of hot-models>/<name>   (a local decoder, its config.json next to it)
 
-Existing model_*.onnx in the folder are kept, not overwritten: export into an empty folder.
+The files go to `<model folder>/onnx/model_<variant>.onnx`, the place they have in the model repo (flat: fp32, fp16, int8, int8conv). Existing model_*.onnx there are kept, not overwritten: export a new one into a
+folder without them.
 """
 
 import argparse
@@ -107,10 +108,11 @@ class Full(nn.Module):
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("folder", nargs="?", help="folder of the model repo, e.g. v0.4.1-lr-wide (or --weights)")
-    ap.add_argument("out", type=Path)
+    ap.add_argument("out", type=Path, help="the model's folder in a clone of hot-models: the files go to its onnx/")
     ap.add_argument("--weights", type=Path, help="a local decoder instead of the folder's, with its run's config.json next to it")
     args = ap.parse_args()
-    args.out.mkdir(parents=True, exist_ok=True)
+    onnx = args.out / "onnx"
+    onnx.mkdir(parents=True, exist_ok=True)
 
     import json
 
@@ -127,11 +129,11 @@ def main() -> None:
     model = Full(vit, decoder, cfg).eval()
 
     dummy = torch.randint(0, 255, (1, 256, 256, 3), dtype=torch.uint8)
-    fp32 = args.out / "model_fp32.onnx"
+    fp32 = onnx / "model_fp32.onnx"
     if not fp32.exists():
         torch.onnx.export(model, (dummy,), str(fp32), input_names=["image"], output_names=["maps"], opset_version=17, dynamo=False,  # pyright: ignore[reportUnknownMemberType]  # export has a partly unknown signature
                           dynamic_axes={"image": {1: "h", 2: "w"}})
-    fp16 = args.out / "model_fp16.onnx"
+    fp16 = onnx / "model_fp16.onnx"
     if not fp16.exists():  # traced in half precision (attention scores in fp32): the uint8 input and output stay as they are
         from transformers import AttentionInterface
 
@@ -142,16 +144,16 @@ def main() -> None:
 
     from onnxruntime.quantization import QuantType, quantize_dynamic  # pyright: ignore[reportUnknownVariableType]  # quantize_dynamic is partly unknown
 
-    if not (args.out / "model_int8.onnx").exists():
-        quantize_dynamic(str(fp32), str(args.out / "model_int8.onnx"), weight_type=QuantType.QInt8, op_types_to_quantize=["MatMul", "Gemm"])
-    if not (args.out / "model_int8conv.onnx").exists():
-        quantize_dynamic(str(fp32), str(args.out / "model_int8conv.onnx"), weight_type=QuantType.QUInt8, op_types_to_quantize=["MatMul", "Gemm", "Conv"])
+    if not (onnx / "model_int8.onnx").exists():
+        quantize_dynamic(str(fp32), str(onnx / "model_int8.onnx"), weight_type=QuantType.QInt8, op_types_to_quantize=["MatMul", "Gemm"])
+    if not (onnx / "model_int8conv.onnx").exists():
+        quantize_dynamic(str(fp32), str(onnx / "model_int8conv.onnx"), weight_type=QuantType.QUInt8, op_types_to_quantize=["MatMul", "Gemm", "Conv"])
 
     model.float()
     vit.config._attn_implementation = "eager"  # pyright: ignore[reportPrivateUsage]  # back to the plain attention
     with torch.no_grad():
         ref: NDArray[np.uint8] = model(dummy).numpy()  # Module.__call__ is untyped
-    for f in sorted(args.out.glob("model_*.onnx")):
+    for f in sorted(onnx.glob("model_*.onnx")):
         got = run_onnx(f, dummy.numpy())
         d = np.abs(got.astype(int) - ref.astype(int))
         print(f"{f.name}: {f.stat().st_size / 1e6:.1f} MB, max |diff| {d.max()}, mean {d.mean():.3f} (of 255) vs PyTorch fp32")

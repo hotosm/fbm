@@ -15,6 +15,7 @@ model.json          what the model is called and is: name, description, release 
 import argparse
 import json
 import shutil
+import statistics
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -63,6 +64,7 @@ class Launch:
     price_usd_per_h: float
     billed_s: int
     cost_usd: float
+    vcpus: int  # of the pod
 
 
 def read(path: Path) -> dict[str, Json]:
@@ -103,6 +105,38 @@ def bill(events: Sequence[Mapping[str, Json]]) -> tuple[int, float, float, str]:
     return round(seconds), round(cost, 2), price, gpu
 
 
+def throughput(perf: Path) -> dict[str, Json]:
+    """How fast the training ran, from its `perf.jsonl`: the median samples/s, share of time the main process waited for the data loader, GPU use and seconds per epoch; what the file has no rows for is left out."""
+    rows = [json.loads(line) for line in perf.read_text().splitlines() if line.strip()]
+    steps = [r for r in rows if r.get("kind") == "train"]
+    epochs = [r for r in rows if r.get("kind") == "epoch" and {"train_s", "val_s", "pq_s"} <= r.keys()]
+
+    def median(values: list[float]) -> float:
+        return round(statistics.median(values), 3)
+
+    found: dict[str, Json] = {}
+    if steps:
+        found["median_train_samples_per_s"] = median([r["samples_per_s"] for r in steps])
+        found["median_data_wait_frac"] = median([r["data_wait_frac"] for r in steps])
+    if any("gpu_util" in r for r in steps):
+        found["median_gpu_util"] = median([r["gpu_util"] for r in steps if "gpu_util" in r])
+    if epochs:
+        found["epoch_wall_s_median"] = median([r["train_s"] + r["val_s"] + r["pq_s"] for r in epochs])
+    return found
+
+
+def hardware(system: Path, vcpus: int) -> dict[str, Json]:
+    """The machine of a run, from its `system.json` and the vCPUs the pod was given."""
+    info = read(system)
+    return {
+        "gpu_mem_gb": info.get("gpu_mem_gb"),
+        "cuda": info.get("cuda"),
+        "torch": info.get("torch"),
+        "ram_gb": info.get("ram_gb"),
+        "vcpus_allocated": vcpus,
+    }
+
+
 def postprocess(metrics: Mapping[str, Json], img_size: int) -> dict[str, Json]:
     """The settings the predictions were made with, named as the other models' postprocess.json does: those the strided sweep chose (predict_worker.py uses
     them), or those of the sweep over single tiles when the strided one did not run."""
@@ -128,10 +162,12 @@ def build(out: Path, folder: Path, launch: Launch) -> None:
     config = read(out / "config.json")
     write(folder / "config.json", {k: v for k, v in config.items() if k not in MACHINE_SETTINGS})
     write(folder / "postprocess.json", postprocess(read(out / "metrics.json"), int(number(config["img_size"]))))
+    machine, speed = hardware(out / "system.json", launch.vcpus), throughput(out / "perf.jsonl")
     write(folder / "run.json", {
         "format": FORMAT, "run_id": config["run_id"], "code_commit": launch.code_commit, "dataset_commit": launch.dataset_commit,
         "context_commit": launch.context_commit, "provider": "RunPod", "gpu": launch.gpu, "price_usd_per_h": launch.price_usd_per_h,
         "billed_s": launch.billed_s, "cost_usd": launch.cost_usd,
+        "hardware": machine, "throughput": speed,
     })  # fmt: skip
     write(folder / "model.json", {
         "format": FORMAT, "name": launch.name, "description": launch.description, "released": date.today().isoformat(), "category": CATEGORY,
