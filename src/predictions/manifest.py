@@ -1,7 +1,6 @@
 """The entries of a hub-format `manifest.json` (LundAISociety/hot-building-predictions): datasets, models, predictions."""
 
 import json
-from collections.abc import Mapping
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
@@ -30,7 +29,6 @@ class PredictionEntry(TypedDict):
     channel_names: NotRequired[dict[str, str]]
     file: str
     polygons: str
-    metrics: NotRequired[dict[str, Mapping[str, object]]]  # by dataset key: the metrics file and a summary of its scores
 
 
 class Manifest(TypedDict):
@@ -61,15 +59,3 @@ def add_prediction(path: Path, *, dataset_key: str, dataset: DatasetEntry, model
         manifest["predictions"][prediction_id] = {"label": label, "model": model_id, "dataset": dataset_key, "channels": list(model.channels), "file": files[0], "polygons": files[1]}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(manifest, indent=2) + "\n")
-
-
-def add_metrics(path: Path, prediction_id: str, dataset_key: str, summary: Mapping[str, object]) -> bool:
-    """Record a metrics file in the entry of `prediction_id`: `metrics[dataset_key]` is the file and a summary of its scores. True when the manifest has the prediction."""
-    if not path.exists():
-        return False
-    manifest: Manifest = json.loads(path.read_text())
-    if prediction_id not in manifest["predictions"]:
-        return False
-    manifest["predictions"][prediction_id].setdefault("metrics", {})[dataset_key] = summary
-    path.write_text(json.dumps(manifest, indent=2) + "\n")
-    return True

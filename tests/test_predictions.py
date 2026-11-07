@@ -6,12 +6,15 @@ from typing import ClassVar
 
 import cv2
 import numpy as np
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 import shapely
 from numpy.typing import NDArray
 from PIL import Image
+from shapely import wkb as shapely_wkb
 from shapely.geometry import Polygon, box
+from shapely.geometry.base import BaseGeometry
 
 from pipeline.base import Building
 from pipeline.layout import (
@@ -27,10 +30,11 @@ from pipeline.layout import (
 from pipeline.tile import tile_bounds
 from predictions.format import CELL, LEVELS, SIZE, pack, to_levels, unpack
 from predictions.geo import lonlat, vectorise
-from predictions.manifest import DatasetEntry, add_metrics, add_prediction
+from predictions.manifest import DatasetEntry, add_prediction
 from predictions.model import REGISTRY, Instances, Prediction, PredictionModel, Work
 from predictions.run import run
-from predictions.score import Labels, label_dataset, label_source, polis, score_set
+from predictions.score import TILE_COUNTS, Benchmark, Labels, load_benchmark, polis, score_set
+from predictions.strided import STRIDE, StridedStream, corners, fill, kernel
 from predictions.tiles import TileStream
 from predictions.verify import verify
 
@@ -115,7 +119,13 @@ class Squares(PredictionModel):
         return Instances(labels.astype(np.int32), work.astype(np.float32) / np.float32(255))
 
     def provenance(self) -> dict[str, str]:
-        return {"repo": "test/squares", "revision": "abc", "description": "squares", "postprocess": json.dumps({"threshold": 127}), "score": "mean brightness"}
+        return {
+            "repo": "test/squares",
+            "revision": "abc",
+            "description": "squares",
+            "postprocess": json.dumps({"watershed": "squares", "thresholds": {"threshold": 127.0}}),
+            "score": "mean brightness",
+        }
 
 
 def squares_jpeg(shift: int) -> bytes:
@@ -135,7 +145,9 @@ def dataset_folder(tmp_path: Path) -> Path:
     for i, (project, dx, dy) in enumerate([(101, 3, 1), (100, 0, 0), (101, 2, 0), (100, 1, 0), (100, 0, 1), (101, 3, 0), (100, 2, 2)]):
         x, y = X + dx, Y + dy
         add_tile_to_project(projects.setdefault(project, project_entry(f"P{project}", "Nepal", "HOT", "https://t/{z}/{x}/{y}")), x, y)
-        by_split["validation" if i % 3 == 2 else "train"].append({"project_id": project, "tile_x": x, "tile_y": y, "image": squares_jpeg(i), "labels": to_pieces([], x, y)})
+        by_split["validation" if i % 3 == 2 else "train"].append(
+            {"project_id": project, "tile_x": x, "tile_y": y, "image": squares_jpeg(i), "labels": to_pieces([], x, y)}
+        )
     out = tmp_path / "v0"
     write_version({s: build_table(r) for s, r in by_split.items()}, projects, out, version=0, label="v0 test", repo="x/y")
     return out
@@ -149,8 +161,18 @@ def test_a_run_writes_both_files_in_output_order_and_reads_back_clean(dataset_fo
     assert verify(report.channels_file.parent, stream, Squares()) == []
     channels, polygons = pq.read_table(report.channels_file), pq.read_table(report.polygons_file)
     keys = list(zip(channels["project_id"].to_pylist(), channels["tile_id"].to_pylist(), strict=True))
-    assert keys == [(100, f"OAM-{X}-{Y}-19"), (100, f"OAM-{X}-{Y + 1}-19"), (100, f"OAM-{X + 1}-{Y}-19"), (100, f"OAM-{X + 2}-{Y + 2}-19"), (101, f"OAM-{X + 2}-{Y}-19"), (101, f"OAM-{X + 3}-{Y}-19"), (101, f"OAM-{X + 3}-{Y + 1}-19")]
-    assert set(channels["split"].to_pylist()) == {"train", "validation"} and polygons["tile_id"].to_pylist() == channels["tile_id"].to_pylist()
+    assert keys == [
+        (100, f"OAM-{X}-{Y}-19"),
+        (100, f"OAM-{X}-{Y + 1}-19"),
+        (100, f"OAM-{X + 1}-{Y}-19"),
+        (100, f"OAM-{X + 2}-{Y + 2}-19"),
+        (101, f"OAM-{X + 2}-{Y}-19"),
+        (101, f"OAM-{X + 3}-{Y}-19"),
+        (101, f"OAM-{X + 3}-{Y + 1}-19"),
+    ]
+    assert (
+        set(channels["split"].to_pylist()) == {"train", "validation"} and polygons["tile_id"].to_pylist() == channels["tile_id"].to_pylist()
+    )
     cell = channels["mask"][0].as_py()
     levels = unpack(cell).reshape(SIZE, SIZE)
     assert levels[40, 40] == LEVELS - 1 and levels[5, 5] == 0  # white square, black background
@@ -158,8 +180,13 @@ def test_a_run_writes_both_files_in_output_order_and_reads_back_clean(dataset_fo
     assert raw_meta is not None
     meta = {k.decode(): v.decode() for k, v in raw_meta.items()}
     assert (meta["size"], meta["levels"], meta["channels"]) == ("256", "32", "mask,boundary")
-    assert sum(i["is_clipped"] for tile in polygons["instances"].to_pylist() for i in tile) == 7  # one square on every tile touches the border
-    assert pq.read_metadata(report.channels_file).num_row_groups == 1 and pq.read_metadata(report.polygons_file).row_group(0).column(0).has_offset_index
+    assert (
+        sum(i["is_clipped"] for tile in polygons["instances"].to_pylist() for i in tile) == 7
+    )  # one square on every tile touches the border
+    assert (
+        pq.read_metadata(report.channels_file).num_row_groups == 1
+        and pq.read_metadata(report.polygons_file).row_group(0).column(0).has_offset_index
+    )
 
 
 def test_a_sample_is_spread_over_the_dataset_and_a_second_run_reuses_finished_parts(dataset_folder: Path, tmp_path: Path) -> None:
@@ -177,12 +204,23 @@ def test_the_manifest_gets_the_entries_and_published_ids_are_never_overwritten(t
     dataset: DatasetEntry = {"repo": "x/y", "revision": "v0", "label": "v0", "tiles": 7, "commit": "c"}
     add_prediction(path, dataset_key="v0", dataset=dataset, model_id="m", model=Squares(), trained_on="v0", prediction_id="p", label="P")
     manifest = json.loads(path.read_text())
-    assert manifest["predictions"]["p"] == {"label": "P", "model": "m", "dataset": "v0", "channels": ["mask", "boundary"], "file": "predictions/p/channels.parquet", "polygons": "predictions/p/polygons.parquet"}
+    assert manifest["predictions"]["p"] == {
+        "label": "P",
+        "model": "m",
+        "dataset": "v0",
+        "channels": ["mask", "boundary"],
+        "file": "predictions/p/channels.parquet",
+        "polygons": "predictions/p/polygons.parquet",
+    }
     assert manifest["models"]["m"] == {"repo": "test/squares", "revision": "abc", "trained_on": "v0"}
     with pytest.raises(SystemExit, match="exists"):
-        add_prediction(path, dataset_key="v0", dataset=dataset, model_id="m2", model=Squares(), trained_on="v0", prediction_id="p", label="again")
+        add_prediction(
+            path, dataset_key="v0", dataset=dataset, model_id="m2", model=Squares(), trained_on="v0", prediction_id="p", label="again"
+        )
     with pytest.raises(SystemExit, match="not in `datasets`"):
-        add_prediction(path, dataset_key="v0", dataset=dataset, model_id="m3", model=Squares(), trained_on="elsewhere", prediction_id="q", label="Q")
+        add_prediction(
+            path, dataset_key="v0", dataset=dataset, model_id="m3", model=Squares(), trained_on="elsewhere", prediction_id="q", label="Q"
+        )
 
 
 def test_every_registered_model_declares_valid_channels_and_a_grid() -> None:
@@ -197,7 +235,10 @@ def test_every_registered_model_declares_valid_channels_and_a_grid() -> None:
 def square_buildings(shift: int, x: int, y: int) -> list[Building]:
     """The white squares of `squares_jpeg(shift)` as labels."""
     boxes = [(20, 60, 20 + shift, 60 + shift), (100, 140, 150, 200), (200, 256, 0, 40)]  # rows, columns
-    return [Building(i, Polygon(lonlat(np.array([(c0, r0), (c1, r0), (c1, r1), (c0, r1)]), x, y, SIZE))) for i, (r0, r1, c0, c1) in enumerate(boxes)]
+    return [
+        Building(i, Polygon(lonlat(np.array([(c0, r0), (c1, r0), (c1, r1), (c0, r1)]), x, y, SIZE)))
+        for i, (r0, r1, c0, c1) in enumerate(boxes)
+    ]
 
 
 @pytest.fixture
@@ -226,43 +267,147 @@ def test_polis_is_the_mean_distance_of_the_vertices_to_the_other_outline() -> No
     assert polis(a, a) == 0 and polis(a, b) == pytest.approx(0.5)
 
 
-def test_a_set_is_scored_into_its_own_file_per_label_version_and_the_set_is_left_alone(labelled: dict[str, Path], tmp_path: Path) -> None:
+def make_benchmark(root: Path, keys: list[tuple[int, int, int]]) -> Benchmark:
+    """A benchmark `b` in a metrics repo at `root` with these tiles (project, x, y), all in split `train`, each counting 1."""
+    folder = root / "benchmarks" / "b"
+    folder.mkdir(parents=True)
+    meta = {
+        "format": 1,
+        "id": "b",
+        "name": "B",
+        "description": "d",
+        "dataset": {"repo": "x/y", "revision": "v0"},
+        "slice_by": [{"attribute": "split", "label": "Split"}],
+        "resample": "project",
+    }
+    (folder / "benchmark.json").write_text(json.dumps(meta))
+    table = {
+        "project_id": pa.array([k[0] for k in keys], pa.int32()),
+        "tile_id": [f"OAM-{k[1]}-{k[2]}-19" for k in keys],
+        "tile_x": pa.array([k[1] for k in keys], pa.int32()),
+        "tile_y": pa.array([k[2] for k in keys], pa.int32()),
+        "weight": pa.array([1.0] * len(keys), pa.float32()),
+        "split": ["train"] * len(keys),
+    }
+    pq.write_table(pa.table(table), folder / "tiles.parquet")
+    return load_benchmark(folder)
+
+
+def test_a_set_is_scored_into_the_tile_scores_of_its_model_and_the_set_is_left_alone(labelled: dict[str, Path], tmp_path: Path) -> None:
     stream = TileStream(open_dataset(str(labelled["v0"])))
     report = run(Squares(), stream, tmp_path, "s", str(labelled["v0"]), workers=2)
     before = report.channels_file.read_bytes()
-    dataset, key = label_dataset(str(labelled["v0"]))
-    assert key == "v0"
-    done = score_set(report.channels_file.parent, Labels(dataset), key, label_source(dataset), workers=2)
-    assert done.file == tmp_path / "metrics" / "s" / "v0.parquet" and done.scored == 3 and report.channels_file.read_bytes() == before
+    benchmark = make_benchmark(tmp_path / "metrics", [(100, X + i, Y) for i in range(3)])
+    done = score_set(report.channels_file.parent, Labels(open_dataset(str(labelled["v0"]))), benchmark, "m", workers=2)
+    assert (
+        done.file == tmp_path / "metrics" / "models" / "m" / "tile_scores" / "b.parquet"
+        and done.scored == 3
+        and report.channels_file.read_bytes() == before
+    )
     out = pq.read_table(done.file)
-    assert out.schema.metadata is not None
-    assert out.schema.names[:3] == ["project_id", "tile_id", "split"] and json.loads(out.schema.metadata[b"scores"])["dataset"] == "v0"
+    assert out.schema.names == ["project_id", "tile_id", *TILE_COUNTS]
     assert out["tile_id"].to_pylist() == pq.read_table(report.channels_file, columns=["tile_id"])["tile_id"].to_pylist()
-    assert out["buildings_labeled"].to_pylist() == [3, 3, 3] and out["buildings_found"].to_pylist() == [3, 3, 3]
-    assert min(out["f1"].to_pylist()) > 0.97 and min(out["iou"].to_pylist()) > 0.95 and min(out["pq"].to_pylist()) > 0.9
-    assert max(out["polis"].to_pylist()) < 1.0  # a pixel is 0.3 m
-    poly = out["polymetrics"].to_pylist()[0]
-    assert (poly["tp"], poly["fp"], poly["fn"]) == (3, 0, 0) and poly["f1"] == pytest.approx(1.0) and poly["map_50"] == pytest.approx(1.0)
-    score_set(report.channels_file.parent, Labels(dataset), key, label_source(dataset), workers=2)  # again: replaces the file
+    assert (out["tp"].to_pylist(), out["fp"].to_pylist(), out["fn"].to_pylist()) == (
+        [2, 2, 2],
+        [0, 0, 0],
+        [0, 0, 0],
+    )  # the square at the border is not scored
+    tp = out["tp"].to_pylist()
+    assert all(i / t > 0.9 for i, t in zip(out["sum_iou"].to_pylist(), tp, strict=True))
+    assert all(p / t < 1.0 for p, t in zip(out["sum_polis"].to_pylist(), tp, strict=True))  # a pixel is 0.3 m
+    assert min(out["px_tp"].to_pylist()) > 0 and max(out["px_fp"].to_pylist()) < min(out["px_tp"].to_pylist()) * 0.1
+    assert done.totals["tp"] == 6 and done.totals["fn"] == 0
+    score_set(report.channels_file.parent, Labels(open_dataset(str(labelled["v0"]))), benchmark, "m", workers=2)  # again: replaces the file
     assert pq.read_table(done.file).equals(out)
 
 
-def test_a_tile_the_label_version_lacks_is_not_in_its_file_and_the_split_is_the_versions(labelled: dict[str, Path], tmp_path: Path) -> None:
+def test_only_the_tiles_of_the_benchmark_are_scored_and_a_tile_the_labels_lack_is_refused(
+    labelled: dict[str, Path], tmp_path: Path
+) -> None:
     stream = TileStream(open_dataset(str(labelled["v0"])))
     report = run(Squares(), stream, tmp_path, "s", str(labelled["v0"]), workers=2)
-    dataset, key = label_dataset(str(labelled["v1"]))
-    done = score_set(report.channels_file.parent, Labels(dataset), key, label_source(dataset), workers=2)
+    labels = Labels(open_dataset(str(labelled["v1"])))  # v1 does not have the second tile
+    benchmark = make_benchmark(tmp_path / "metrics", [(100, X, Y), (100, X + 2, Y)])
+    done = score_set(report.channels_file.parent, labels, benchmark, "m", workers=2)
     out = pq.read_table(done.file)
-    assert (done.tiles, done.scored) == (3, 2) and out["tile_id"].to_pylist() == [f"OAM-{X}-{Y}-19", f"OAM-{X + 2}-{Y}-19"] and set(out["split"].to_pylist()) == {"train"}
-    assert out["buildings_labeled"].to_pylist() == [3, 2] and out["buildings_found"].to_pylist() == [3, 2]
-    assert out["polymetrics"][1].as_py()["fp"] == 1  # the middle square is found but no longer labelled
-    assert (tmp_path / "metrics" / "s" / "v0.parquet").exists() is False  # a version is only scored when asked
+    assert (done.tiles, done.scored) == (3, 2) and out["tile_id"].to_pylist() == [f"OAM-{X}-{Y}-19", f"OAM-{X + 2}-{Y}-19"]
+    assert (out["tp"].to_pylist(), out["fp"].to_pylist(), out["fn"].to_pylist()) == (
+        [2, 1],
+        [0, 1],
+        [0, 0],
+    )  # the middle square is found but no longer labelled
+    with pytest.raises(SystemExit, match="lack a tile"):
+        score_set(report.channels_file.parent, labels, make_benchmark(tmp_path / "other", [(100, X + 1, Y)]), "m", workers=2)
+    with pytest.raises(SystemExit, match="has 3 of the 4 tiles"):
+        score_set(
+            report.channels_file.parent,
+            Labels(open_dataset(str(labelled["v0"]))),
+            make_benchmark(tmp_path / "more", [(100, X + i, Y) for i in range(3)] + [(100, X + 9, Y)]),
+            "m",
+            workers=2,
+        )
 
 
-def test_the_manifest_lists_the_metrics_of_a_prediction_by_dataset_version(tmp_path: Path) -> None:
-    path = tmp_path / "manifest.json"
-    assert add_metrics(path, "a", "v1", {"file": "x"}) is False
-    path.write_text(json.dumps({"predictions": {"a": {"label": "A"}}}))
-    assert add_metrics(path, "b", "v1", {}) is False
-    assert add_metrics(path, "a", "v0", {"file": "metrics/a/v0.parquet"}) and add_metrics(path, "a", "v1", {"file": "metrics/a/v1.parquet"})
-    assert json.loads(path.read_text())["predictions"]["a"]["metrics"] == {"v0": {"file": "metrics/a/v0.parquet"}, "v1": {"file": "metrics/a/v1.parquet"}}
+def test_a_strided_run_of_a_model_that_looks_at_one_pixel_at_a_time_gives_the_plain_maps(dataset_folder: Path, tmp_path: Path) -> None:
+    dataset = open_dataset(str(dataset_folder))
+    plain = run(Squares(), TileStream(dataset), tmp_path / "plain", "squares", str(dataset_folder), batch=3, workers=2)
+    strided_stream = StridedStream(dataset, Squares())
+    strided = run(Squares(), strided_stream, tmp_path / "strided", "squares", str(dataset_folder), batch=3, workers=2)
+    assert strided.tiles == plain.tiles == 7 and verify(strided.channels_file.parent, strided_stream, Squares()) == []
+    one, other = pq.read_table(plain.channels_file), pq.read_table(strided.channels_file)
+    assert one["tile_id"].to_pylist() == other["tile_id"].to_pylist()
+    for name in (
+        "mask",
+        "boundary",
+    ):  # tiles with gaps around them (the project has holes) are blended from windows with filled pixels, which weigh nothing
+        for a, b in zip(one[name].to_pylist(), other[name].to_pylist(), strict=True):
+            assert np.abs(unpack(a).astype(int) - unpack(b).astype(int)).max() <= 1
+    raw_meta = pq.read_schema(strided.channels_file).metadata
+    assert raw_meta is not None and raw_meta[b"stride"] == str(STRIDE).encode()
+
+
+def test_the_windows_over_a_tile_cover_it_and_start_a_stride_apart() -> None:
+    tiles = np.array([[10, 20], [11, 20], [12, 21]], np.int64)
+    found = corners(tiles, 11, 20)
+    assert len(found) in (9, 16) and all(abs(a[0] - b[0]) in (0, STRIDE, 2 * STRIDE, 3 * STRIDE) for a in found for b in found)
+    covered = np.zeros(SIZE, int)
+    for cx, _ in {(c[0], 0) for c in found}:
+        lo, hi = max(cx - 11 * SIZE, 0), min(cx + SIZE - 11 * SIZE, SIZE)
+        covered[lo:hi] += 1
+    assert covered.min() >= 1  # every pixel column of the tile is in a window
+
+
+def test_a_window_weighs_most_in_the_middle_and_missing_pixels_are_copied_from_the_nearest_ones() -> None:
+    weight = kernel()
+    assert weight[SIZE // 2, SIZE // 2] == pytest.approx(1, abs=0.01) and weight[0, 0] < 1e-6 and weight[0, SIZE // 2] < 0.001
+    canvas = np.zeros((SIZE, SIZE, 3), np.uint8)
+    canvas[:, :100] = (10, 20, 30)
+    valid = np.zeros((SIZE, SIZE), np.bool_)
+    valid[:, :100] = True
+    filled = fill(canvas, valid)
+    assert (filled[:, 100:] == (10, 20, 30)).all() and (filled[:, :100] == canvas[:, :100]).all()
+
+
+def test_a_building_across_a_tile_border_is_one_shape_cut_in_two_along_the_border(tmp_path: Path) -> None:
+    arr = np.zeros((SIZE, SIZE * 2, 3), np.uint8)
+    arr[100:150, 200:310] = 255  # one white building over the border of the two tiles
+    left, right = arr[:, :SIZE], arr[:, SIZE:]
+    projects: dict[int, ProjectEntry] = {}
+    rows: list[TileInput] = []
+    for dx, half in enumerate((left, right)):
+        buf = io.BytesIO()
+        Image.fromarray(np.ascontiguousarray(half)).save(buf, format="PNG")
+        add_tile_to_project(projects.setdefault(1, project_entry("P", "Nepal", "HOT", "https://t/{z}/{x}/{y}")), X + dx, Y)
+        rows.append({"project_id": 1, "tile_x": X + dx, "tile_y": Y, "image": buf.getvalue(), "labels": to_pieces([], X + dx, Y)})
+    write_version({"train": build_table(rows)}, projects, tmp_path / "v", version=0, label="v0 test", repo="x/y")
+    dataset = open_dataset(str(tmp_path / "v"))
+    pieces: dict[str, list[BaseGeometry]] = {}
+    for name, stream in (("plain", TileStream(dataset)), ("strided", StridedStream(dataset, Squares()))):
+        report = run(Squares(), stream, tmp_path / name, name, str(tmp_path / "v"), batch=2, workers=2)
+        table = pq.read_table(report.polygons_file).to_pydict()
+        pieces[name] = [shapely_wkb.loads(i["geometry"]) for tile in table["instances"] for i in tile if i["is_clipped"]]
+    assert len(pieces["strided"]) == 2  # one piece in each tile
+    joined = shapely.union_all(pieces["strided"])
+    assert joined.geom_type == "Polygon"  # the two pieces meet: no gap along the border
+    assert joined.area == pytest.approx(sum(p.area for p in pieces["strided"]), rel=1e-6)  # and do not overlap
+    assert len(shapely.get_coordinates(shapely.simplify(joined, 1e-9))) == 5  # a rectangle

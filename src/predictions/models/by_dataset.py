@@ -1,4 +1,4 @@
-"""The by-dataset models: a frozen DINOv3 encoder (a ViT, or a ConvNeXt) and a decoder trained on one dataset version (LundAISociety/dinov3-building-segmenter-by-dataset).
+"""The by-dataset models: a frozen DINOv3 encoder (a ViT, or a ConvNeXt) and a decoder trained on one dataset version (LundAISociety/hot-models).
 
 The network is the training's own (`training.hot_worker.model`). Which encoder, how many maps and how the buildings are found follow from the weights: the model card
 (`config.json`, next to them on the hub) names the encoder and what the decoder predicts, and `watersheds.kind_of` turns that into a `Watershed` (contact dams, a depth, or the
@@ -99,7 +99,7 @@ class ByDataset(PredictionModel):
         parser.add_argument(
             "--weights",
             required=True,
-            help="the decoder: a file, or hub:<org>/<repo>/<path>[@revision], e.g. hub:LundAISociety/dinov3-building-segmenter-by-dataset/v1/dinov3_decoder.pt",
+            help="the decoder: a file, or hub:<org>/<repo>/<path>[@revision], e.g. hub:LundAISociety/hot-models/v1/decoder.pt",
         )
 
     @classmethod

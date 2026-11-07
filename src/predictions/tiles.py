@@ -26,6 +26,7 @@ from PIL import Image
 from pipeline.layout import Dataset
 from pipeline.tile import tile_id
 from predictions.format import PART, SIZE
+from predictions.model import Prediction
 
 KEPT_ROW_GROUPS = 8  # decoded image columns kept: a project can span splits, so its tiles alternate between a few row groups
 
@@ -35,10 +36,13 @@ class Batch:
     part: int  # the first row of the part this batch belongs to
     rows: NDArray[np.intp]  # positions in the output order
     images: NDArray[np.uint8]  # (B, SIZE, SIZE, 3)
+    prediction: Prediction | None = None  # the model's output for these tiles, when the stream has made it (`strided.StridedStream`)
 
 
 class TileStream:
     """`dataset`'s tiles in output order. `sample` > 0 keeps that many tiles, evenly spread over the order (for a test run)."""
+
+    stride = 0  # px between strided windows; 0 for tiles predicted one by one (see `strided.StridedStream`)
 
     def __init__(self, dataset: Dataset, sample: int = 0, decoders: int = 6) -> None:
         self.dataset = dataset

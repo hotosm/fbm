@@ -30,7 +30,7 @@ from predictions.format import (
     polygon_table,
     to_levels,
 )
-from predictions.geo import DESCRIBE, Vectorised
+from predictions.geo import DESCRIBE, Vectorised, vectorise
 from predictions.model import PredictionModel, Work
 from predictions.tiles import TileStream
 
@@ -53,8 +53,13 @@ def worker_pool(model: PredictionModel, processes: int = 8) -> Generator[Pool]:
 
 def _polygons(task: tuple[Work, int, int]) -> Vectorised:
     work, x, y = task
-    assert _worker_model is not None
-    return _worker_model.polygons(work, x, y)
+    model = _worker_model
+    assert model is not None
+    margin = (work.shape[-1] - model.grid) // 2  # a strided stream gives the tile with the maps of its neighbours around it
+    if not margin:
+        return model.polygons(work, x, y)
+    found = model.instances(work)
+    return vectorise(found.labels, found.score, x, y, model.simplify_px, regularise=model.regularise, margin=margin)
 
 
 @dataclass(frozen=True)
@@ -73,7 +78,17 @@ def _log(message: str) -> None:
     print(message, file=sys.stderr, flush=True)
 
 
-def run(model: PredictionModel, stream: TileStream, out: Path, prediction_id: str, source: str, batch: int = 32, workers: int = 8, device: str | None = None, pool: Pool | None = None) -> Report:
+def run(
+    model: PredictionModel,
+    stream: TileStream,
+    out: Path,
+    prediction_id: str,
+    source: str,
+    batch: int = 32,
+    workers: int = 8,
+    device: str | None = None,
+    pool: Pool | None = None,
+) -> Report:
     """Predict every tile of `stream` with `model`; the files are `<out>/predictions/<prediction_id>/{channels,polygons}.parquet`. Finished parts under `<out>/.work` are kept.
     `pool` is a `worker_pool(model)` made earlier (see there); without one, `workers` processes are started here."""
     if pool is None:
@@ -111,7 +126,7 @@ def run(model: PredictionModel, stream: TileStream, out: Path, prediction_id: st
         if current is not None and item.part != current:
             flush(current)
         current = item.part
-        prediction = tta.predict(model, item.images, model.tta)
+        prediction = item.prediction or tta.predict(model, item.images, model.tta)  # a strided stream has made it
         levels = {c: to_levels(prediction.channels[c]).reshape(len(item.rows), -1) for c in model.channels}
         channel_tables.append(channel_table(stream.keys(item.rows), levels))
         xy = stream.tile_xy(item.rows)
@@ -127,7 +142,33 @@ def run(model: PredictionModel, stream: TileStream, out: Path, prediction_id: st
     folder = out / "predictions" / prediction_id
     common = {"model": f"{provenance['repo']}@{provenance['revision']}", "src": source, "polygons_by": DESCRIBE}
     shape = {"regularise": json.dumps(model.regularise.describe())} if model.regularise else {}
+    common |= {"stride": stream.stride} if stream.stride else {}  # px between the windows that are blended into a tile's maps
     common |= {"tta": json.dumps(tta.TRANSFORMS[model.tta])} if model.tta > 1 else {}  # (quarter turns, mirrored) of the copies averaged
-    parts.merge("channels", starts, folder / "channels.parquet", {"size": SIZE, "levels": LEVELS, "channels": ",".join(model.channels), **common})
-    parts.merge("polygons", starts, folder / "polygons.parquet", {"crs": "EPSG:4326", "zoom": Z, "grid_px": model.grid, "simplify_px": model.simplify_px, "postprocess": provenance["postprocess"], "score": provenance["score"], **shape, **common})
-    return Report(len(stream), int(totals[0]), int(totals[1]), int(totals[2]), totals[3], time.time() - t0, folder / "channels.parquet", folder / "polygons.parquet")
+    parts.merge(
+        "channels", starts, folder / "channels.parquet", {"size": SIZE, "levels": LEVELS, "channels": ",".join(model.channels), **common}
+    )
+    parts.merge(
+        "polygons",
+        starts,
+        folder / "polygons.parquet",
+        {
+            "crs": "EPSG:4326",
+            "zoom": Z,
+            "grid_px": model.grid,
+            "simplify_px": model.simplify_px,
+            "postprocess": provenance["postprocess"],
+            "score": provenance["score"],
+            **shape,
+            **common,
+        },
+    )
+    return Report(
+        len(stream),
+        int(totals[0]),
+        int(totals[1]),
+        int(totals[2]),
+        totals[3],
+        time.time() - t0,
+        folder / "channels.parquet",
+        folder / "polygons.parquet",
+    )

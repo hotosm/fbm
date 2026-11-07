@@ -6,7 +6,8 @@ from typing import NamedTuple
 import numpy as np
 import shapely
 from numpy.typing import NDArray
-from shapely.geometry import MultiPolygon, Polygon
+from shapely.geometry import MultiPolygon, Polygon, box
+from shapely.geometry.base import BaseGeometry
 
 from inference import postprocess_vector
 from pipeline.tile import Z
@@ -44,8 +45,14 @@ def mercator(coords: NDArray[np.number]) -> NDArray[np.float64]:
     return np.column_stack([6378137.0 * np.radians(c[:, 0]), 6378137.0 * np.log(np.tan(np.pi / 4 + np.radians(c[:, 1]) / 2))])
 
 
+MIN_PIECE_PX = 4.0  # px² of the tile's grid: a building cut by the edge of a padded map leaves no smaller piece in the tile
 BORDER_EPS = 1e-6  # px from the tile edge that still counts as touching it (the regular outlines are on a 1e-3 px grid)
 DESCRIBE = "predictions.regular (Python: OpenCV, rasterio, Shapely)"  # what made the polygons, for the provenance of the files
+
+
+def polygonal(g: BaseGeometry) -> MultiPolygon:
+    """The polygons of what an intersection left (it may also leave lines and points along the cut)."""
+    return MultiPolygon([p for p in shapely.get_parts(g) if isinstance(p, Polygon) and not p.is_empty])
 
 
 def vectorise(
@@ -56,12 +63,15 @@ def vectorise(
     simplify_px: float,
     min_hole_px: float = 2.0,
     regularise: regular.Settings | None = None,
+    margin: int = 0,
 ) -> Vectorised:
     """One polygon (or multipolygon) per instance of `labels` (0 = background), simplified by `simplify_px` pixels (1 px removes the staircase of a pixel outline), holes
     under `min_hole_px` pixels filled, in lon/lat of tile (x, y). The mean of `score` inside the instance is its score.
-    With `regularise`, the outlines are regular instead (squared walls, round huts, no overlaps) and `simplify_px` is not used."""
+    With `regularise`, the outlines are regular instead (squared walls, round huts, no overlaps) and `simplify_px` is not used.
+    With `margin`, `labels` is the tile and `margin` px around it on every side (the maps of its neighbours): the buildings are those of the whole map, so a building
+    across the tile's edge is the same shape from either tile, and what is in the tile of them is the polygon, cut at the edge (`is_clipped`). `score` is the mean over the whole building."""
     labels = np.asarray(labels, np.int32)
-    h, w = labels.shape
+    h, w = labels.shape[0] - 2 * margin, labels.shape[1] - 2 * margin
     n = int(labels.max(initial=0))
     if n <= 0:
         return EMPTY
@@ -74,8 +84,17 @@ def vectorise(
         found = regular.pixel_outlines(labels, simplify_px)
     out: list[tuple[int, bytes, float, bool]] = []
     area = 0.0
+    if margin:
+        tile = box(margin, margin, margin + w, margin + h)
+        found = [
+            (k, shapely.transform(polygonal(shapely.make_valid(g).intersection(tile)), lambda c: c - margin)) for k, g in found
+        ]  # a simplified outline may touch itself
     for k, g in found:
-        parts = [Polygon(p.exterior, [r for r in p.interiors if Polygon(r).area >= min_hole_px]) for p in regular.polygons(g) if p.area > 0]
+        parts = [
+            Polygon(p.exterior, [r for r in p.interiors if Polygon(r).area >= min_hole_px])
+            for p in regular.polygons(g)
+            if p.area > (MIN_PIECE_PX if margin else 0)
+        ]
         if not parts:
             continue
         area += sum(p.area for p in parts)
@@ -88,7 +107,7 @@ def vectorise(
             continue
         g = g.geoms[0] if len(g.geoms) == 1 else g
         out.append((k, shapely.to_wkb(g, byte_order=1, output_dimension=2, flavor="iso"), float(sums[k] / max(counts[k], 1)), border))
-    return Vectorised(out, int(counts[1:].sum()), area)
+    return Vectorised(out, int(np.count_nonzero(labels[margin : margin + h, margin : margin + w])), area)
 
 
 def vectorise_maps(

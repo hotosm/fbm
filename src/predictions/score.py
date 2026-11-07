@@ -1,76 +1,108 @@
-"""Per-tile scores of a prediction set against the labels of a dataset version: `metrics/<prediction_id>/<dataset_key>.parquet`, e.g. `metrics/hot-dino-buildings/v0.1.parquet`.
+"""The counts that the metrics of a prediction set are made of, per tile, against the labels of a benchmark: `models/<id>/tile_scores/<benchmark>.parquet` of the metrics
+repo, and `results/<benchmark>.json` made of them: for every slice of the benchmark each metric of `schema.json` with its 95% interval.
 
-One file per (prediction set, dataset version) pair, so models and dataset versions are many to many: scoring the sets we have on a new version adds files and changes
-none. The scores need nothing but the files: the `mask` channel and the polygons of the set, and the label polygons of the dataset version they are compared with.
-A row is a tile (`project_id`, `tile_id`, `split`, the split being the one the scored dataset version gives it), in the order of the prediction set; a tile that the
-version does not have is not in the file.
+Only the inner part of the tile is scored: production runs the model on strided windows, where what is near a window's edge is covered by the next window, so
+the pixel counts leave a frame of `MARGIN` px out, and a label that is not completely inside the tile minus that frame is not scored, nor is the polygon matched to it (the
+tile is matched whole first, so a building near the edge costs neither a false negative nor a false positive); a polygon without a label that is not completely inside is left out too.
 
-| column              | what                                                                                                                         |
-|---------------------|------------------------------------------------------------------------------------------------------------------------------|
-| `f1`, `iou`         | pixels: the mask at 0.5 against the labels rasterised on the same SIZE x SIZE grid                                           |
-| `pq`, `sq`, `rq`    | panoptic quality of the polygons: buildings matched one to one on IoU >= 0.5, `sq` the mean IoU of the matches, `rq` = tp / (tp + (fp + fn) / 2) |
-| `polis`             | PoLiS distance (Avbelj et al. 2015) in metres, the mean over the matched pairs; null without a match                         |
-| `polymetrics`       | what the polymetrics package reports for the tile at IoU 0.5: tp, fp, fn, precision, recall, f1, mean_iou, map_50, map_50_95, avg_vertices, orthogonality |
-| `buildings_found`   | labelled buildings matched by a polygon                                                                                      |
-| `buildings_labeled` | labelled buildings on the tile                                                                                               |
+A row is a tile of the benchmark (`project_id`, `tile_id`), every tile once, with counts and no ratios, so that any slice of tiles can be summed afterwards. A tile with no
+label and no prediction is a row of zeros.
 
-A tile with no label and no prediction scores 1.0 on the pixel metrics and null on the polygon ones: there is nothing to match.
+| count                 | what                                                                                                             |
+|-----------------------|------------------------------------------------------------------------------------------------------------------|
+| `tp`, `fp`, `fn`      | buildings: polygons matched one to one to a label at IoU >= 0.5, polygons without a match, labels without a match |
+| `sum_iou`             | the IoU of the matched pairs, summed                                                                             |
+| `sum_polis`           | the PoLiS distance (Avbelj et al. 2015) in metres of the matched pairs, summed                                   |
+| `px_tp`, `px_fp`, `px_fn` | pixels: the mask at 0.5 against the labels rasterised on the same SIZE x SIZE grid, inside the scored part  |
 """
 
+import ast
 import json
 import multiprocessing as mp
-import os
-import re
+import subprocess
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from multiprocessing.pool import Pool
 from pathlib import Path
-from typing import TypeAlias
 
 import geopandas as gpd
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import shapely
-from huggingface_hub import HfApi
-from polymetrics import shape
+from numpy.typing import NDArray
 from polymetrics.matching import match
-from polymetrics.metrics import map_scores_from, primary_from_match
 from rasterio.features import rasterize
 from shapely.geometry import Polygon
 from shapely.geometry.base import BaseGeometry
 
 from pipeline import tile
-from pipeline.layout import DATASET_REPO, KEY, Dataset, open_dataset
+from pipeline.layout import KEY, Dataset
 from predictions.format import LEVELS, ROW_GROUP, SIZE, unpack, write_options
 from predictions.geo import mercator, pixels
 
-Polymetrics: TypeAlias = dict[str, float | None]
-Value: TypeAlias = float | Polymetrics | None
-Row: TypeAlias = dict[str, Value]  # the score columns of one tile, by column name
+Counts = dict[str, float]  # the counts of one tile, by name
+TILE_COUNTS = (
+    "tp",
+    "fp",
+    "fn",
+    "sum_iou",
+    "sum_polis",
+    "px_tp",
+    "px_fp",
+    "px_fn",
+)  # the columns of tile_scores after project_id and tile_id
+INTEGER_COUNTS = frozenset({"tp", "fp", "fn", "px_tp", "px_fp", "px_fn"})  # the others are sums of lengths and IoUs
 
 
+MARGIN = 10  # px of the tile edge that is not scored
+INNER = shapely.box(MARGIN, MARGIN, SIZE - MARGIN, SIZE - MARGIN)
 MASK_LEVEL = LEVELS // 2  # level 16 of 0..31 is 0.516: the first one above 0.5
 IOU_THRESHOLD = 0.5
-POLYMETRICS = pa.struct([(n, pa.float32()) for n in ("precision", "recall", "f1", "mean_iou", "map_50", "map_50_95", "avg_vertices", "orthogonality")] + [(n, pa.int32()) for n in ("tp", "fp", "fn")])
-KEYS = pa.schema([("project_id", pa.int32()), ("tile_id", pa.string()), ("split", pa.string())])
-SCORES = pa.schema([(n, pa.float32()) for n in ("f1", "iou", "pq", "sq", "rq", "polis")] + [("polymetrics", POLYMETRICS), ("buildings_found", pa.int32()), ("buildings_labeled", pa.int32())])
-METRICS = pa.schema([*KEYS, *SCORES])
-_NUMBERS = tuple(SCORES.names[:6])
+TILE_SCORES = pa.schema(
+    [("project_id", pa.int32()), ("tile_id", pa.string())] + [(n, pa.int32() if n in INTEGER_COUNTS else pa.float32()) for n in TILE_COUNTS]
+)
 
 
 # ---------------------------------------------------------------- one tile
 
 
-def _pixel_scores(cell: bytes, labels: list[BaseGeometry], x: int, y: int) -> tuple[float, float]:
-    predicted = unpack(cell).reshape(SIZE, SIZE) >= MASK_LEVEL
+def _pixel_counts(cell: bytes, labels: list[BaseGeometry], x: int, y: int) -> tuple[int, int, int]:
+    """(tp, fp, fn) pixels of the mask against the rasterised labels, inside the scored part of the tile."""
+    predicted = unpack(cell).reshape(SIZE, SIZE)[MARGIN:-MARGIN, MARGIN:-MARGIN] >= MASK_LEVEL
     shapes = [shapely.transform(g, lambda c: pixels(c, x, y, SIZE)) for g in labels]
-    truth = np.asarray(rasterize(shapes, out_shape=(SIZE, SIZE), dtype="uint8"), dtype=bool) if shapes else np.zeros((SIZE, SIZE), bool)
-    tp, fp, fn = int((predicted & truth).sum()), int((predicted & ~truth).sum()), int((~predicted & truth).sum())
-    if tp + fp + fn == 0:
-        return 1.0, 1.0
-    return 2 * tp / (2 * tp + fp + fn), tp / (tp + fp + fn)
+    truth = (
+        np.asarray(rasterize(shapes, out_shape=(SIZE, SIZE), dtype="uint8"), dtype=bool)[MARGIN:-MARGIN, MARGIN:-MARGIN]
+        if shapes
+        else np.zeros_like(predicted)
+    )
+    return int((predicted & truth).sum()), int((predicted & ~truth).sum()), int((~predicted & truth).sum())
+
+
+def _inside(g: BaseGeometry, x: int, y: int) -> bool:
+    """Whether the lon/lat geometry of tile (x, y) lies completely inside the scored part of the tile."""
+    return INNER.contains(shapely.transform(g, lambda c: pixels(c, x, y, SIZE)))
+
+
+def _edge_free(
+    instances: list[tuple[bytes, float]], labels: list[BaseGeometry], x: int, y: int
+) -> tuple[list[tuple[bytes, float]], list[BaseGeometry]]:
+    """The polygons and labels left to score: match the whole tile, then drop each label that is not inside and the polygon matched to it, and each unmatched polygon that is not inside."""
+    shapes = [shapely.from_wkb(w) for w, _ in instances]
+    m = match(
+        gpd.GeoDataFrame(geometry=[_metres(g) for g in shapes], crs=3857),
+        gpd.GeoDataFrame(geometry=[_metres(g) for g in labels], crs=3857),
+        IOU_THRESHOLD,
+    )
+    partner = {int(j): int(i) for i, j in zip(m.pred_idx, m.truth_idx, strict=True)}
+    matched = set(partner.values())
+    drop = {partner[j] for j, g in enumerate(labels) if j in partner and not _inside(g, x, y)}
+    keep_labels = [g for g in labels if _inside(g, x, y)]
+    keep_instances = [
+        inst for i, (inst, g) in enumerate(zip(instances, shapes, strict=True)) if i not in drop and (i in matched or _inside(g, x, y))
+    ]
+    return keep_instances, keep_labels
 
 
 def _metres(g: BaseGeometry) -> BaseGeometry:
@@ -81,7 +113,9 @@ def polis(a: BaseGeometry, b: BaseGeometry) -> float:
     """PoLiS distance between two polygons in the units of their coordinates: the mean distance from the vertices of each one to the outline of the other, averaged over the
     two (Avbelj et al., "A metric for polygon comparison and building extraction evaluation", 2015). Outlines are the exterior rings; the closing vertex is not counted."""
 
-    def polygons(g: BaseGeometry) -> list[Polygon]:  # a multipolygon, or a collection holding one (what cutting a label can leave), down to its polygons
+    def polygons(
+        g: BaseGeometry,
+    ) -> list[Polygon]:  # a multipolygon, or a collection holding one (what cutting a label can leave), down to its polygons
         parts = [g]
         while any(q.geom_type in ("MultiPolygon", "GeometryCollection") for q in parts):
             parts = [r for q in parts for r in (shapely.get_parts(q) if q.geom_type in ("MultiPolygon", "GeometryCollection") else [q])]
@@ -95,68 +129,74 @@ def polis(a: BaseGeometry, b: BaseGeometry) -> float:
     return (one_way(a, b) + one_way(b, a)) / 2
 
 
-def _objects(instances: list[tuple[bytes, float]], labels: list[BaseGeometry], lat: float) -> Row:
-    """Match the polygons to the labels and score the tile; coordinates in web mercator like polymetrics, PoLiS scaled to ground metres."""
+def _objects(instances: list[tuple[bytes, float]], labels: list[BaseGeometry], lat: float) -> Counts:
+    """Match the polygons to the labels; coordinates in web mercator, PoLiS scaled to ground metres."""
     predicted_shapes = [_metres(shapely.from_wkb(w)) for w, _ in instances]
     truth_shapes = [_metres(g) for g in labels]
-    predicted = gpd.GeoDataFrame(geometry=predicted_shapes, crs=3857)
-    truth = gpd.GeoDataFrame(geometry=truth_shapes, crs=3857)
-    m = match(predicted, truth, IOU_THRESHOLD)
-    core = primary_from_match(m, len(predicted), len(truth))
-    scores = np.array([s for _, s in instances], np.float64)
-    ap = map_scores_from(m.iou_matrix, scores, len(truth)) if len(predicted) else {"map_50": 0.0, "map_50_95": 0.0}
-    tp = int(core["tp"])
-    sq = core["mean_iou"]
-    rq = tp / (tp + (core["fp"] + core["fn"]) / 2) if tp + core["fp"] + core["fn"] else None
+    m = match(gpd.GeoDataFrame(geometry=predicted_shapes, crs=3857), gpd.GeoDataFrame(geometry=truth_shapes, crs=3857), IOU_THRESHOLD)
+    tp = len(m.pred_idx)
     ground = np.cos(np.radians(lat))  # a mercator metre is 1 / cos(lat) ground metres long
     pairs = [polis(predicted_shapes[int(i)], truth_shapes[int(j)]) * ground for i, j in zip(m.pred_idx, m.truth_idx, strict=True)]
     return {
-        "pq": None if rq is None else sq * rq,
-        "sq": None if rq is None else sq,
-        "rq": rq,
-        "polis": float(np.mean(pairs)) if pairs else None,
-        "polymetrics": {
-            **{k: float(core[k]) for k in ("precision", "recall", "f1", "mean_iou")},
-            "map_50": ap["map_50"],
-            "map_50_95": ap["map_50_95"],
-            "avg_vertices": shape.avg_vertex_count(predicted),
-            "orthogonality": shape.orthogonality(predicted),
-            "tp": tp,
-            "fp": int(core["fp"]),
-            "fn": int(core["fn"]),
-        },
-        "buildings_found": tp,
+        "tp": tp,
+        "fp": len(predicted_shapes) - tp,
+        "fn": len(truth_shapes) - tp,
+        "sum_iou": float(m.iou.sum()),
+        "sum_polis": float(sum(pairs)),
     }
 
 
-def score_tile(task: tuple[bytes, list[tuple[bytes, float]], list[bytes] | None, int, int]) -> Row:
-    """The score columns of one tile from its mask cell, its polygons (WKB, score), its labels (WKB; None when the label version lacks the tile) and its tile x, y."""
+def score_tile(task: tuple[bytes, list[tuple[bytes, float]], list[bytes], int, int]) -> Counts:
+    """The counts of one tile from its mask cell, its polygons (WKB, score), its labels (WKB) and its tile x, y."""
     cell, instances, labelled, x, y = task
-    if labelled is None:
-        return {}
     labels = [g for g in (shapely.make_valid(shapely.from_wkb(w)) for w in labelled) if not g.is_empty]
     labels = [p for g in labels for p in getattr(g, "geoms", [g]) if p.geom_type == "Polygon" and not p.is_empty]
-    f1, iou = _pixel_scores(cell, labels, x, y)
-    out: Row = {"f1": f1, "iou": iou, "buildings_labeled": len(labels), "buildings_found": 0}
+    px_tp, px_fp, px_fn = _pixel_counts(cell, labels, x, y)
+    if labels and instances:
+        instances, labels = _edge_free(instances, labels, x, y)
+    else:
+        labels = [g for g in labels if _inside(g, x, y)]
+        instances = [i for i in instances if _inside(shapely.from_wkb(i[0]), x, y)]
+    out: Counts = dict.fromkeys(TILE_COUNTS, 0.0)
     if labels or instances:
-        latitude = tile.lat(y + 0.5)
-        out |= _objects(instances, labels, latitude)
-    return out
+        out |= _objects(instances, labels, tile.lat(y + 0.5))
+    return out | {"px_tp": px_tp, "px_fp": px_fp, "px_fn": px_fn}
 
 
 # ---------------------------------------------------------------- labels
 
 
-def label_dataset(spec: str | None) -> tuple[Dataset, str]:
-    """The dataset the labels come from and its version name: `v0.1`, `hub:<repo>@<revision>`, a folder, or None for the newest version tag
-    (v0.0, v0.1, ..., compared number by number) of the dataset repo."""
-    if spec is None:
-        tags = [t.name for t in HfApi().list_repo_refs(DATASET_REPO, repo_type="dataset").tags if re.fullmatch(r"v\d+(\.\d+)*", t.name)]
-        if not tags:
-            raise SystemExit(f"{DATASET_REPO} has no version tag")
-        spec = max(tags, key=lambda t: [int(n) for n in t[1:].split(".")])
-    dataset = open_dataset(f"hub:{DATASET_REPO}@{spec}" if re.fullmatch(r"v\d+(\.\d+)*", spec) else spec)
-    return dataset, str(dataset.manifest["dataset"]["revision"])
+@dataclass(frozen=True)
+class Benchmark:
+    folder: Path  # benchmarks/<id> of the metrics repo
+    id: str
+    dataset: str  # hub:<repo>@<revision>, the labels the benchmark scores against
+    tiles: list[tuple[int, int, int]]  # (project_id, tile_x, tile_y) of its tiles, in the order of tiles.parquet
+    tile_ids: list[str]
+    projects: NDArray[np.int64]  # project_id of each tile
+    attributes: Mapping[str, NDArray[np.str_]]  # what to slice by: the value of each tile
+
+    @property
+    def root(self) -> Path:
+        """The folder of the metrics repo."""
+        return self.folder.parent.parent
+
+
+def load_benchmark(folder: Path) -> Benchmark:
+    meta = json.loads((folder / "benchmark.json").read_text())
+    if meta["id"] != folder.name:
+        raise SystemExit(f"{folder}: the benchmark is called {meta['id']!r}, its folder {folder.name!r}")
+    names = [str(s["attribute"]) for s in meta["slice_by"]]
+    tiles = pq.read_table(folder / "tiles.parquet", columns=["project_id", "tile_id", "tile_x", "tile_y", *names]).to_pydict()
+    projects = np.array(tiles["project_id"], np.int64)
+    attributes = {name: np.array(tiles[name], np.str_) for name in names}
+    for name, values in attributes.items():  # a project is in one slice as a whole: its tiles are resampled as one unit
+        if any(len(set(values[projects == p].tolist())) > 1 for p in np.unique(projects).tolist()):
+            raise SystemExit(f"{folder}: {name} has projects with more than one value; slices have to be of whole projects")
+    keys = list(zip(tiles["project_id"], tiles["tile_x"], tiles["tile_y"], strict=True))
+    return Benchmark(
+        folder, meta["id"], f"hub:{meta['dataset']['repo']}@{meta['dataset']['revision']}", keys, tiles["tile_id"], projects, attributes
+    )
 
 
 class Labels:
@@ -165,20 +205,24 @@ class Labels:
     def __init__(self, dataset: Dataset):
         table = pa.concat_tables([pq.read_table(dataset.file(f["path"]), columns=[*KEY, "labels"]) for f in dataset.files]).combine_chunks()
         self._labels = table["labels"]
-        self._split: list[str] = [f["split"] for f in dataset.files for _ in range(f["rows"])]
-        self._row = {k: i for i, k in enumerate(zip(table["project_id"].to_pylist(), table["tile_x"].to_pylist(), table["tile_y"].to_pylist(), strict=True))}
+        self._row = {
+            k: i
+            for i, k in enumerate(
+                zip(table["project_id"].to_pylist(), table["tile_x"].to_pylist(), table["tile_y"].to_pylist(), strict=True)
+            )
+        }
 
     def __len__(self) -> int:
         return len(self._row)
 
-    def get(self, keys: Iterable[tuple[int, int, int]]) -> list[tuple[str, list[bytes]] | None]:
-        """(split, WKB of the labels) of each tile; None for a tile the version does not have."""
+    def get(self, keys: Iterable[tuple[int, int, int]]) -> list[list[bytes] | None]:
+        """The WKB of the labels of each tile; None for a tile the version does not have."""
         keys = list(keys)
         found = [i for k in keys if (i := self._row.get(k)) is not None]
         if not found:  # a block of tiles that the version has none of: `take` of an empty list has no type
             return [None] * len(keys)
         by_row = dict(zip(found, self._labels.take(found).to_pylist(), strict=True))
-        return [None if (i := self._row.get(k)) is None else (self._split[i], [b["geometry"] for b in by_row[i]]) for k in keys]
+        return [None if (i := self._row.get(k)) is None else [b["geometry"] for b in by_row[i]] for k in keys]
 
 
 # ---------------------------------------------------------------- a prediction set
@@ -186,82 +230,258 @@ class Labels:
 
 @dataclass(frozen=True)
 class ScoreReport:
-    file: Path
+    file: Path  # the tile_scores file
     tiles: int  # tiles of the prediction set
-    scored: int  # of them in the label version: the rows of the file
+    scored: int  # of them in the benchmark: the rows of the file
     seconds: float
-    mean: dict[str, float]  # means over the scored tiles
-
-    def summary(self, root: Path) -> dict[str, str | float]:
-        """What the manifest says about the file, which is under `root`."""
-        return {"file": self.file.relative_to(root).as_posix(), "tiles": self.scored, **{k: round(v, 4) for k, v in self.mean.items() if k in ("f1", "iou", "pq", "polis")}}
+    totals: dict[str, float]  # the counts summed over the scored tiles
 
 
-def _table(keys: list[dict[str, str | int]], rows: list[Row]) -> pa.Table:
-    return pa.table({**{n: [k[n] for k in keys] for n in KEYS.names}, **{n: [r.get(n) for r in rows] for n in SCORES.names}}, schema=METRICS)
-
-
-def score_set(folder: Path, labels: Labels, dataset_key: str, source: Mapping[str, str | None], workers: int = 8, pool: Pool | None = None) -> ScoreReport:
-    """Score the prediction set in `folder` (`<root>/predictions/<id>`) against `labels`, the dataset version `dataset_key`, into `<root>/metrics/<id>/<dataset_key>.parquet`
-    (replacing an earlier file). `source` says where the labels come from (repo, revision, commit) and goes in the file's metadata. The set's own files are not touched."""
+def score_set(folder: Path, labels: Labels, benchmark: Benchmark, model_id: str, workers: int = 8, pool: Pool | None = None) -> ScoreReport:
+    """Score the prediction set in `folder` (`<root>/predictions/<id>`) on the tiles of `benchmark` into `models/<model_id>/tile_scores/<benchmark>.parquet` of the metrics repo
+    around the benchmark (replacing an earlier file). The set has to have every tile of the benchmark, and `labels` too. The set's own files are not touched."""
     channels, polygons = pq.ParquetFile(folder / "channels.parquet"), pq.ParquetFile(folder / "polygons.parquet")
     if channels.metadata.num_rows != polygons.metadata.num_rows:
         raise SystemExit(f"{folder}: channels.parquet has {channels.metadata.num_rows} rows, polygons.parquet {polygons.metadata.num_rows}")
-    final = folder.parent.parent / "metrics" / folder.name / f"{dataset_key}.parquet"
+    wanted = set(benchmark.tiles)
+    final = benchmark.root / "models" / model_id / "tile_scores" / f"{benchmark.id}.parquet"
     final.parent.mkdir(parents=True, exist_ok=True)
-    definition = {
-        "prediction": folder.name,
-        "dataset": dataset_key,
-        "labels": source,
-        "mask_threshold": 0.5,
-        "iou_threshold": IOU_THRESHOLD,
-        "grid_px": SIZE,
-        "split": "the split the dataset version gives the tile",
-        "polis": "metres, mean over matched pairs",
-        "polymetrics": "polymetrics 0.2.2 at iou_threshold",
-    }
-    schema = METRICS.with_metadata({"scores": json.dumps(definition)})
-    t0, scored, sums = time.time(), 0, dict.fromkeys(_NUMBERS, 0.0)
-    counts = dict.fromkeys(_NUMBERS, 0)
+    totals: dict[str, float] = dict.fromkeys(TILE_COUNTS, 0.0)
+    t0, scored = time.time(), 0
     own = pool is None
-    pool = pool or mp.get_context("spawn").Pool(workers)  # fresh interpreters: a fork of this process, with its parquet and BLAS threads, can deadlock or crash
+    pool = pool or mp.get_context("spawn").Pool(
+        workers
+    )  # fresh interpreters: a fork of this process, with its parquet and BLAS threads, can deadlock or crash
     try:
-        with pq.ParquetWriter(f"{final}.tmp", schema, **write_options(schema.names)) as out:
+        with pq.ParquetWriter(f"{final}.tmp", TILE_SCORES, **write_options(TILE_SCORES.names)) as out:
             for g in range(channels.metadata.num_row_groups):
                 block = channels.read_row_group(g, columns=["project_id", "tile_id", "mask"])
                 shapes = polygons.read_row_group(g, columns=["project_id", "tile_x", "tile_y", "instances"])
                 xs, ys, projects = shapes["tile_x"].to_pylist(), shapes["tile_y"].to_pylist(), shapes["project_id"].to_pylist()
-                if block["project_id"].to_pylist() != projects or block["tile_id"].to_pylist() != [f"OAM-{x}-{y}-19" for x, y in zip(xs, ys, strict=True)]:
+                if block["project_id"].to_pylist() != projects or block["tile_id"].to_pylist() != [
+                    tile.tile_id(x, y) for x, y in zip(xs, ys, strict=True)
+                ]:
                     raise SystemExit(f"{folder}: row group {g} of the two files holds different tiles")
-                found = labels.get(zip(projects, xs, ys, strict=True))
-                tiles = {i: f for i, f in enumerate(found) if f is not None}
+                inside = [i for i, k in enumerate(zip(projects, xs, ys, strict=True)) if k in wanted]
+                found = labels.get((projects[i], xs[i], ys[i]) for i in inside)
+                if None in found:
+                    raise SystemExit(f"{folder}: the labels of the benchmark {benchmark.id} lack a tile of it, in row group {g}")
                 cells, instances = block["mask"], shapes["instances"].to_pylist()
-                tasks = [(cells[i].as_py(), [(b["geometry"], b["score"]) for b in instances[i]], f[1], xs[i], ys[i]) for i, f in tiles.items()]
+                tasks = [
+                    (cells[i].as_py(), [(b["geometry"], b["score"]) for b in instances[i]], f, xs[i], ys[i])
+                    for i, f in zip(inside, found, strict=True)
+                    if f is not None
+                ]
                 rows = pool.map(score_tile, tasks, chunksize=8)
-                keys = [{"project_id": projects[i], "tile_id": block["tile_id"][i].as_py(), "split": f[0]} for i, f in tiles.items()]
+                scored += len(rows)
                 for r in rows:
-                    scored += 1
-                    for n in _NUMBERS:
-                        v = r.get(n)
-                        if isinstance(v, float | int):
-                            sums[n] += v
-                            counts[n] += 1
+                    for n in TILE_COUNTS:
+                        totals[n] += r[n]
                 if rows:
-                    out.write_table(_table(keys, rows), row_group_size=ROW_GROUP)
+                    keys = {"project_id": [projects[i] for i in inside], "tile_id": [block["tile_id"][i].as_py() for i in inside]}
+                    out.write_table(
+                        pa.table({**keys, **{n: [r[n] for r in rows] for n in TILE_COUNTS}}, schema=TILE_SCORES),
+                        row_group_size=ROW_GROUP,
+                    )
     finally:
         if own:
             pool.close()
-    os.replace(f"{final}.tmp", final)
-    return ScoreReport(final, channels.metadata.num_rows, scored, time.time() - t0, {n: sums[n] / counts[n] for n in _NUMBERS if counts[n]})
-
-
-def label_source(dataset: Dataset) -> dict[str, str | None]:
-    """Where a dataset version's labels come from, for the metadata of a metrics file: the hub repo, revision and the commit that revision pointed to."""
-    if dataset.repo is None:
-        return {"folder": str(dataset.root)}
-    return {"repo": dataset.repo, "revision": dataset.revision, "commit": HfApi().dataset_info(dataset.repo, revision=dataset.revision).sha}
+    if scored != len(wanted):
+        raise SystemExit(f"{folder} has {scored} of the {len(wanted)} tiles of the benchmark {benchmark.id}")
+    final.with_name(final.name + ".tmp").replace(final)
+    return ScoreReport(final, channels.metadata.num_rows, scored, time.time() - t0, totals)
 
 
 def describe(report: ScoreReport) -> str:
-    means = "  ".join(f"{n} {v:.3f}" for n, v in report.mean.items())
-    return f"{report.scored} of {report.tiles} tiles scored in {report.seconds / 60:.1f} min -> {report.file}\n  mean {means}"
+    t = report.totals
+    tp, rq_den = t["tp"], t["tp"] + (t["fp"] + t["fn"]) / 2
+    pq_score = (t["sum_iou"] / tp) * (tp / rq_den) if tp else 0.0
+    return f"{report.scored} of {report.tiles} tiles scored in {report.seconds / 60:.1f} min -> {report.file}\n  pooled PQ {pq_score:.4f}  tp {int(tp)} fp {int(t['fp'])} fn {int(t['fn'])}"
+
+
+# ---------------------------------------------------------------- the results
+
+RESAMPLES = 1000
+LEVEL = 0.95
+SEED = 0
+DIGITS = 4
+FORMAT = 1
+
+type Json = float | str | None | list[Json] | dict[str, Json]
+type Sums = Mapping[str, NDArray[np.float64]]  # a count (or a metric) by name: a value for each row
+
+
+@dataclass(frozen=True)
+class Schema:
+    counts: tuple[str, ...]  # the counts of a tile, in the order of the columns of tile_scores
+    metrics: Mapping[str, ast.expr]  # id -> formula over the counts and over other metrics
+
+
+def load_schema(path: Path) -> Schema:
+    """schema.json of the metrics repo: the counts and the formula of every metric over them. The counts have to be the ones this scorer writes."""
+    raw = json.loads(path.read_text())
+    counts = tuple(c for c in raw["counts"] if c != "tiles")
+    if counts != TILE_COUNTS:
+        raise SystemExit(
+            f"{path} lists the counts {list(counts)}, the scorer writes {list(TILE_COUNTS)}: they have to be the same, in this order"
+        )
+    metrics = {m["id"]: ast.parse(m["formula"], mode="eval").body for m in raw["metrics"]}
+    for name, formula in metrics.items():
+        if missing := {n.id for n in ast.walk(formula) if isinstance(n, ast.Name)} - {*counts, *metrics}:
+            raise SystemExit(f"{path}: the formula of {name} uses {sorted(missing)}, which are neither counts nor metrics")
+    return Schema(counts, metrics)
+
+
+def _evaluate(node: ast.expr, values: Sums) -> NDArray[np.float64]:
+    """A formula over names and numbers with + - * / only; a zero denominator gives NaN."""
+    if isinstance(node, ast.Name):
+        return values[node.id]
+    if isinstance(node, ast.Constant) and isinstance(node.value, int | float):
+        return np.full_like(next(iter(values.values())), float(node.value))
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add | ast.Sub | ast.Mult | ast.Div):
+        left, right = _evaluate(node.left, values), _evaluate(node.right, values)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            result = (
+                left + right
+                if isinstance(node.op, ast.Add)
+                else left - right
+                if isinstance(node.op, ast.Sub)
+                else left * right
+                if isinstance(node.op, ast.Mult)
+                else left / right
+            )
+        return np.where(np.isfinite(result), result, np.nan)
+    raise SystemExit(f"a formula may only use + - * / numbers and names, not {ast.dump(node)}")
+
+
+def metrics_of(schema: Schema, sums: NDArray[np.float64]) -> dict[str, NDArray[np.float64]]:
+    """Every metric of the schema for each row of `sums` (rows, counts); a metric may use the ones after it in the file."""
+    values: dict[str, NDArray[np.float64]] = {c: sums[:, i] for i, c in enumerate(schema.counts)}
+    pending = dict(schema.metrics)
+    while pending:
+        ready = [m for m, f in pending.items() if {n.id for n in ast.walk(f) if isinstance(n, ast.Name)} <= values.keys()]
+        if not ready:
+            raise SystemExit(f"the metrics {sorted(pending)} depend on each other")
+        for m in ready:
+            values[m] = _evaluate(pending.pop(m), values)
+    return {m: values[m] for m in schema.metrics}
+
+
+def _weighted_mean(values: NDArray[np.float64], weights: NDArray[np.float64]) -> NDArray[np.float64]:
+    """The mean over the last axis, each value counting by its weight; a project for which the metric is undefined (a zero denominator) is left out."""
+    known = np.isfinite(values)
+    total = (weights * known).sum(axis=-1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(total > 0, np.where(known, values * weights, 0.0).sum(axis=-1) / total, np.nan)
+
+
+def tile_counts(benchmark: Benchmark, scores: Path) -> NDArray[np.float64]:
+    """(tiles, counts) from a tile_scores file, in the order of the benchmark's tiles. Every tile of the benchmark has to be in it exactly once."""
+    table = pq.read_table(scores).to_pydict()
+    row: dict[tuple[int, str], int] = {}
+    for i, key in enumerate(zip(table["project_id"], table["tile_id"], strict=True)):
+        if key in row:
+            raise SystemExit(f"{scores}: tile {key} twice")
+        row[key] = i
+    order: list[int] = []
+    for key in zip(benchmark.projects.tolist(), benchmark.tile_ids, strict=True):
+        if key not in row:
+            raise SystemExit(f"{scores} lacks the tile {key} of the benchmark {benchmark.id}")
+        order.append(row[key])
+    if len(row) != len(order):
+        raise SystemExit(f"{scores} has {len(row)} tiles, the benchmark {benchmark.id} {len(order)}")
+    return np.array([[table[c][i] for c in TILE_COUNTS] for i in order], np.float64).reshape(len(order), len(TILE_COUNTS))
+
+
+def results(
+    benchmark: Benchmark, schema: Schema, counts: NDArray[np.float64], *, scorer: str, scored_at: str, settings: Mapping[str, float] | None
+) -> dict[str, Json]:
+    """results/<benchmark>.json. For every slice (`all`, and `attribute=value` for every value of every attribute) each metric is the mean of the metric of its projects, a project
+    counting by the square root of its labels (tp + fn), so that a large project does not outweigh the rest. The interval resamples the projects of the slice with replacement and then the
+    tiles inside each drawn project, RESAMPLES times, and takes the central LEVEL of the means. With few projects a resample can only pick a few different sets of them, so the interval is rough: the
+    slice says how many projects it has. The draws depend only on the benchmark's
+    tiles, so every model on it is resampled alike. `counts` is (tiles, counts) in the order of the benchmark's tiles."""
+    ids = np.unique(benchmark.projects)
+    tiles_of = {int(p): np.flatnonzero(benchmark.projects == p) for p in ids}
+    per_project = np.stack([counts[tiles_of[int(p)]].sum(axis=0) for p in ids])  # (projects, counts)
+    labels = per_project[:, TILE_COUNTS.index("tp")] + per_project[:, TILE_COUNTS.index("fn")]
+    weight = np.sqrt(labels)
+    # the tile resamples of each project: RESAMPLES sums of as many tiles as it has, drawn with replacement (as multinomial counts of the tiles); the same for every slice it is in
+    drawn: dict[int, NDArray[np.float64]] = {}
+    for p in ids.tolist():
+        n = len(tiles_of[p])
+        draws = np.random.default_rng([SEED, p]).multinomial(n, np.full(n, 1 / n), size=RESAMPLES)
+        drawn[p] = draws @ counts[tiles_of[p]]
+    slices: dict[str, NDArray[np.bool_]] = {"all": np.ones(len(ids), np.bool_)}
+    for name, values in benchmark.attributes.items():
+        by_project = {int(p): str(values[tiles_of[int(p)][0]]) for p in ids}
+        slices |= {f"{name}={v}": np.array([by_project[int(p)] == v for p in ids]) for v in sorted(set(by_project.values()))}
+    out: dict[str, Json] = {}
+    for key, member in slices.items():
+        units = np.flatnonzero(member)
+        entry: dict[str, Json] = {"tiles": int(sum(len(tiles_of[int(ids[u])]) for u in units)), "projects": len(units)}
+        value = {m: _weighted_mean(v, weight[units]) for m, v in metrics_of(schema, per_project[units]).items()}
+        bounds = _interval(schema, np.stack([drawn[int(ids[u])] for u in units]), weight[units])
+        for m in schema.metrics:
+            low, high = bounds[m]
+            entry[m] = {"value": _round(float(value[m])), "low": low, "high": high}
+        out[key] = entry
+    method: dict[str, Json] = {
+        "weights": "square root of the labels of the project",
+        "resample": "projects, then the tiles of each project",
+        "resamples": RESAMPLES,
+        "level": LEVEL,
+        "seed": SEED,
+    }
+    return {
+        "format": FORMAT,
+        "scorer": scorer,
+        "scored_at": scored_at,
+        "settings": None if settings is None else dict(settings),
+        "method": method,
+        "slices": out,
+    }
+
+
+def _round(value: float) -> float | None:
+    return None if np.isnan(value) else round(value, DIGITS)
+
+
+def _interval(schema: Schema, tile_draws: NDArray[np.float64], weight: NDArray[np.float64]) -> dict[str, tuple[float | None, float | None]]:
+    """The interval of every metric. `tile_draws` is (projects, RESAMPLES, counts): the tile resamples of each project of the slice, and `weight` its projects' weights."""
+    projects = len(tile_draws)
+    rng = np.random.default_rng(SEED)
+    picked = rng.integers(0, projects, size=(RESAMPLES, projects))  # the projects of each draw
+    which = rng.integers(0, RESAMPLES, size=(RESAMPLES, projects))  # and which tile resample of each (a project drawn twice gets two)
+    sums = tile_draws[picked, which]  # (RESAMPLES, projects, counts)
+    metrics = metrics_of(schema, sums.reshape(-1, sums.shape[-1]))
+    tail = (1 - LEVEL) / 2
+    out: dict[str, tuple[float | None, float | None]] = {}
+    for m, v in metrics.items():
+        means = _weighted_mean(v.reshape(RESAMPLES, projects), weight[picked])
+        out[m] = (
+            (None, None)
+            if np.isnan(means).all()
+            else (_round(float(np.nanquantile(means, tail))), _round(float(np.nanquantile(means, 1 - tail))))
+        )
+    return out
+
+
+def polygon_settings(folder: Path) -> dict[str, float]:
+    """The watershed settings that made the polygons of the prediction set in `folder`, from the metadata of its file."""
+    metadata = pq.ParquetFile(folder / "polygons.parquet").schema_arrow.metadata or {}
+    postprocess: dict[str, dict[str, float]] = json.loads(metadata.get(b"postprocess", b"{}"))
+    if "thresholds" not in postprocess:
+        raise SystemExit(f"{folder / 'polygons.parquet'} does not say which watershed settings made its polygons")
+    return postprocess["thresholds"]
+
+
+def scorer_commit(code: Path) -> str:
+    """The commit of the scoring code in the checkout around `code`, which has to be clean: a score has to be reproducible from the commit it names."""
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(code.parent), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    if git("status", "--porcelain", "--untracked-files=no"):
+        raise SystemExit("the working tree has uncommitted changes: commit them, the results name the commit that scored them")
+    return git("rev-parse", "HEAD")

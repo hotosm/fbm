@@ -11,8 +11,8 @@ A prediction set is two files per model, `predictions/<id>/channels.parquet` (th
     run         one pass over the tiles: batches to the model, polygons in worker processes, parts, final files
     verify      reads the finished files back and checks them against the dataset
     manifest    adds the entries to a hub-format `manifest.json`
-    score       per-tile scores of a set against the labels of a dataset version: metrics/<id>/<version>.parquet, one file per pair
-    cli         `generate-predictions` (scores the set at the end) and `score-predictions` (scores finished sets, e.g. against a new dataset version)
+    score       the counts of a set on the tiles of a benchmark, per tile: models/<id>/tile_scores/<benchmark>.parquet of the metrics repo
+    cli         `generate-predictions` (scores the set at the end) and `score-predictions` (scores finished sets, e.g. on a new benchmark)
 
-    uv run --with torch --with transformers generate-predictions --weights hub:LundAISociety/dinov3-building-segmenter-by-dataset/v2/dinov3_decoder.pt --id dataset-v2 --label "Dataset v2"
+    uv run --with torch --with transformers generate-predictions --weights hub:LundAISociety/hot-models/v2/decoder.pt --id dataset-v2 --label "Dataset v2"
 """
