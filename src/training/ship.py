@@ -47,6 +47,9 @@ AUTOMATIC_ANNOTATION: DatasetEntry = {  # what the U-Net of nilsho01 was trained
     "commit": "9578e8cbf5ca49ee879d7d28b92f6605e9aa1cc3",
 }
 MANIFEST_TRIES = 6  # to add an entry to a manifest that another queue is changing too
+LEGACY: dict[str, str] = {  # models of the model repo that the code can no longer build, and why
+    "v0.4.1-vit320-lite": "its decoder outputs at half size (decoder_out=half), a variant removed from the code",
+}
 REFERENCE_DATASET = "v0.0"  # of the references that were trained on the original dataset
 
 

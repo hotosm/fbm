@@ -128,3 +128,8 @@ def test_the_pod_takes_the_models_from_the_last_of_the_catalogue_and_leaves_what
     found = stages(["v0.0", "v1.0-b"], "hub:x/y@v1", "abc", 6)
     assert [s.name for s in found] == ["ship-v0.0", "ship-v1.0-b"] and not any(s.required for s in found)
     assert found[0].env == {"HOT_DATASET": "hub:x/y@v1", "HOT_SCORER": "abc", "HOT_PROCS": "6"} and found[0].args == ("v0.0",)
+
+
+def test_a_model_the_code_can_no_longer_build_is_not_in_the_catalogue() -> None:
+    names = list(ship.catalogue(Files(["v0.0/decoder.pt", "v0.4.1-vit320-lite/decoder.pt"])))
+    assert names == ["v0.0"] and "v0.4.1-vit320-lite" in ship.LEGACY
