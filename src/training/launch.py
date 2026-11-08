@@ -100,7 +100,7 @@ def code_commit() -> str:
     def git(*args: str) -> str:
         return subprocess.run(["git", *args], cwd=HERE, capture_output=True, text=True, check=True).stdout.strip()
 
-    if git("status", "--porcelain"):
+    if git("status", "--porcelain", "--untracked-files=no"):
         die("the working tree has uncommitted changes: commit them first, the model records the commit it was trained with")
     return git("rev-parse", "HEAD")
 
