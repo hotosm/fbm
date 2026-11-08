@@ -32,4 +32,11 @@ def test_the_pack_for_the_pod_holds_the_worker_and_its_watershed() -> None:
 
     with tarfile.open(fileobj=io.BytesIO(bundle())) as tar:
         names = set(tar.getnames())
-    assert {"train_worker.py", "postprocess_vector.py", "hot_worker/cli.py", "hot_worker/__init__.py"} <= names
+    assert {
+        "train_worker.py",
+        "postprocess_vector.py",
+        "hot_worker/cli.py",
+        "hot_worker/__init__.py",
+        "training/sweep.py",
+        "training/hot_worker/tune.py",
+    } <= names  # sweep_worker.py imports training.sweep

@@ -119,7 +119,11 @@ def sources() -> list[job.Source]:
 
 
 def bundle() -> bytes:
-    extra = {"training/__init__.py": HERE / "__init__.py", "postprocess_vector.py": SRC / "inference" / "postprocess_vector.py"}
+    extra = {
+        "training/__init__.py": HERE / "__init__.py",
+        "training/sweep.py": HERE / "sweep.py",  # what sweep_worker.py imports
+        "postprocess_vector.py": SRC / "inference" / "postprocess_vector.py",
+    }
     return job.pack(job.collect(sources(), extra))
 
 
