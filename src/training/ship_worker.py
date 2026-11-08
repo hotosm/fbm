@@ -18,10 +18,12 @@
 
 The work goes to `out/` (small files such as `<model>.settings.json` are copied off the pod by the launcher), the benchmark and the scores to `metrics/`, which are made here: a pod has no clone of the metrics repo.
 The predictions, the scores and the manifest entry are uploaded to the hub from here. A model that is in the manifest is skipped, so a run that is started again goes on where it was.
+With HOT_CHECK=1 nothing is uploaded and nothing is skipped: the scores come back as `out/<model>.metrics.tar`, for comparing a model that is shipped already with the same model on another machine.
 """
 
 import os
 import sys
+import tarfile
 from pathlib import Path
 
 from huggingface_hub import HfApi
@@ -36,6 +38,7 @@ def main() -> None:
     available = ship.catalogue(HfApi())
     if name not in available:
         sys.exit(f"no model {name} in the model repo that can be run: {', '.join(available)}")
+    check = os.environ.get("HOT_CHECK") == "1"
     failed = ship.ship_models(
         [name],
         available,
@@ -45,7 +48,11 @@ def main() -> None:
         int(os.environ["HOT_PROCS"]),
         "cuda",
         os.environ["HOT_SCORER"],
+        not check,
     )
+    if check and not failed:  # the scores are small enough to copy off the pod: the launcher compares them with the ones on the hub
+        with tarfile.open(Path("out") / f"{name}.metrics.tar", "w") as tar:
+            tar.add(Path("metrics") / "models" / name, arcname=f"models/{name}")
     sys.exit(1 if failed else 0)
 
 

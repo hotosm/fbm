@@ -28,9 +28,9 @@ RESERVED_CPUS = 2  # of the pod's, for the rest of the machine (the loader and s
 MAX_PROCS = 24
 
 
-def stages(names: list[str], dataset: str, scorer: str, procs: int) -> list[job.Stage]:
+def stages(names: list[str], dataset: str, scorer: str, procs: int, check: bool = False) -> list[job.Stage]:
     """One stage for each model: a model that fails leaves its status and the next goes on."""
-    env = {"HOT_DATASET": dataset, "HOT_SCORER": scorer, "HOT_PROCS": str(procs)}
+    env = {"HOT_DATASET": dataset, "HOT_SCORER": scorer, "HOT_PROCS": str(procs), **({"HOT_CHECK": "1"} if check else {})}
     return [job.Stage(f"ship-{name}", "ship_worker.py", (name,), env) for name in names]
 
 
@@ -43,19 +43,65 @@ def pending(available: list[str], shipped: set[str], models: str | None, skip: s
     return sorted((n for n in wanted if n not in shipped and n not in skipped), key=available.index, reverse=True)
 
 
+def compare(outdir: Path, name: str, revision: str) -> None:
+    """A check run's scores (copied off the pod) against the ones of the same model on the hub: the results of every slice, and the tiles whose counts differ."""
+    import json
+    import tarfile
+
+    import numpy as np
+    import pyarrow.parquet as pq
+
+    from predictions.models._common import hf_hub_download
+    from predictions.score import TILE_COUNTS
+
+    with tarfile.open(outdir / "out" / f"{name}.metrics.tar") as tar:
+        tar.extractall(outdir / "check", filter="data")
+    here = outdir / "check" / "models" / name
+    hub = {
+        kind: Path(hf_hub_download(publish.METRICS_REPO, f"models/{name}/{kind}/{revision}.{ext}", None, "dataset"))
+        for kind, ext in (("results", "json"), ("tile_scores", "parquet"))
+    }
+    now, then = json.loads((here / "results" / f"{revision}.json").read_text()), json.loads(hub["results"].read_text())
+    log(f"{name}: the pod's results against the hub's (weighted PQ, 80% interval)")
+    for key in ("all", "split=train", "split=validation", "split=test"):
+        a, b = now["slices"][key]["pq"], then["slices"][key]["pq"]
+        log(
+            f"  {key:18} pod {a['value']:.4f} [{a['low']:.4f}, {a['high']:.4f}]   hub {b['value']:.4f} [{b['low']:.4f}, {b['high']:.4f}]   difference {a['value'] - b['value']:+.4f}"
+        )
+    mine, theirs = pq.read_table(here / "tile_scores" / f"{revision}.parquet"), pq.read_table(hub["tile_scores"])
+    if mine["tile_id"].to_pylist() != theirs["tile_id"].to_pylist():
+        log("  the two files have different tiles")
+        return
+    log(f"  settings: pod {now['settings']}\n            hub {then['settings']}")
+    for column in TILE_COUNTS[:3]:
+        x, y = np.asarray(mine[column]), np.asarray(theirs[column])
+        log(f"  {column}: {int(x.sum())} against {int(y.sum())}; {int((x != y).sum())} of {len(x)} tiles differ")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dataset", required=True, help="hub:<repo>@<revision>: the dataset version to predict")
     parser.add_argument("--models", help="comma separated; default: every model that can be run")
     parser.add_argument("--skip", help="comma separated: models another queue is working on")
     parser.add_argument("--dry-run", action="store_true", help="print the plan, rent nothing")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="with one model of --models that is shipped already: predict and score it on the pod, upload nothing, and compare the scores with the ones on the hub",
+    )
     args = parser.parse_args()
-    names = pending(list(ship.catalogue(HfApi())), ship.shipped_names(), args.models, args.skip)
+    available = list(ship.catalogue(HfApi()))
+    if args.check:
+        if not args.models or "," in args.models or args.models not in available:
+            sys.exit("--check takes exactly one model of the catalogue in --models")
+        names = [args.models]
+    else:
+        names = pending(available, ship.shipped_names(), args.models, args.skip)
     if not names:
         sys.exit("every model asked for is in the manifest already")
     log(f"{len(names)} models, last of the catalogue first: {', '.join(names)}")
     if args.dry_run:
-        log("script:\n" + job.render(stages(names, args.dataset, "<commit>", 8)))
+        log("script:\n" + job.render(stages(names, args.dataset, "<commit>", 8, args.check)))
         return
     token = hf_token()
     publish.check_write_access(token)  # before anything is billed
@@ -70,7 +116,7 @@ def main() -> None:
 
     def script_for(attempt: Attempt) -> str:
         procs = min(MAX_PROCS, max(2, attempt.machine.cpus() - RESERVED_CPUS))
-        return job.render(stages(names, args.dataset, scorer, procs))
+        return job.render(stages(names, args.dataset, scorer, procs, args.check))
 
     result, _ = rent(run, outdir, Budget(SHIP_MAX_HOURS, SHIP_BUDGET), bundle(extra), token, script_for, list)
     found = job.statuses(outdir / "out")
@@ -78,6 +124,8 @@ def main() -> None:
     log(
         f"shipped: {', '.join(n for n in names if n not in failed) or 'none'}; not shipped (failed, or not reached): {', '.join(failed) or 'none'}"
     )
+    if args.check and not failed:
+        compare(outdir, names[0], args.dataset.rpartition("@")[2])
     sys.exit(result.code)
 
 

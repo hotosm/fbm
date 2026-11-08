@@ -150,9 +150,12 @@ def catalogue(api: ModelFiles) -> dict[str, Source]:
 class Shipper:
     """Ships models of one dataset version: the benchmark and labels are opened once."""
 
-    def __init__(self, dataset: str, metrics: Path, out: Path, workers: int, device: str | None, scorer: str) -> None:
+    def __init__(
+        self, dataset: str, metrics: Path, out: Path, workers: int, device: str | None, scorer: str, publish_to_hub: bool = True
+    ) -> None:
         self.api, self.spec, self.metrics, self.out, self.workers, self.device = HfApi(), dataset, metrics, out, workers, device
         self.scorer = scorer  # the commit of the code that scores: a pod has no git, so it is given
+        self.publish = publish_to_hub  # False: a check run, which predicts and scores and leaves the hub alone
         self.dataset: Dataset = open_dataset(dataset)
         self.revision = str(self.dataset.manifest["dataset"]["revision"])
         repo = str(self.dataset.manifest["dataset"]["repo"])
@@ -205,6 +208,9 @@ class Shipper:
         if not (work / "scored").exists():
             score_into(folder, self.benchmark, name, self.workers, self.scorer)
             (work / "scored").touch()
+        if not self.publish:
+            log(f"== {name}: checked, not uploaded: the scores are in {self.metrics / 'models' / name}")
+            return
         if not (work / "scores-uploaded").exists():
             publish.upload_metrics(name, self.metrics)
             (work / "scores-uploaded").touch()
@@ -267,11 +273,22 @@ class Shipper:
 
 
 def ship_models(
-    names: list[str], available: dict[str, Source], dataset: str, metrics: Path, out: Path, workers: int, device: str | None, scorer: str
+    names: list[str],
+    available: dict[str, Source],
+    dataset: str,
+    metrics: Path,
+    out: Path,
+    workers: int,
+    device: str | None,
+    scorer: str,
+    publish_to_hub: bool = True,
 ) -> list[str]:
     """Ship the models in `names` one after the other; the ones that failed (the others go on). A model that is in the manifest is skipped."""
-    shipper = Shipper(dataset, metrics, out, workers, device, scorer)
-    done, failed = shipped_names(), list[str]()
+    shipper = Shipper(dataset, metrics, out, workers, device, scorer, publish_to_hub)
+    done, failed = (
+        (shipped_names() if publish_to_hub else set[str]()),
+        list[str](),
+    )  # a check run does not look at what is shipped, it shipped nothing
     for name in names:
         if name in done:
             log(f"== {name}: in the manifest already")
