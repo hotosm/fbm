@@ -35,13 +35,12 @@ def sweep_model(model: PredictionModel, cfg: Config, log: RunLog, tiles: int = T
         order = sorted((int(i) for i in positions), key=lambda i: train.keys[i])  # by project and column, as the stream wants them
         keys = [train.keys[i] for i in order]
         # what the watershed is given when the polygons are made: the stored channels of the strided predictions, decoded
-        decoded = [
-            model.watershed.decoded(levels.astype(np.float32) / np.float32(LEVELS - 1), levels.shape[-1] * model.grid // SIZE)
-            for levels in stream.levels_of(keys)
-        ]
-        maps = shared_array(np.uint8, (len(decoded), *decoded[0].shape))
-        for i, one in enumerate(decoded):
-            maps[i] = one
+        size = SIZE + 2 * MARGIN
+        maps = shared_array(np.uint8, (len(keys), len(model.channels), size * model.grid // SIZE, size * model.grid // SIZE))
+        for i, levels in enumerate(
+            stream.levels_of(keys)
+        ):  # one at a time: a list of the maps and then a copy of it would be twice the memory
+            maps[i] = model.watershed.decoded(levels.astype(np.float32) / np.float32(LEVELS - 1), levels.shape[-1] * model.grid // SIZE)
         labelled = Tiles(train.ds, train.indices[order], cfg)
         weights = np.array([train.weights.get(key[0], NEUTRAL)[0] for key in keys])
         return Sample(maps, labelled.labels_of(0, len(labelled)), weights, MARGIN * maps.shape[-1] // (SIZE + 2 * MARGIN))
