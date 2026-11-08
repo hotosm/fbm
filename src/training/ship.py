@@ -20,14 +20,16 @@ from pathlib import Path
 from typing import Protocol
 
 from huggingface_hub import HfApi
+from huggingface_hub.errors import HfHubHTTPError
 
 from pipeline.layout import Dataset, open_dataset
 from predictions import models as models  # noqa: PLC0414  (importing it registers the models)
+from predictions.format import SCHEMA_FILE
 from predictions.manifest import DatasetEntry, Manifest, add_prediction
 from predictions.model import REGISTRY, PredictionModel
 from predictions.models._common import hf_hub_download
 from predictions.run import run, worker_pool
-from predictions.score import score_into
+from predictions.score import score_into, scorer_commit, write_benchmark
 from predictions.strided import StridedStream
 from predictions.verify import verify
 from training import publish
@@ -44,6 +46,7 @@ AUTOMATIC_ANNOTATION: DatasetEntry = {  # what the U-Net of nilsho01 was trained
     "tiles": 18557,
     "commit": "9578e8cbf5ca49ee879d7d28b92f6605e9aa1cc3",
 }
+MANIFEST_TRIES = 6  # to add an entry to a manifest that another queue is changing too
 REFERENCE_DATASET = "v0.0"  # of the references that were trained on the original dataset
 
 
@@ -141,8 +144,9 @@ def catalogue(api: ModelFiles) -> dict[str, Source]:
 class Shipper:
     """Ships models of one dataset version: the benchmark and labels are opened once."""
 
-    def __init__(self, dataset: str, metrics: Path, out: Path, workers: int, device: str | None) -> None:
+    def __init__(self, dataset: str, metrics: Path, out: Path, workers: int, device: str | None, scorer: str) -> None:
         self.api, self.spec, self.metrics, self.out, self.workers, self.device = HfApi(), dataset, metrics, out, workers, device
+        self.scorer = scorer  # the commit of the code that scores: a pod has no git, so it is given
         self.dataset: Dataset = open_dataset(dataset)
         self.revision = str(self.dataset.manifest["dataset"]["revision"])
         repo = str(self.dataset.manifest["dataset"]["repo"])
@@ -154,9 +158,12 @@ class Shipper:
             "commit": self.api.dataset_info(repo, revision=self.revision).sha,
         }
         self.benchmark = metrics / "benchmarks" / self.revision
-        if not (self.benchmark / "benchmark.json").exists():
-            raise SystemExit(
-                f"{self.benchmark} is not a benchmark: make it with `predictions.score.write_benchmark` and upload it with the first model"
+        if not (
+            self.benchmark / "benchmark.json"
+        ).exists():  # a benchmark is never changed: the hub's has the same tiles, and the first model uploads it only when the hub has none
+            shutil.copy(SCHEMA_FILE, metrics / "schema.json")
+            write_benchmark(
+                self.dataset, self.benchmark, f"Lund AI Society {self.revision}", f"Dataset {self.revision}, sliced by split and country."
             )
 
     def shipped(self) -> set[str]:
@@ -194,7 +201,7 @@ class Shipper:
                 raise RuntimeError("; ".join(problems))
             (work / "generated").touch()
         if not (work / "scored").exists():
-            score_into(folder, self.benchmark, name, self.workers)
+            score_into(folder, self.benchmark, name, self.workers, self.scorer)
             (work / "scored").touch()
         if not (work / "scores-uploaded").exists():
             publish.upload_metrics(name, self.metrics)
@@ -218,31 +225,43 @@ class Shipper:
         return json.loads((self.out / f"{name}.settings.json").read_text())["thresholds"]
 
     def add_to_manifest(self, source: Source, model: PredictionModel, trained: DatasetEntry) -> None:
-        manifest = self.out / "manifest.json"
-        manifest.write_text(Path(hf_hub_download(publish.PREDICTIONS_REPO, "manifest.json", None, "dataset")).read_text())
-        content: Manifest = json.loads(manifest.read_text())
+        """Add the set to the manifest of the predictions repo. Two queues (this machine and a pod) can add at once: the commit is made on the head that was read, and when the hub's head moved
+        meanwhile the entry is added to the new manifest instead."""
         key = (
             trained["revision"] if trained["repo"] == DATASET_REPO else trained["repo"].split("/")[-1]
         )  # a version of ours is named by its tag
-        content["datasets"].setdefault(key, trained)
-        manifest.write_text(json.dumps(content, indent=2) + "\n")
-        add_prediction(
-            manifest,
-            dataset_key=self.revision,
-            dataset=self.entry,
-            model_id=source.name,
-            model=model,
-            trained_on=key,
-            prediction_id=source.name,
-            label=source.name,
-        )
-        self.api.upload_file(
-            path_or_fileobj=str(manifest),
-            path_in_repo="manifest.json",
-            repo_id=publish.PREDICTIONS_REPO,
-            repo_type="dataset",
-            commit_message=f"manifest: add {source.name}",
-        )
+        manifest = self.out / "manifest.json"
+        for _ in range(MANIFEST_TRIES):
+            head = self.api.repo_info(publish.PREDICTIONS_REPO, repo_type="dataset").sha
+            manifest.write_text(Path(hf_hub_download(publish.PREDICTIONS_REPO, "manifest.json", head, "dataset")).read_text())
+            content: Manifest = json.loads(manifest.read_text())
+            content["datasets"].setdefault(key, trained)
+            manifest.write_text(json.dumps(content, indent=2) + "\n")
+            add_prediction(
+                manifest,
+                dataset_key=self.revision,
+                dataset=self.entry,
+                model_id=source.name,
+                model=model,
+                trained_on=key,
+                prediction_id=source.name,
+                label=source.name,
+            )
+            try:
+                self.api.upload_file(
+                    path_or_fileobj=str(manifest),
+                    path_in_repo="manifest.json",
+                    repo_id=publish.PREDICTIONS_REPO,
+                    repo_type="dataset",
+                    commit_message=f"manifest: add {source.name}",
+                    parent_commit=head,
+                )
+                return
+            except HfHubHTTPError as error:
+                if error.response.status_code not in (409, 412):
+                    raise
+                log("the manifest moved while it was being changed: adding to the new one")
+        raise RuntimeError(f"the manifest of {publish.PREDICTIONS_REPO} kept moving: {MANIFEST_TRIES} tries")
 
 
 def main() -> None:
@@ -267,7 +286,7 @@ def main() -> None:
     names = args.models.split(",") if args.models else list(available)
     if unknown := [n for n in names if n not in available]:
         sys.exit(f"no model {unknown} in {publish.MODEL_REPO} that can be run: {', '.join(available)}")
-    shipper = Shipper(args.dataset, args.metrics, args.out, args.workers, args.device)
+    shipper = Shipper(args.dataset, args.metrics, args.out, args.workers, args.device, scorer_commit(Path(__file__).resolve()))
     done, failed = shipper.shipped(), list[str]()
     for name in names:
         if name in done:

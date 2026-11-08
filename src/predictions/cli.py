@@ -23,7 +23,7 @@ from predictions import models as models  # noqa: PLC0414  (importing it registe
 from predictions.manifest import DatasetEntry, add_prediction
 from predictions.model import REGISTRY, PredictionModel
 from predictions.run import run, worker_pool
-from predictions.score import score_into
+from predictions.score import score_into, scorer_commit
 from predictions.strided import StridedStream
 from predictions.tta import TRANSFORMS
 from predictions.verify import verify
@@ -114,7 +114,7 @@ def score_main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     for folder in args.folders:
         print(folder)
-        score_into(folder, args.benchmark, args.model_id or folder.name, args.workers)
+        score_into(folder, args.benchmark, args.model_id or folder.name, args.workers, scorer_commit(Path(__file__).resolve()))
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -124,6 +124,7 @@ def main(argv: list[str] | None = None) -> None:
         return
     key = given[0] if given and given[0] in REGISTRY else "by-dataset"
     args = _parser(REGISTRY[key]).parse_args(given[1:] if given and given[0] == key else given)
+    scorer = None if args.sample else scorer_commit(Path(__file__).resolve())  # before the long part: an unclean tree is refused at once
     model = REGISTRY[key].from_args(args)
     if args.regularise:
         model.regularise = regular.DEFAULT
@@ -139,7 +140,7 @@ def main(argv: list[str] | None = None) -> None:
     print("verified: the files match the dataset" if not problems else "PROBLEMS:\n  " + "\n  ".join(problems))
     if problems:
         raise SystemExit(1)
-    if args.sample:
+    if scorer is None:  # a --sample run
         print("a --sample run covers part of the dataset: no manifest entry written, not scored")
         return
     key, entry = _dataset_entry(dataset, args.dataset)
@@ -155,4 +156,4 @@ def main(argv: list[str] | None = None) -> None:
         label=args.label or args.id,
     )
     print(f"manifest entries in {manifest}")
-    score_into(report.channels_file.parent, args.benchmark, args.model_id or args.id, args.workers)
+    score_into(report.channels_file.parent, args.benchmark, args.model_id or args.id, args.workers, scorer)

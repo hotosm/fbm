@@ -520,13 +520,12 @@ def scorer_commit(code: Path) -> str:
     return git("rev-parse", "HEAD")
 
 
-def score_into(folder: Path, benchmark_folder: Path, model_id: str, workers: int) -> None:
-    """Score the prediction set in `folder` on the benchmark in `benchmark_folder` (a folder of a clone of the metrics repo): its tile scores and its results file go into `models/<model_id>/` there."""
+def score_into(folder: Path, benchmark_folder: Path, model_id: str, workers: int, scorer: str) -> None:
+    """Score the prediction set in `folder` on the benchmark in `benchmark_folder` (a folder of a clone of the metrics repo): its tile scores and its results file go into `models/<model_id>/` there. `scorer` is the commit of the code that scores (`scorer_commit`)."""
     benchmark = load_benchmark(benchmark_folder)
     if (benchmark.root / "schema.json").exists():
         check_schema(benchmark.root / "schema.json")
     schema = load_schema(SCHEMA_FILE)
-    scorer = scorer_commit(Path(__file__).resolve())  # before the long part: an unclean tree is refused at once
     print(f"scoring {folder.name} on the benchmark {benchmark.id} as {model_id}")
     report = score_set(folder, Labels(open_dataset(benchmark.dataset)), benchmark, model_id, workers)
     print(describe(report))
