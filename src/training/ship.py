@@ -252,9 +252,17 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=Path("outputs/ship"), help="where the models are worked on (default outputs/ship)")
     parser.add_argument("--workers", type=int, default=8, help="processes making polygons and scoring")
     parser.add_argument("--device", help="cuda, mps or cpu (default: the best there is)")
+    parser.add_argument(
+        "--list",
+        action="store_true",
+        help="print the models that can be run, in the order they are shipped, and stop: to run each in a process of its own (memory)",
+    )
     args = parser.parse_args()
     api = HfApi()
     available = catalogue(api)
+    if args.list:
+        print("\n".join(available))
+        return
     names = args.models.split(",") if args.models else list(available)
     if unknown := [n for n in names if n not in available]:
         sys.exit(f"no model {unknown} in {publish.MODEL_REPO} that can be run: {', '.join(available)}")
