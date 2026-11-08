@@ -23,6 +23,7 @@ import subprocess
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from datetime import date
 from multiprocessing.pool import Pool
 from pathlib import Path
 
@@ -38,8 +39,8 @@ from shapely.geometry import Polygon
 from shapely.geometry.base import BaseGeometry
 
 from pipeline import tile
-from pipeline.layout import KEY, Dataset
-from predictions.format import LEVELS, ROW_GROUP, SIZE, unpack, write_options
+from pipeline.layout import KEY, Dataset, open_dataset
+from predictions.format import LEVELS, ROW_GROUP, SCHEMA_FILE, SIZE, check_schema, unpack, write_options
 from predictions.geo import mercator, pixels
 
 Counts = dict[str, float]  # the counts of one tile, by name
@@ -517,3 +518,27 @@ def scorer_commit(code: Path) -> str:
     if git("status", "--porcelain", "--untracked-files=no"):
         raise SystemExit("the working tree has uncommitted changes: commit them, the results name the commit that scored them")
     return git("rev-parse", "HEAD")
+
+
+def score_into(folder: Path, benchmark_folder: Path, model_id: str, workers: int) -> None:
+    """Score the prediction set in `folder` on the benchmark in `benchmark_folder` (a folder of a clone of the metrics repo): its tile scores and its results file go into `models/<model_id>/` there."""
+    benchmark = load_benchmark(benchmark_folder)
+    if (benchmark.root / "schema.json").exists():
+        check_schema(benchmark.root / "schema.json")
+    schema = load_schema(SCHEMA_FILE)
+    scorer = scorer_commit(Path(__file__).resolve())  # before the long part: an unclean tree is refused at once
+    print(f"scoring {folder.name} on the benchmark {benchmark.id} as {model_id}")
+    report = score_set(folder, Labels(open_dataset(benchmark.dataset)), benchmark, model_id, workers)
+    print(describe(report))
+    content = results(
+        benchmark,
+        schema,
+        tile_counts(benchmark, report.file),
+        scorer=scorer,
+        scored_at=date.today().isoformat(),
+        settings=polygon_settings(folder),
+    )
+    out = benchmark.root / "models" / model_id / "results" / f"{benchmark.id}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(content, indent=1) + "\n")
+    print(f"results in {out}")

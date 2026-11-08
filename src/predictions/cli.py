@@ -12,9 +12,7 @@ The models need torch and friends, which this project does not depend on: add th
 """
 
 import argparse
-import json
 import sys
-from datetime import date
 from pathlib import Path
 
 from huggingface_hub import HfApi
@@ -22,21 +20,10 @@ from huggingface_hub import HfApi
 from pipeline.layout import Dataset, open_dataset
 from predictions import image, regular
 from predictions import models as models  # noqa: PLC0414  (importing it registers the models)
-from predictions.format import SCHEMA_FILE, check_schema
 from predictions.manifest import DatasetEntry, add_prediction
 from predictions.model import REGISTRY, PredictionModel
 from predictions.run import run, worker_pool
-from predictions.score import (
-    Labels,
-    describe,
-    load_benchmark,
-    load_schema,
-    polygon_settings,
-    results,
-    score_set,
-    scorer_commit,
-    tile_counts,
-)
+from predictions.score import score_into
 from predictions.strided import StridedStream
 from predictions.tta import TRANSFORMS
 from predictions.verify import verify
@@ -107,29 +94,6 @@ def _dataset_entry(dataset: Dataset, source: str) -> tuple[str, DatasetEntry]:
     }
 
 
-def _score(folder: Path, benchmark_folder: Path, model_id: str, workers: int) -> None:
-    benchmark = load_benchmark(benchmark_folder)
-    if (benchmark.root / "schema.json").exists():
-        check_schema(benchmark.root / "schema.json")
-    schema = load_schema(SCHEMA_FILE)
-    scorer = scorer_commit(Path(__file__).resolve())  # before the long part: an unclean tree is refused at once
-    print(f"scoring {folder.name} on the benchmark {benchmark.id} as {model_id}")
-    report = score_set(folder, Labels(open_dataset(benchmark.dataset)), benchmark, model_id, workers)
-    print(describe(report))
-    content = results(
-        benchmark,
-        schema,
-        tile_counts(benchmark, report.file),
-        scorer=scorer,
-        scored_at=date.today().isoformat(),
-        settings=polygon_settings(folder),
-    )
-    out = benchmark.root / "models" / model_id / "results" / f"{benchmark.id}.json"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(content, indent=1) + "\n")
-    print(f"results in {out}")
-
-
 def score_main(argv: list[str] | None = None) -> None:
     """`score-predictions`: score prediction sets that are already made on a benchmark of a local clone of the metrics repo: models/<model id>/tile_scores/ in it."""
     parser = argparse.ArgumentParser(prog="score-predictions", description=score_main.__doc__)
@@ -150,7 +114,7 @@ def score_main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     for folder in args.folders:
         print(folder)
-        _score(folder, args.benchmark, args.model_id or folder.name, args.workers)
+        score_into(folder, args.benchmark, args.model_id or folder.name, args.workers)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -191,4 +155,4 @@ def main(argv: list[str] | None = None) -> None:
         label=args.label or args.id,
     )
     print(f"manifest entries in {manifest}")
-    _score(report.channels_file.parent, args.benchmark, args.model_id or args.id, args.workers)
+    score_into(report.channels_file.parent, args.benchmark, args.model_id or args.id, args.workers)

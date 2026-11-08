@@ -1,0 +1,246 @@
+"""`ship-predictions`: models of the model repo, predicted strided on a dataset version, scored, and uploaded in the standard format.
+
+    uv run --with torch --with transformers ship-predictions --dataset hub:LundAISociety/hot-building-segmentation@v1.1 --metrics ../hot-metrics [--models a,b,c]
+
+For each model, one after the other (a model that is in the predictions repo's manifest is skipped, and the steps of one that stopped are kept in `<out>/<model>/`, so a run that is started again goes on):
+  1. strided predictions with the settings the model was published with: `predictions/<model>/{channels,polygons}.parquet`
+  2. its scores on every tile of the benchmark, in `<metrics>/models/<model>/`, uploaded to the metrics repo
+  3. the prediction files uploaded to the predictions repo, then the manifest entry (it names the model repo's commit, so the model has to be there)
+A model that fails is reported and left for the next run; the others go on. Where a model comes from is a `Source`: add one for a new kind of model, and its `PredictionModel` in `predictions/models/`.
+"""
+
+import argparse
+import json
+import shutil
+import sys
+import traceback
+from abc import ABC, abstractmethod
+from pathlib import Path
+
+from huggingface_hub import HfApi
+
+from pipeline.layout import Dataset, open_dataset
+from predictions import models as models  # noqa: PLC0414  (importing it registers the models)
+from predictions.manifest import DatasetEntry, Manifest, add_prediction
+from predictions.model import REGISTRY, PredictionModel
+from predictions.models._common import hf_hub_download
+from predictions.run import run, worker_pool
+from predictions.score import score_into
+from predictions.strided import StridedStream
+from predictions.verify import verify
+from training import publish
+
+DATASET_REPO = "LundAISociety/hot-building-segmentation"
+AUTOMATIC_ANNOTATION: DatasetEntry = {  # what the U-Net of nilsho01 was trained on; not a version of ours
+    "repo": "nilsho01/vhr-buildings-automatic-annotation",
+    "revision": "main",
+    "label": "Automatic annotation (18,557 filtered chips of the original dataset)",
+    "tiles": 18557,
+    "commit": "9578e8cbf5ca49ee879d7d28b92f6605e9aa1cc3",
+}
+REFERENCE_DATASET = "v0.0"  # of the references that were trained on the original dataset
+
+
+def log(*parts: object) -> None:
+    print(*parts, flush=True)
+
+
+def version_entry(api: HfApi, revision: str) -> DatasetEntry:
+    """The manifest entry of a version (a tag) of our dataset."""
+    manifest: dict[str, dict[str, str | int]] = json.loads(
+        Path(hf_hub_download(DATASET_REPO, "manifest.json", revision, "dataset")).read_text()
+    )
+    return {
+        "repo": DATASET_REPO,
+        "revision": revision,
+        "label": revision,
+        "tiles": int(manifest["dataset"]["tiles"]),
+        "commit": api.dataset_info(DATASET_REPO, revision=revision).sha,
+    }
+
+
+class Source(ABC):
+    """A model of the model repo: how to build it, and what it was trained on."""
+
+    def __init__(self, name: str, key: str, args: tuple[str, ...]) -> None:
+        self.name, self.key, self.args = name, key, args  # key: of `predictions.model.REGISTRY`; args: its command-line options
+
+    def model(self) -> PredictionModel:
+        """The model with the settings it was published with."""
+        model_class = REGISTRY[self.key]
+        parser = argparse.ArgumentParser()
+        model_class.add_arguments(parser)
+        return model_class.from_args(parser.parse_args(list(self.args)))
+
+    @abstractmethod
+    def trained_on(self, api: HfApi) -> DatasetEntry:
+        """The dataset the model was trained on."""
+
+
+class Trained(Source):
+    """A model of ours, trained on a version of the dataset (`<name>/decoder.pt` and `config.json`, which names the version)."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name, "by-dataset", ("--weights", f"hub:{publish.MODEL_REPO}/{name}/decoder.pt"))
+
+    def trained_on(self, api: HfApi) -> DatasetEntry:
+        config: dict[str, str | dict[str, str | None] | None] = json.loads(
+            Path(hf_hub_download(publish.MODEL_REPO, f"{self.name}/config.json")).read_text()
+        )
+        given = config["dataset"]
+        revision = given.get("revision") if isinstance(given, dict) else config.get("revision")
+        repo = given["repo"] if isinstance(given, dict) else given
+        if repo != DATASET_REPO or not isinstance(revision, str) or not revision:
+            raise SystemExit(f"{self.name}: config.json does not say which version of {DATASET_REPO} it was trained on")
+        return version_entry(api, revision)
+
+
+class Reference(Source):
+    """A model that is not ours to train: its trained-on dataset is given."""
+
+    def __init__(self, name: str, key: str, args: tuple[str, ...], trained: DatasetEntry | str) -> None:
+        super().__init__(name, key, args)
+        self.trained = trained  # an entry, or the version of our dataset
+
+    def trained_on(self, api: HfApi) -> DatasetEntry:
+        return version_entry(api, self.trained) if isinstance(self.trained, str) else self.trained
+
+
+REFERENCES: tuple[Reference, ...] = (
+    Reference("unet", "unet", (), AUTOMATIC_ANNOTATION),
+    Reference("hotv5", "hotv5", ("--weights", f"hub:{publish.MODEL_REPO}/hotv5/decoder.pt"), REFERENCE_DATASET),
+    Reference("asym", "asymmetric", ("--weights", f"hub:{publish.MODEL_REPO}/asym/decoder.pt"), REFERENCE_DATASET),
+)
+
+
+def catalogue(api: HfApi) -> dict[str, Source]:
+    """Every model of the model repo that can be run, in the order they are shipped: the references, then ours, the newest recipes first."""
+    files = set(api.list_repo_files(publish.MODEL_REPO))
+    found: dict[str, Source] = {r.name: r for r in REFERENCES if f"{r.name}/decoder.pt" in files or not r.args}
+    ours = sorted(
+        {f.split("/")[0] for f in files if f.endswith("/decoder.pt")} - set(found),
+        key=lambda n: (not n.startswith("v1."), n),
+        reverse=False,
+    )
+    return {**found, **{n: Trained(n) for n in ours}}
+
+
+class Shipper:
+    """Ships models of one dataset version: the benchmark and labels are opened once."""
+
+    def __init__(self, dataset: str, metrics: Path, out: Path, workers: int, device: str | None) -> None:
+        self.api, self.spec, self.metrics, self.out, self.workers, self.device = HfApi(), dataset, metrics, out, workers, device
+        self.dataset: Dataset = open_dataset(dataset)
+        self.revision = str(self.dataset.manifest["dataset"]["revision"])
+        repo = str(self.dataset.manifest["dataset"]["repo"])
+        self.entry: DatasetEntry = {
+            "repo": repo,
+            "revision": self.revision,
+            "label": self.revision,
+            "tiles": len(self.dataset),
+            "commit": self.api.dataset_info(repo, revision=self.revision).sha,
+        }
+        self.benchmark = metrics / "benchmarks" / self.revision
+        if not (self.benchmark / "benchmark.json").exists():
+            raise SystemExit(
+                f"{self.benchmark} is not a benchmark: make it with `predictions.score.write_benchmark` and upload it with the first model"
+            )
+
+    def shipped(self) -> set[str]:
+        manifest: Manifest = json.loads(Path(hf_hub_download(publish.PREDICTIONS_REPO, "manifest.json", None, "dataset")).read_text())
+        return set(manifest["predictions"])
+
+    def ship(self, source: Source) -> None:
+        name = source.name
+        work = self.out / name
+        model = source.model()
+        trained = source.trained_on(self.api)
+        log(f"== {name}: {model.key}, trained on {trained['label']}")
+        folder = work / "predictions" / name
+        if not (work / "generated").exists():
+            with worker_pool(model, self.workers) as pool:  # before the dataset is read again
+                stream = StridedStream(self.dataset, model)
+                report = run(model, stream, work, name, self.spec, 16, self.workers, self.device, pool)
+            if problems := verify(report.channels_file.parent, stream, model):
+                raise RuntimeError("; ".join(problems))
+            (work / "generated").touch()
+        if not (work / "scored").exists():
+            score_into(folder, self.benchmark, name, self.workers)
+            (work / "scored").touch()
+        if not (work / "scores-uploaded").exists():
+            publish.upload_metrics(name, self.metrics)
+            (work / "scores-uploaded").touch()
+        if not (work / "predictions-uploaded").exists():
+            self.api.upload_folder(
+                repo_id=publish.PREDICTIONS_REPO,
+                repo_type="dataset",
+                folder_path=str(folder),
+                path_in_repo=f"predictions/{name}",
+                commit_message=f"{name}: strided predictions on {self.revision}",
+            )
+            (work / "predictions-uploaded").touch()
+        self.add_to_manifest(source, model, trained)
+        shutil.rmtree(work)
+        work.mkdir()
+        (work / "done").touch()
+        log(f"== {name}: shipped")
+
+    def add_to_manifest(self, source: Source, model: PredictionModel, trained: DatasetEntry) -> None:
+        manifest = self.out / "manifest.json"
+        manifest.write_text(Path(hf_hub_download(publish.PREDICTIONS_REPO, "manifest.json", None, "dataset")).read_text())
+        content: Manifest = json.loads(manifest.read_text())
+        key = (
+            trained["revision"] if trained["repo"] == DATASET_REPO else trained["repo"].split("/")[-1]
+        )  # a version of ours is named by its tag
+        content["datasets"].setdefault(key, trained)
+        manifest.write_text(json.dumps(content, indent=2) + "\n")
+        add_prediction(
+            manifest,
+            dataset_key=self.revision,
+            dataset=self.entry,
+            model_id=source.name,
+            model=model,
+            trained_on=key,
+            prediction_id=source.name,
+            label=source.name,
+        )
+        self.api.upload_file(
+            path_or_fileobj=str(manifest),
+            path_in_repo="manifest.json",
+            repo_id=publish.PREDICTIONS_REPO,
+            repo_type="dataset",
+            commit_message=f"manifest: add {source.name}",
+        )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--dataset", required=True, help="hub:<repo>@<revision>: the dataset version to predict")
+    parser.add_argument("--metrics", type=Path, required=True, help="a clone of the metrics repo, with the benchmark of the version")
+    parser.add_argument("--models", help="comma separated; default: every model of the model repo that can be run")
+    parser.add_argument("--out", type=Path, default=Path("outputs/ship"), help="where the models are worked on (default outputs/ship)")
+    parser.add_argument("--workers", type=int, default=8, help="processes making polygons and scoring")
+    parser.add_argument("--device", help="cuda, mps or cpu (default: the best there is)")
+    args = parser.parse_args()
+    api = HfApi()
+    available = catalogue(api)
+    names = args.models.split(",") if args.models else list(available)
+    if unknown := [n for n in names if n not in available]:
+        sys.exit(f"no model {unknown} in {publish.MODEL_REPO} that can be run: {', '.join(available)}")
+    shipper = Shipper(args.dataset, args.metrics, args.out, args.workers, args.device)
+    done, failed = shipper.shipped(), list[str]()
+    for name in names:
+        if name in done:
+            log(f"== {name}: in the manifest already")
+            continue
+        try:
+            shipper.ship(available[name])
+        except Exception:  # noqa: BLE001  # one model failing must not stop the others; it is reported and tried again by the next run
+            traceback.print_exc()
+            failed.append(name)
+    log(f"done; failed: {', '.join(failed) or 'none'}")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()
