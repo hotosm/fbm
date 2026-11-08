@@ -129,6 +129,12 @@ REFERENCES: tuple[Reference, ...] = (
 )
 
 
+def shipped_names() -> set[str]:
+    """The models whose predictions are in the manifest of the predictions repo."""
+    manifest: Manifest = json.loads(Path(hf_hub_download(publish.PREDICTIONS_REPO, "manifest.json", None, "dataset")).read_text())
+    return set(manifest["predictions"])
+
+
 def catalogue(api: ModelFiles) -> dict[str, Source]:
     """Every model of the model repo that can be run, in the order they are shipped: the references, then ours, the newest recipes first."""
     files = set(api.list_repo_files(publish.MODEL_REPO))
@@ -165,10 +171,6 @@ class Shipper:
             write_benchmark(
                 self.dataset, self.benchmark, f"Lund AI Society {self.revision}", f"Dataset {self.revision}, sliced by split and country."
             )
-
-    def shipped(self) -> set[str]:
-        manifest: Manifest = json.loads(Path(hf_hub_download(publish.PREDICTIONS_REPO, "manifest.json", None, "dataset")).read_text())
-        return set(manifest["predictions"])
 
     def tuned(self, source: Source, work: Path) -> dict[str, float]:
         """The postprocessing settings the strided sweep finds on training tiles of the dataset version (never on the validation or the test split), as production does after a training.
@@ -269,7 +271,7 @@ def ship_models(
 ) -> list[str]:
     """Ship the models in `names` one after the other; the ones that failed (the others go on). A model that is in the manifest is skipped."""
     shipper = Shipper(dataset, metrics, out, workers, device, scorer)
-    done, failed = shipper.shipped(), list[str]()
+    done, failed = shipped_names(), list[str]()
     for name in names:
         if name in done:
             log(f"== {name}: in the manifest already")

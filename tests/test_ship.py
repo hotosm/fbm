@@ -115,3 +115,16 @@ def test_the_distance_watershed_splits_them_and_a_tile_without_buildings_has_non
     labels = Distance().with_settings({"seed_min_distance": 8, "h_maxima_depth": 0.05}).instances(stored)
     assert labels[32, 20] != labels[32, 44] and labels[32, 20] > 0 and maps.shape == stored.shape
     assert Distance().instances(np.zeros((3, 64, 64), np.float32)).max() == 0
+
+
+def test_the_pod_takes_the_models_from_the_last_of_the_catalogue_and_leaves_what_is_shipped_or_skipped() -> None:
+    from training.ship_pod import pending, stages
+
+    available = ["unet", "v1.0", "v1.0-a", "v1.0-b", "v0.0"]
+    assert pending(available, {"unet", "v1.0"}, None, None) == ["v0.0", "v1.0-b", "v1.0-a"]
+    assert pending(available, set(), "v1.0,v0.0", "v0.0") == ["v1.0"]
+    with pytest.raises(SystemExit, match="nothing"):
+        pending(available, set(), "nothing", None)
+    found = stages(["v0.0", "v1.0-b"], "hub:x/y@v1", "abc", 6)
+    assert [s.name for s in found] == ["ship-v0.0", "ship-v1.0-b"] and not any(s.required for s in found)
+    assert found[0].env == {"HOT_DATASET": "hub:x/y@v1", "HOT_SCORER": "abc", "HOT_PROCS": "6"} and found[0].args == ("v0.0",)

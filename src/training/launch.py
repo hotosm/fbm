@@ -20,7 +20,7 @@ import sys
 import tarfile
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from types import FrameType
@@ -118,11 +118,13 @@ def sources() -> list[job.Source]:
     ]
 
 
-def bundle() -> bytes:
+def bundle(more: Mapping[str, Path] | None = None) -> bytes:
+    """The job directory as a tar; `more` has files of the repository to add, by their path in it."""
     extra = {
         "training/__init__.py": HERE / "__init__.py",
         "training/sweep.py": HERE / "sweep.py",  # what sweep_worker.py imports
         "postprocess_vector.py": SRC / "inference" / "postprocess_vector.py",
+        **(more or {}),
     }
     return job.pack(job.collect(sources(), extra))
 
@@ -210,32 +212,29 @@ def on_signal(number: int, _: FrameType | None) -> NoReturn:
     raise SystemExit(128 + number)
 
 
-def run_job(args: argparse.Namespace, extra: list[str], config: Config, pinned: Pinned, run: str, dataset: str, token: str) -> Result:
-    outdir = OUTPUTS / run
+def rent(
+    run: str,
+    outdir: Path,
+    budget: Budget,
+    bundle_tar: bytes,
+    token: str,
+    script_for: Callable[[Attempt], str],
+    restore_from: Callable[[], Sequence[Path]],
+) -> tuple[Result, Timeline]:
+    """Run a job on a pod: rented, followed, collected and given back whatever happens (`orchestrate.execute`), with the watchdog that gives it back if this process dies.
+    `script_for` makes the shell script of an attempt on a machine, `restore_from` has the files a replacement machine goes on from."""
     outdir.mkdir(parents=True, exist_ok=True)
     runpod = RunPod(api_key())
-    budget = Budget(MAX_HOURS, BUDGET)
     price, stock = runpod.lowest_price(GPUS[0], CLOUDS[0] == "SECURE")
     log(f"RunPod: {GPUS[0]}, {CLOUDS[0].lower()} cloud, from ${price}/h, stock {stock}")
     hours = budget.hours(price)
     log(f"run {run}: limit {hours:.1f} h = at most ~${hours * (price or 0):.0f} of the ${budget.dollars:.0f} budget")
-    plain: dict[str, JSON] = {**dataclasses.asdict(config), "encoder": ENCODER}
     keydir = tempfile.mkdtemp(prefix="trn-key-")
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{keydir}/key", "-C", run], check=True)
     timeline = Timeline()
     cloud = RunPodCloud(runpod, run, spec(), budget, keydir, timeline)
-
-    def script_for(attempt: Attempt) -> str:
-        machine = attempt.machine
-        train = [
-            *worker_args(dataset, run, extra, attempt.hours_left),
-            *(["--resume"] if attempt.resuming else []),
-            *machine_args(extra, machine.cpus(), machine.vcpus, machine.gpu, plain),
-        ]
-        return job.render(stages(train, args.name, pinned.code))
-
     plan = Plan(
-        run, outdir, bundle(), f"HF_TOKEN={token}\nHF_HUB_DISABLE_TELEMETRY=1\n", script_for, lambda: restore_files(outdir, args.resume_from),
+        run, outdir, bundle_tar, f"HF_TOKEN={token}\nHF_HUB_DISABLE_TELEMETRY=1\n", script_for, restore_from,
         budget, slow_exit=EXIT_SLOW_HOST, price=price,
     )  # fmt: skip
     for s in (signal.SIGTERM, signal.SIGHUP):
@@ -252,6 +251,25 @@ def run_job(args: argparse.Namespace, extra: list[str], config: Config, pinned: 
             signal.signal(s, signal.SIG_IGN)
         write_timeline(plan, timeline, {"gpu_requested": ",".join(GPUS), "clouds": list(CLOUDS), "price_per_hr": num(price)})
     log(f"outputs: {outdir}")
+    return result, timeline
+
+
+def run_job(args: argparse.Namespace, extra: list[str], config: Config, pinned: Pinned, run: str, dataset: str, token: str) -> Result:
+    outdir = OUTPUTS / run
+    plain: dict[str, JSON] = {**dataclasses.asdict(config), "encoder": ENCODER}
+
+    def script_for(attempt: Attempt) -> str:
+        machine = attempt.machine
+        train = [
+            *worker_args(dataset, run, extra, attempt.hours_left),
+            *(["--resume"] if attempt.resuming else []),
+            *machine_args(extra, machine.cpus(), machine.vcpus, machine.gpu, plain),
+        ]
+        return job.render(stages(train, args.name, pinned.code))
+
+    result, timeline = rent(
+        run, outdir, Budget(MAX_HOURS, BUDGET), bundle(), token, script_for, lambda: restore_files(outdir, args.resume_from)
+    )
     if result.code == 0:
         publish_run(outdir, args.name, args.description, pinned, timeline)
         unfinished = job.failed(stages([], args.name, pinned.code), job.statuses(outdir / "out"))
