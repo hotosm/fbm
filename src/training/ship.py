@@ -264,6 +264,25 @@ class Shipper:
         raise RuntimeError(f"the manifest of {publish.PREDICTIONS_REPO} kept moving: {MANIFEST_TRIES} tries")
 
 
+def ship_models(
+    names: list[str], available: dict[str, Source], dataset: str, metrics: Path, out: Path, workers: int, device: str | None, scorer: str
+) -> list[str]:
+    """Ship the models in `names` one after the other; the ones that failed (the others go on). A model that is in the manifest is skipped."""
+    shipper = Shipper(dataset, metrics, out, workers, device, scorer)
+    done, failed = shipper.shipped(), list[str]()
+    for name in names:
+        if name in done:
+            log(f"== {name}: in the manifest already")
+            continue
+        try:
+            shipper.ship(available[name])
+        except Exception:  # noqa: BLE001  # one model failing must not stop the others; it is reported and tried again by the next run
+            traceback.print_exc()
+            failed.append(name)
+    log(f"done; failed: {', '.join(failed) or 'none'}")
+    return failed
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dataset", required=True, help="hub:<repo>@<revision>: the dataset version to predict")
@@ -286,18 +305,9 @@ def main() -> None:
     names = args.models.split(",") if args.models else list(available)
     if unknown := [n for n in names if n not in available]:
         sys.exit(f"no model {unknown} in {publish.MODEL_REPO} that can be run: {', '.join(available)}")
-    shipper = Shipper(args.dataset, args.metrics, args.out, args.workers, args.device, scorer_commit(Path(__file__).resolve()))
-    done, failed = shipper.shipped(), list[str]()
-    for name in names:
-        if name in done:
-            log(f"== {name}: in the manifest already")
-            continue
-        try:
-            shipper.ship(available[name])
-        except Exception:  # noqa: BLE001  # one model failing must not stop the others; it is reported and tried again by the next run
-            traceback.print_exc()
-            failed.append(name)
-    log(f"done; failed: {', '.join(failed) or 'none'}")
+    failed = ship_models(
+        names, available, args.dataset, args.metrics, args.out, args.workers, args.device, scorer_commit(Path(__file__).resolve())
+    )
     sys.exit(1 if failed else 0)
 
 
