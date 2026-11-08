@@ -143,7 +143,7 @@ def catalogue(api: ModelFiles) -> dict[str, Source]:
     files = set(api.list_repo_files(publish.MODEL_REPO))
     found: dict[str, Source] = {r.name: r for r in REFERENCES if f"{r.name}/decoder.pt" in files or not r.args}
     ours = sorted(
-        {f.split("/")[0] for f in files if f.endswith("/decoder.pt")} - set(found),
+        {f.split("/")[0] for f in files if f.endswith("/decoder.pt")} - set(found) - set(LEGACY),
         key=lambda n: (not n.startswith("v1."), n),
         reverse=False,
     )

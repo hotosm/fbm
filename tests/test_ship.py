@@ -132,4 +132,4 @@ def test_the_pod_takes_the_models_from_the_last_of_the_catalogue_and_leaves_what
 
 def test_a_model_the_code_can_no_longer_build_is_not_in_the_catalogue() -> None:
     names = list(ship.catalogue(Files(["v0.0/decoder.pt", "v0.4.1-vit320-lite/decoder.pt"])))
-    assert names == ["v0.0"] and "v0.4.1-vit320-lite" in ship.LEGACY
+    assert names == ["unet", "v0.0"] and "v0.4.1-vit320-lite" in ship.LEGACY
