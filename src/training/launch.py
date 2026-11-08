@@ -220,9 +220,10 @@ def rent(
     token: str,
     script_for: Callable[[Attempt], str],
     restore_from: Callable[[], Sequence[Path]],
+    pod: PodSpec | None = None,
 ) -> tuple[Result, Timeline]:
     """Run a job on a pod: rented, followed, collected and given back whatever happens (`orchestrate.execute`), with the watchdog that gives it back if this process dies.
-    `script_for` makes the shell script of an attempt on a machine, `restore_from` has the files a replacement machine goes on from."""
+    `script_for` makes the shell script of an attempt on a machine, `restore_from` has the files a replacement machine goes on from; `pod` is what to ask RunPod for (`spec()` by default)."""
     outdir.mkdir(parents=True, exist_ok=True)
     runpod = RunPod(api_key())
     price, stock = runpod.lowest_price(GPUS[0], CLOUDS[0] == "SECURE")
@@ -232,7 +233,7 @@ def rent(
     keydir = tempfile.mkdtemp(prefix="trn-key-")
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{keydir}/key", "-C", run], check=True)
     timeline = Timeline()
-    cloud = RunPodCloud(runpod, run, spec(), budget, keydir, timeline)
+    cloud = RunPodCloud(runpod, run, pod or spec(), budget, keydir, timeline)
     plan = Plan(
         run, outdir, bundle_tar, f"HF_TOKEN={token}\nHF_HUB_DISABLE_TELEMETRY=1\n", script_for, restore_from,
         budget, slow_exit=EXIT_SLOW_HOST, price=price,

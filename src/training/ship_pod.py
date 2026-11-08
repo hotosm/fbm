@@ -10,13 +10,14 @@ The pod is deleted when the job ends or the cap (SHIP_BUDGET dollars, SHIP_MAX_H
 import argparse
 import secrets
 import sys
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
 from huggingface_hub import HfApi
 
 from training import job, publish, ship
-from training.launch import OUTPUTS, bundle, code_commit, rent
+from training.launch import OUTPUTS, bundle, code_commit, rent, spec
 from training.orchestrate import Attempt, Budget
 from training.preflight import hf_token
 from training.runpod import PREFIX, log
@@ -24,6 +25,7 @@ from training.runpod import PREFIX, log
 SHIP_BUDGET = 10.0  # dollars the pod may cost at most
 SHIP_MAX_HOURS = 24.0
 HERE = Path(__file__).resolve().parent
+MIN_VCPUS = (16, 12)  # per GPU: the sweep is CPU-bound, and on 8 vCPUs one model's sweep took over 90 minutes
 RESERVED_CPUS = 2  # of the pod's, for the rest of the machine (the loader and scoring processes get the others)
 MAX_PROCS = 24
 
@@ -118,7 +120,9 @@ def main() -> None:
         procs = min(MAX_PROCS, max(2, attempt.machine.cpus() - RESERVED_CPUS))
         return job.render(stages(names, args.dataset, scorer, procs, args.check))
 
-    result, _ = rent(run, outdir, Budget(SHIP_MAX_HOURS, SHIP_BUDGET), bundle(extra), token, script_for, list)
+    result, _ = rent(
+        run, outdir, Budget(SHIP_MAX_HOURS, SHIP_BUDGET), bundle(extra), token, script_for, list, replace(spec(), min_vcpus=MIN_VCPUS)
+    )
     found = job.statuses(outdir / "out")
     failed = [n for n in names if found.get(f"ship-{n}") != 0]
     log(
