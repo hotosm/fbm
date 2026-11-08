@@ -5,7 +5,7 @@
 
 A model other than the by-dataset decoders is named first (`generate-predictions asymmetric --id ...`, `generate-predictions unet ...`; the keys are those of `predictions.models`).
 The dataset defaults to LundAISociety/hot-building-segmentation at v0.0 (`hub:<repo>@<revision>`, or a local folder in the layout of pipeline.layout). The files go to
-`<out>/predictions/<id>/` and the entries to `<out>/manifest.json`, to be copied into a clone of LundAISociety/hot-building-predictions (run its check_manifest.py there).
+`<out>/predictions/<id>/` and the entries to `<out>/manifest.json`, to be copied into a clone of LundAISociety/hot-building-predictions.
 
 The buildings of a single image (png/jpg, or a GeoTIFF) as GeoJSON, with the ONNX model, are `generate-predictions image <file>` (predictions.image).
 The models need torch and friends, which this project does not depend on: add them with `uv run --with`, or run inside the environment the model comes with.
