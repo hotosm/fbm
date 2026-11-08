@@ -31,6 +31,7 @@ from predictions.score import score_into
 from predictions.strided import StridedStream
 from predictions.verify import verify
 from training import publish
+from training.hot_worker.checkpoint import write_json
 from training.hot_worker.config import parse_args
 from training.hot_worker.runlog import RunLog
 from training.sweep import sweep_model
@@ -175,7 +176,7 @@ class Shipper:
         )
         work.mkdir(parents=True, exist_ok=True)
         found, own = sweep_model(model, config, RunLog(work))
-        kept.write_text(json.dumps({"thresholds": own, "sweep_px": model.grid, **found.record}, indent=1) + "\n")
+        write_json(kept, {"thresholds": own, "sweep_px": model.grid, **found.record})  # the record has numpy numbers in it
         return own
 
     def ship(self, source: Source) -> None:
