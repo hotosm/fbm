@@ -17,6 +17,7 @@ import traceback
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Protocol
 
 from huggingface_hub import HfApi
 
@@ -43,6 +44,12 @@ AUTOMATIC_ANNOTATION: DatasetEntry = {  # what the U-Net of nilsho01 was trained
     "commit": "9578e8cbf5ca49ee879d7d28b92f6605e9aa1cc3",
 }
 REFERENCE_DATASET = "v0.0"  # of the references that were trained on the original dataset
+
+
+class ModelFiles(Protocol):
+    """What `catalogue` asks of the hub: the files of a repo."""
+
+    def list_repo_files(self, repo_id: str) -> list[str]: ...
 
 
 def log(*parts: object) -> None:
@@ -118,7 +125,7 @@ REFERENCES: tuple[Reference, ...] = (
 )
 
 
-def catalogue(api: HfApi) -> dict[str, Source]:
+def catalogue(api: ModelFiles) -> dict[str, Source]:
     """Every model of the model repo that can be run, in the order they are shipped: the references, then ours, the newest recipes first."""
     files = set(api.list_repo_files(publish.MODEL_REPO))
     found: dict[str, Source] = {r.name: r for r in REFERENCES if f"{r.name}/decoder.pt" in files or not r.args}
