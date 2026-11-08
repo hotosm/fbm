@@ -15,6 +15,7 @@ import shutil
 import sys
 import traceback
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from pathlib import Path
 
 from huggingface_hub import HfApi
@@ -29,6 +30,9 @@ from predictions.score import score_into
 from predictions.strided import StridedStream
 from predictions.verify import verify
 from training import publish
+from training.hot_worker.config import parse_args
+from training.hot_worker.runlog import RunLog
+from training.sweep import sweep_model
 
 DATASET_REPO = "LundAISociety/hot-building-segmentation"
 AUTOMATIC_ANNOTATION: DatasetEntry = {  # what the U-Net of nilsho01 was trained on; not a version of ours
@@ -65,12 +69,13 @@ class Source(ABC):
     def __init__(self, name: str, key: str, args: tuple[str, ...]) -> None:
         self.name, self.key, self.args = name, key, args  # key: of `predictions.model.REGISTRY`; args: its command-line options
 
-    def model(self) -> PredictionModel:
-        """The model with the settings it was published with."""
+    def model(self, settings: Mapping[str, float] | None = None) -> PredictionModel:
+        """The model with the settings it was published with, those in `settings` (a sweep's result) changed."""
         model_class = REGISTRY[self.key]
         parser = argparse.ArgumentParser()
         model_class.add_arguments(parser)
-        return model_class.from_args(parser.parse_args(list(self.args)))
+        given = [f"--threshold={k}={v}" for k, v in (settings or {}).items()]
+        return model_class.from_args(parser.parse_args([*self.args, *given]))
 
     @abstractmethod
     def trained_on(self, api: HfApi) -> DatasetEntry:
@@ -150,11 +155,27 @@ class Shipper:
         manifest: Manifest = json.loads(Path(hf_hub_download(publish.PREDICTIONS_REPO, "manifest.json", None, "dataset")).read_text())
         return set(manifest["predictions"])
 
+    def tuned(self, source: Source, work: Path) -> dict[str, float]:
+        """The postprocessing settings the strided sweep finds on training tiles of the dataset version (never on the validation or the test split), as production does after a training.
+        Kept in `<out>/<model>.settings.json`, with what the sweep found, so a run that stopped does not sweep again."""
+        kept = self.out / f"{source.name}.settings.json"
+        if kept.exists():
+            return json.loads(kept.read_text())["thresholds"]
+        model = source.model()
+        model.load(self.device)
+        config = parse_args(
+            [DATASET_REPO, "--revision", self.revision, "--context", "none", "--procs", str(self.workers), "--work", str(self.out / "hf")]
+        )
+        work.mkdir(parents=True, exist_ok=True)
+        found, own = sweep_model(model, config, RunLog(work))
+        kept.write_text(json.dumps({"thresholds": own, "sweep_px": model.grid, **found.record}, indent=1) + "\n")
+        return own
+
     def ship(self, source: Source) -> None:
         name = source.name
         work = self.out / name
-        model = source.model()
         trained = source.trained_on(self.api)
+        model = source.model(self.tuned(source, work) if not (work / "generated").exists() else self.settings_kept(name))
         log(f"== {name}: {model.key}, trained on {trained['label']}")
         folder = work / "predictions" / name
         if not (work / "generated").exists():
@@ -184,6 +205,9 @@ class Shipper:
         work.mkdir()
         (work / "done").touch()
         log(f"== {name}: shipped")
+
+    def settings_kept(self, name: str) -> dict[str, float]:
+        return json.loads((self.out / f"{name}.settings.json").read_text())["thresholds"]
 
     def add_to_manifest(self, source: Source, model: PredictionModel, trained: DatasetEntry) -> None:
         manifest = self.out / "manifest.json"

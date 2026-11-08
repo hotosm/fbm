@@ -14,6 +14,7 @@ Add a model by subclassing `PredictionModel` in `predictions/models/`, filling i
 
 import argparse
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from typing import ClassVar, NamedTuple, Self
 
 import numpy as np
@@ -21,10 +22,27 @@ from numpy.typing import NDArray
 
 from predictions import regular
 from predictions.format import CHANNELS, SIZE
+from predictions.watersheds import Watershed
 
 type Maps = NDArray[
     np.float32
 ]  # (C, S, S) the stored channels of one tile decoded to [0, 1], in the order of `PredictionModel.channels`; S is SIZE plus the neighbours around the tile, if any
+
+
+def add_threshold_argument(parser: argparse.ArgumentParser) -> None:
+    """The `--threshold NAME=VALUE` option of a model whose buildings are found with settings: a sweep's result, or by hand. Without it the model's published settings are used."""
+    parser.add_argument(
+        "--threshold",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="a setting of the postprocessing, e.g. footprint_interior=0.38; repeat for several. Without it the model's published settings are used",
+    )
+
+
+def thresholds_of(pairs: Sequence[str]) -> dict[str, float]:
+    """The `NAME=VALUE` pairs of `--threshold` by lower-case name."""
+    return {k.strip().lower(): float(v) for k, v in (pair.split("=") for pair in pairs)}
 
 
 class Prediction(NamedTuple):
@@ -45,6 +63,8 @@ class PredictionModel(ABC):
         str, str
     ] = {}  # what the viewer calls a channel that holds something else than its slot is named for ({"contact": "vector pull"})
     grid: ClassVar[int] = SIZE  # px per side of a tile at which `instances` finds the buildings
+    out_size: int = SIZE  # px per side of the maps the network itself predicts (before they are reduced to SIZE for the file)
+    watershed: Watershed  # how the buildings are found, with the settings that a sweep moves (`predictions.watersheds`)
     simplify_px: ClassVar[float] = 1.0  # polygon simplification in px of that grid: about 1 removes the staircase of a pixel outline
     vector_channels: tuple[str, str] | None = None  # the x and y channels of a vector field, which `predictions.tta` turns with the maps
     tta: int = 1  # copies of each tile whose maps are averaged (`generate-predictions --tta`, default 1; see predictions.tta)

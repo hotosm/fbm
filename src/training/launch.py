@@ -50,7 +50,14 @@ GRACE_SECONDS = 1800  # the watchdog and the pod's own timer wait this long afte
 MAX_CPUS = 24  # loader processes: more only cost memory, a 4090 trains at 150-200 samples/s
 PREDICT_PIPELINE = ("__init__.py", "base.py", "layout.py", "tile.py")  # of pipeline/: what predictions/ reads of the dataset
 PREDICT_SKIPPED = ("cli.py", "image.py", "__main__.py")  # of predictions/: the command line tools
-STAGE_SCRIPTS = ("train_worker.py", "sweep_worker.py", "predict_worker.py", "score_worker.py", "upload_worker.py")
+STAGE_SCRIPTS = (
+    "train_worker.py",
+    "sweep_worker.py",
+    "predict_worker.py",
+    "score_worker.py",
+    "upload_worker.py",
+    "sweep.py",
+)  # sweep.py: what sweep_worker.py imports
 
 
 class Pinned(NamedTuple):

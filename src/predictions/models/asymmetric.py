@@ -4,22 +4,23 @@ It is not the by-dataset network: the four tapped blocks are projected and summe
 the encoder at 512 px but the decoder answers at the tile's own 256 px. It predicts interior, perimeter and contact dams, so the buildings are found by the contact watershed.
 """
 
+import argparse
 import json
+from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Self
 
 import numpy as np
 from numpy.typing import NDArray
 
-from predictions.model import Instances, Maps, Prediction, PredictionModel, register
-from predictions.models._common import fetch, git_commit
+from predictions.format import SIZE
+from predictions.model import Instances, Maps, Prediction, PredictionModel, add_threshold_argument, register, thresholds_of
+from predictions.models._common import Weights, fetch, git_commit
 from predictions.watersheds import Contact
 
 if TYPE_CHECKING:
     from torch import nn
 
-REPO = "LundAISociety/dinov3-asymmetric-building-segmenter"
-REVISION = "136405b2a6165e5a04201c17b66076e1b2df955e"  # the commit the hub's stored predictions of this model were made with
 TAPS = (2, 5, 8, 11)
 DIM, HIDDEN = 384, 128
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
@@ -91,10 +92,25 @@ class Asymmetric(PredictionModel):
 
     key = "asymmetric"
     channels = ("mask", "boundary", "contact")  # mask is the interior seeds
+    grid = 512  # the contact watershed is set for 512 px maps: the stored channels are enlarged to this to find the buildings
+    out_size = SIZE  # the decoder answers at the tile's own px
 
-    def __init__(self) -> None:
-        self.watershed = Contact()
-        self.weights = fetch(f"hub:{REPO}/dinov3_decoder_best.pt@{REVISION}")
+    def __init__(self, weights: Weights, pairs: Sequence[str] = ()) -> None:
+        self.watershed = Contact().with_settings(thresholds_of(pairs))
+        self.weights = weights
+
+    @classmethod
+    def add_arguments(cls, parser: argparse.ArgumentParser) -> None:
+        add_threshold_argument(parser)
+        parser.add_argument(
+            "--weights",
+            required=True,
+            help="the decoder: a file, or hub:<org>/<repo>/<path>[@revision], e.g. hub:LundAISociety/hot-models/asym/decoder.pt",
+        )
+
+    @classmethod
+    def from_args(cls, args: argparse.Namespace) -> Self:
+        return cls(fetch(args.weights), args.threshold)
 
     def load(self, device: str | None = None) -> None:
         import torch
@@ -125,13 +141,14 @@ class Asymmetric(PredictionModel):
         return Prediction({c: maps[:, i] for i, c in enumerate(self.channels)})
 
     def instances(self, maps: Maps) -> Instances:
-        return Instances(self.watershed.instances(maps), maps[0])
+        decoded = self.watershed.decoded(maps, maps.shape[-1] * self.grid // SIZE).astype(np.float32) / np.float32(255)
+        return Instances(self.watershed.instances(decoded), decoded[0])
 
     def provenance(self) -> dict[str, str]:
         code = self.watershed.code
         return {
-            "repo": REPO,
-            "revision": REVISION,
+            "repo": self.weights.repo,
+            "revision": self.weights.revision,
             "description": "DINOv3 ViT-S/16 + decoder trained with the relaxed asymmetric loss",
             "postprocess": json.dumps(
                 {

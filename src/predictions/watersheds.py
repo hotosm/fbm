@@ -15,7 +15,7 @@ from typing import ClassVar, Self
 import numpy as np
 from numpy.typing import NDArray
 
-from inference import postprocess_legacy, postprocess_vector
+from inference import postprocess_distance, postprocess_edt, postprocess_legacy, postprocess_vector
 from predictions.format import SIZE
 
 type Batch = NDArray[np.float32]  # (B, outputs, S, S) sigmoid maps of a batch
@@ -142,9 +142,7 @@ class Contact(Watershed):
         return type(self)()
 
     def in_model_px(self, thresholds: dict[str, float], own: int, grid: int) -> dict[str, float]:
-        if own != grid:
-            raise ValueError(f"the {self.name} models predict 512 px maps themselves, not {own}")
-        return dict(thresholds)
+        return dict(thresholds)  # the settings are probabilities and an area that the model applies on the grid as they are
 
     def settings(self) -> dict[str, float]:
         return asdict(self.flow)
@@ -208,6 +206,72 @@ class Vector(Watershed):
                 **{k: type(getattr(self.flow, k))(v) for k, v in settings.items()},
             )
         )
+
+
+class Own(Watershed):
+    """A watershed for a model that stores its maps as they come (at SIZE px) and finds the buildings from them with a few settings of its own: the references."""
+
+    pooling = ("mean", "mean", "mean")
+
+    def at_size(self, size: int) -> Self:
+        if size != SIZE:
+            raise ValueError(f"the {self.name} watershed works on {SIZE} px maps, not {size}")
+        return self  # the settings are those of the model: published, or tuned
+
+    def in_model_px(self, thresholds: dict[str, float], own: int, grid: int) -> dict[str, float]:
+        if own != grid:
+            raise ValueError(f"the {self.name} watershed works on the model's own maps, {own} px, not {grid}")
+        return dict(thresholds)
+
+
+@register_watershed
+class Distance(Own):
+    """Mask, boundary and a signed distance (dinov3-hot v5), stored as (d + 1) / 2: seeds at the maxima of the distance."""
+
+    name, outputs, code = "distance", 3, Path(postprocess_distance.__file__)
+    channels = ("mask", "boundary", "distance")
+    tunable = postprocess_distance.TUNABLE
+
+    def __init__(self, flow: postprocess_distance.Settings = postprocess_distance.DEFAULT) -> None:
+        self.flow = flow
+
+    @classmethod
+    def from_pairs(cls, pairs: Sequence[str]) -> Self:
+        return cls(postprocess_distance.Settings.from_pairs(pairs))
+
+    def instances(self, maps: Tile) -> Labels:
+        return postprocess_distance.instance_map(maps[0], maps[2] * 2 - 1, self.flow)
+
+    def settings(self) -> dict[str, float]:
+        return asdict(self.flow)
+
+    def with_settings(self, settings: dict[str, float]) -> Self:
+        return type(self)(replace(self.flow, **{k: type(getattr(self.flow, k))(v) for k, v in settings.items()}))
+
+
+@register_watershed
+class Edt(Own):
+    """Mask, a normalised distance transform and boundary (the U-Net of nilsho01): seeds where the distance is high."""
+
+    name, outputs, code = "edt", 3, Path(postprocess_edt.__file__)
+    channels = ("mask", "distance", "boundary")
+    tunable = postprocess_edt.TUNABLE
+
+    def __init__(self, flow: postprocess_edt.Settings = postprocess_edt.DEFAULT) -> None:
+        self.flow = flow
+
+    @classmethod
+    def from_pairs(cls, pairs: Sequence[str]) -> Self:
+        return cls(postprocess_edt.Settings.from_pairs(pairs))
+
+    def instances(self, maps: Tile) -> Labels:
+        return postprocess_edt.instance_map(maps[0], maps[1], self.flow)
+
+    def settings(self) -> dict[str, float]:
+        return asdict(self.flow)
+
+    def with_settings(self, settings: dict[str, float]) -> Self:
+        return type(self)(replace(self.flow, **{k: type(getattr(self.flow, k))(v) for k, v in settings.items()}))
 
 
 def kind_of(output_text: str) -> str:

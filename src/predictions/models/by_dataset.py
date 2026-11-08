@@ -17,7 +17,7 @@ from numpy.typing import NDArray
 
 from predictions.encoders import Json, encoder_of, output_text
 from predictions.format import SIZE
-from predictions.model import Instances, Maps, Prediction, PredictionModel, register
+from predictions.model import Instances, Maps, Prediction, PredictionModel, add_threshold_argument, register, thresholds_of
 from predictions.models._common import Weights, fetch, git_commit, hf_hub_download
 from predictions.watersheds import WATERSHEDS, Vector, Watershed, kind_of
 
@@ -75,7 +75,7 @@ class ByDataset(PredictionModel):
         size = _int(self.card, "img_size") or self.grid
         if isinstance(default, Vector) and size != self.grid:
             default = Vector(default.flow.scaled(size))  # the defaults, as for the model's own maps
-        given = {k.strip().lower(): float(v) for k, v in (pair.split("=") for pair in pairs)}
+        given = thresholds_of(pairs)
         published = {k: v for k, v in published_settings(weights).items() if k in default.settings()}
         # in px of the model's own maps, as the training's sweep gives them
         self.watershed: Watershed = default.with_settings({**published, **given})
@@ -88,13 +88,7 @@ class ByDataset(PredictionModel):
 
     @classmethod
     def add_arguments(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument(
-            "--threshold",
-            action="append",
-            default=[],
-            metavar="NAME=VALUE",
-            help="a setting of the watershed, e.g. footprint_interior=0.38; repeat for several. Without it the model's published settings are used",
-        )
+        add_threshold_argument(parser)
         parser.add_argument(
             "--weights",
             required=True,
