@@ -98,8 +98,8 @@ def test_a_split_gives_images_and_targets_and_their_labels(tmp_path: Path) -> No
 
 
 def test_a_dataset_in_another_layout_is_refused(tmp_path: Path) -> None:
-    folder = tmp_path / "data"
-    folder.mkdir()
+    folder = tmp_path / "data" / "tiles"
+    folder.mkdir(parents=True)
     import pyarrow as pa
     import pyarrow.parquet as pq
 

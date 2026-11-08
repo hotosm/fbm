@@ -78,8 +78,8 @@ def solid(color: tuple[int, int, int], size: int = 256) -> bytes:
 
 
 def write_tiles(folder: Path, name: str, rows: Sequence[tuple[int, int, int, bytes, list[StoredLabel]]]) -> None:
-    """tiles/<name>.parquet with (project_id, tile_x, tile_y, image, labels) rows, which is how the dataset is laid out."""
-    folder.mkdir(parents=True, exist_ok=True)
+    """<folder>/tiles/<name>-00000.parquet with (project_id, tile_x, tile_y, image, labels) rows, which is how the dataset is laid out."""
+    (folder / "tiles").mkdir(parents=True, exist_ok=True)
     table = pa.table(
         {
             "project_id": pa.array([r[0] for r in rows], pa.int32()),
@@ -89,7 +89,7 @@ def write_tiles(folder: Path, name: str, rows: Sequence[tuple[int, int, int, byt
             "labels": pa.array([r[4] for r in rows], pa.list_(LABEL)),
         }
     )
-    pq.write_table(table, folder / f"{name}-00000.parquet")
+    pq.write_table(table, folder / "tiles" / f"{name}-00000.parquet")
 
 
 def write_split(folder: Path, split: str, tiles: int, project_id: int = 1) -> None:

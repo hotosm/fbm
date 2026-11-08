@@ -62,7 +62,15 @@ def commits_of(token: str, hub: Sequence[str], dataset: str, revision: str) -> d
     return found
 
 
-def check_layout(token: str, dataset: str, say: Log) -> None:
+def tile_splits(token: str, dataset: str, revision: str) -> set[str]:
+    """The splits whose tile files (`tiles/<split>-*.parquet`) the dataset version has: the dataset card's `configs` can lack a split that has files."""
+    _, body = hf_get(f"https://huggingface.co/api/datasets/{dataset}/tree/{revision}/tiles", token)
+    listing: JSON = json.loads(body)
+    names = [dig(entry, "path") for entry in (listing if isinstance(listing, list) else [])]
+    return {m.group(1) for n in names if isinstance(n, str) and (m := re.fullmatch(r"tiles/(\w+)-\d+\.parquet", n))}
+
+
+def check_layout(token: str, dataset: str, revision: str, say: Log) -> None:
     """Best effort: catch wrong column names and missing splits before paying for a GPU."""
     try:
         _, body = hf_get(f"https://datasets-server.huggingface.co/splits?dataset={dataset}", token)
@@ -73,7 +81,7 @@ def check_layout(token: str, dataset: str, say: Log) -> None:
             if isinstance(c := dig(s, "config"), str) and isinstance(n := dig(s, "split"), str)
         ]
         config = pairs[0][0]
-        have = {n for c, n in pairs if c == config}
+        have = tile_splits(token, dataset, revision)
         _, body = hf_get(f"https://datasets-server.huggingface.co/info?dataset={dataset}&config={config}", token)
         features: JSON = dig(json.loads(body), "dataset_info", "features")
         if not isinstance(features, dict):
@@ -111,5 +119,5 @@ def check_hf(dataset: str, token: str, revision: str, context: str | None, name:
             raise fail(f"couldn't look in the model repo ({error.code})") from error
     else:
         raise fail(f"{publish.MODEL_REPO} already has a model called {name}")
-    check_layout(token, dataset, say)
+    check_layout(token, dataset, revision, say)
     return shas[dataset], ",".join(shas[s] for s in hub[1:]) or None

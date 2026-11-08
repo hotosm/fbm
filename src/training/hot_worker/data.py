@@ -78,7 +78,9 @@ class KeyColumns(TypedDict):
     tile_y: list[int]
 
 
-Area = tuple[bytes, tuple[float, float, float], bool]  # an ignore area: WKB polygon in lon/lat, its weight in each loss, whether its edge fades
+Area = tuple[
+    bytes, tuple[float, float, float], bool
+]  # an ignore area: WKB polygon in lon/lat, its weight in each loss, whether its edge fades
 
 
 class AreaRow(TypedDict):
@@ -119,7 +121,10 @@ def _label_columns(ds: HFDataset, rows: Iterable[int]) -> LabelColumns:
 
 
 def _load(cfg: Config, source: str, split: str, revision: str | None) -> HFDataset:
-    ds: HFDataset = load_dataset(source, split=split, revision=revision, cache_dir=str(cfg.work / "hf"))
+    # the files of the split by their names, as pipeline.layout names them: the dataset card's `configs` may lack a split whose files are there (the v1.1 card has no test split)
+    ds: HFDataset = load_dataset(
+        source, data_files={split: f"tiles/{split}-*.parquet"}, split=split, revision=revision, cache_dir=str(cfg.work / "hf")
+    )
     return ds.cast_column("image", Image(decode=False))  # pyright: ignore[reportUnknownMemberType]  # datasets' feature union is partly untyped
 
 
@@ -149,7 +154,9 @@ def load_ignore(cfg: Config) -> dict[Key, list[Area]] | None:
             return None
     else:
         try:
-            path = Path(hf_hub_download(cfg.dataset, IGNORE_FILE, repo_type="dataset", revision=cfg.revision, cache_dir=str(cfg.work / "hf")))
+            path = Path(
+                hf_hub_download(cfg.dataset, IGNORE_FILE, repo_type="dataset", revision=cfg.revision, cache_dir=str(cfg.work / "hf"))
+            )
         except EntryNotFoundError:
             return None
     table = pq.read_table(path)
@@ -214,7 +221,9 @@ class Context:
 class Sample(NamedTuple):
     image: NDArray[np.uint8]  # (S, S, 3)
     targets: NDArray[np.uint8]  # (4, S, S)
-    valid: NDArray[np.float32]  # (3, S, S), each pixel's share of the interior, border and vector loss: 1 where the window sees a tile, less in an ignore area, 0 elsewhere
+    valid: NDArray[
+        np.float32
+    ]  # (3, S, S), each pixel's share of the interior, border and vector loss: 1 where the window sees a tile, less in an ignore area, 0 elsewhere
     weights: NDArray[np.float32]  # (3,) the project's loss weights
     sharp: bool  # whether the image is from the context
 
@@ -323,7 +332,9 @@ def load_windowed(cfg: Config, split: str) -> WindowedTiles:
     """The split for training (only `recipe.TRAIN_SPLIT`: the validation and test splits are never trained on): windows of cfg.shift, cfg.min_side, cfg.max_side and cfg.max_angle, with the loss weights of
     the project weights of the dataset's manifest and the sharp images of cfg.context, when it is given."""
     if split != recipe.TRAIN_SPLIT:
-        raise ValueError(f"only the {recipe.TRAIN_SPLIT!r} split is trained on, not {split!r}: validation and test are what the models are measured on")
+        raise ValueError(
+            f"only the {recipe.TRAIN_SPLIT!r} split is trained on, not {split!r}: validation and test are what the models are measured on"
+        )
     ds = _load(cfg, cfg.dataset, split, cfg.revision)
     weights = load_project_weights(cfg)
     context = (

@@ -175,7 +175,7 @@ def dataset_with_two_projects(tmp_path: Path) -> Dataset:
     from pipeline.layout import open_dataset
 
     rows: list[tuple[int, int, int, bytes, list[StoredLabel]]] = [(1, 10, 20, solid((9, 9, 9)), []), (1, 11, 20, solid((9, 9, 9)), []), (2, 30, 40, solid((9, 9, 9)), [])]
-    write_tiles(tmp_path / "ds" / "tiles", "train", rows)
+    write_tiles(tmp_path / "ds", "train", rows)
     manifest = {
         "format": 2,
         "dataset": {"version": 1, "label": "t", "repo": "r", "revision": None, "commit": None, "tiles": 3},
