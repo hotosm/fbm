@@ -1,5 +1,5 @@
 """The counts that the metrics of a prediction set are made of, per tile, against the labels of a benchmark: `models/<id>/tile_scores/<benchmark>.parquet` of the metrics
-repo, and `results/<benchmark>.json` made of them: for every slice of the benchmark each metric of `schema.json` with its 95% interval.
+repo, and `results/<benchmark>.json` made of them: for every slice of the benchmark each metric of `schema.json` with its 80% interval.
 
 Only the inner part of the tile is scored: production runs the model on strided windows, where what is near a window's edge is covered by the next window, so
 the pixel counts leave a frame of `MARGIN` px out, and a label that is not completely inside the tile minus that frame is not scored, nor is the polygon matched to it (the
@@ -335,7 +335,7 @@ def describe(report: ScoreReport) -> str:
 # ---------------------------------------------------------------- the results
 
 RESAMPLES = 1000
-LEVEL = 0.95
+LEVEL = 0.80  # the share of the draws an interval holds: 80%, as the benchmark shows it
 SEED = 0
 DIGITS = 4
 FORMAT = 1
