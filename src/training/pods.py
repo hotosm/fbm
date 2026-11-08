@@ -13,6 +13,8 @@ from training.runpod import POD_ENV, Box, Log, Pod, RunPod, log, pod_of
 
 SSH_PORT = "22"
 PORT_WAIT = 36  # looks (10 s apart) for the ssh port of a new pod: the image is pulled first, and some hosts never finish
+CAPACITY_TRIES = 20  # asks for an instance this many times when there is none ...
+CAPACITY_WAIT = 180  # ... this many seconds apart
 SSH_WAIT = 60  # tries (10 s apart) to get a shell on a pod that has a port
 EXIT_MARK = b"@@EXIT:"
 
@@ -159,7 +161,17 @@ class RunPodCloud:
         return status, reply
 
     def _start_pod(self) -> Pod:
-        """A pod with an ssh port; one that gets none in 6 min is deleted and the next cloud tried."""
+        """A pod with an ssh port. When no cloud has an instance of these GPUs, it waits and asks again: the community cloud is often out of the cheap ones for a while."""
+        for tried in range(1, CAPACITY_TRIES + 1):
+            pod = self._try_clouds()
+            if pod is not None:
+                return pod
+            self.say(f"no instance of these GPUs now: asking again in {CAPACITY_WAIT} s ({tried} of {CAPACITY_TRIES})")
+            time.sleep(CAPACITY_WAIT)
+        raise RuntimeError(f"no pod with an ssh port could be started in {CAPACITY_TRIES * CAPACITY_WAIT / 60:.0f} min")
+
+    def _try_clouds(self) -> Pod | None:
+        """A pod with an ssh port from the first cloud that has an instance (one that gets none in 6 min is deleted and the next cloud tried); None when none has."""
         for cloud in self.spec.clouds:
             status, reply = self._create(cloud)
             if status not in (200, 201) or not isinstance(reply, dict):
@@ -182,7 +194,7 @@ class RunPodCloud:
             self.say(f"  pod {pod['id']} got no ssh port in 6 min, replacing it")
             self.timeline.mark("pod_replaced", pod=pod["id"])
             self.runpod.request("DELETE", f"/pods/{pod['id']}")
-        raise RuntimeError("no pod with an ssh port could be started")
+        return None
 
     def _connect(self, pod: Pod) -> tuple[Box, str]:
         """Ssh into the pod, check its driver, set its self-delete timer, make sure uv is there; the box and the GPU's name."""
