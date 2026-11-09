@@ -11,6 +11,7 @@ from numpy.typing import NDArray
 from pipeline.tile import tile_id
 from predictions.score import (
     TILE_COUNTS,
+    Baseline,
     Benchmark,
     Json,
     load_benchmark,
@@ -93,9 +94,15 @@ def make(tmp_path: Path, projects: list[int], per_project: int = 3) -> tuple[Ben
     return benchmark, random_counts(len(projects) * per_project)
 
 
-def run(benchmark: Benchmark, counts: NDArray[np.float64], tmp_path: Path) -> dict[str, Json]:
+def run(benchmark: Benchmark, counts: NDArray[np.float64], tmp_path: Path, baseline: NDArray[np.float64] | None = None) -> dict[str, Json]:
     return results(
-        benchmark, load_schema(tmp_path / "schema.json"), counts, scorer="abc", scored_at="2026-11-07", settings={"footprint_interior": 0.5}
+        benchmark,
+        load_schema(tmp_path / "schema.json"),
+        counts,
+        Baseline("base", baseline),
+        scorer="abc",
+        scored_at="2026-11-07",
+        settings={"footprint_interior": 0.5},
     )
 
 
@@ -230,3 +237,63 @@ def test_the_scorer_commit_is_refused_when_the_tree_is_dirty(tmp_path: Path) -> 
     code.write_text("a = 2\n")
     with pytest.raises(SystemExit, match="uncommitted"):
         scorer_commit(code)
+
+
+def versus(out: dict[str, Json], slice_key: str, name: str = "pq") -> dict[str, Json]:
+    return obj(metric(out, slice_key, name)["vs_baseline"])
+
+
+def test_the_baseline_has_nothing_to_compare_with_and_says_who_it_is(tmp_path: Path) -> None:
+    benchmark, counts = make(tmp_path, [1, 2, 3, 4])
+    out = run(benchmark, counts, tmp_path)
+    assert metric(out, "all", "pq")["vs_baseline"] is None and obj(out["method"])["baseline"] == "base"
+
+
+def test_a_model_is_zero_away_from_itself_and_a_scaled_copy_is_too(tmp_path: Path) -> None:
+    benchmark, counts = make(tmp_path, list(range(1, 11)))
+    for same in (counts, counts * 3):
+        gap = versus(run(benchmark, counts, tmp_path, baseline=same), "all")
+        assert gap["value"] == gap["low"] == gap["high"] == 0.0
+
+
+def test_the_gap_to_the_baseline_is_the_difference_of_the_values_and_much_narrower_than_either_interval(tmp_path: Path) -> None:
+    benchmark, base = make(tmp_path, list(range(1, 41)), per_project=4)
+    rng = np.random.default_rng(3)
+    better = base.copy()
+    better[:, TILE_COUNTS.index("tp")] += rng.integers(0, 2, len(base))  # a few more matches on some tiles: a slightly better model
+    better[:, TILE_COUNTS.index("sum_iou")] += better[:, TILE_COUNTS.index("tp")] - base[:, TILE_COUNTS.index("tp")]
+    out = run(benchmark, better, tmp_path, baseline=base)
+    mine, theirs = metric(out, "all", "pq"), metric(run(benchmark, base, tmp_path), "all", "pq")
+    gap = versus(out, "all")
+    assert isinstance(gap["value"], float) and isinstance(mine["value"], float) and isinstance(theirs["value"], float)
+    assert gap["value"] == pytest.approx(mine["value"] - theirs["value"], abs=2e-4)
+    assert (
+        isinstance(gap["low"], float)
+        and isinstance(gap["high"], float)
+        and isinstance(mine["low"], float)
+        and isinstance(mine["high"], float)
+    )
+    assert gap["value"] > 0 and gap["high"] - gap["low"] < (mine["high"] - mine["low"]) / 2
+
+
+def test_the_intervals_of_the_model_itself_do_not_depend_on_the_baseline(tmp_path: Path) -> None:
+    benchmark, counts = make(tmp_path, list(range(1, 21)))
+    alone = run(benchmark, counts, tmp_path)
+    compared = run(benchmark, counts, tmp_path, baseline=random_counts(len(counts), seed=9))
+    for name in ("pq", "sq", "rq"):
+        a, b = metric(alone, "all", name), metric(compared, "all", name)
+        assert (a["value"], a["low"], a["high"]) == (b["value"], b["low"], b["high"])
+
+
+def test_held_out_is_a_slice_of_the_benchmark_when_it_names_it(tmp_path: Path) -> None:
+    write_repo(tmp_path, [1, 2, 3, 4], 2)
+    path = tmp_path / "benchmarks" / "b" / "tiles.parquet"
+    table = pq.read_table(path).to_pydict()
+    table["held_out"] = ["no" if split == "train" else "yes" for split in table["split"]]
+    pq.write_table(pa.table(table), path)
+    meta = json.loads((path.parent / "benchmark.json").read_text())
+    meta["slice_by"].append({"attribute": "held_out", "label": "Held out"})
+    (path.parent / "benchmark.json").write_text(json.dumps(meta))
+    benchmark = load_benchmark(path.parent)
+    out = run(benchmark, random_counts(8), tmp_path)
+    assert {"held_out=yes", "held_out=no"} <= set(obj(out["slices"])) and obj(obj(out["slices"])["held_out=yes"])["projects"] == 2

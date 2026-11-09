@@ -7,7 +7,7 @@
 
     HOT_MODEL=<name> HOT_SCORER=<commit> uv run score_worker.py out
 
-The benchmark is the dataset version the model was trained on, with all its tiles and projects, sliced by split and country (`predictions.score.write_benchmark`). The tar holds
+The benchmark is the dataset version the model was trained on, with all its tiles and projects, sliced by split, country and held out (validation and test together) (`predictions.score.write_benchmark`). The tar holds
 `schema.json`, `benchmarks/<revision>/` and `models/<name>/{tile_scores,results}/<revision>`, ready to be copied into a clone of the metrics repo. The model's name and the commit of
 this code come from the launcher, which knows them; the polygons' watershed settings from the prediction files.
 """
@@ -24,6 +24,7 @@ from pipeline.layout import open_dataset
 from predictions.format import SCHEMA_FILE
 from predictions.score import (
     Labels,
+    baseline_for,
     load_benchmark,
     load_schema,
     polygon_settings,
@@ -48,7 +49,10 @@ def main() -> None:
     root.mkdir()
     shutil.copy(SCHEMA_FILE, root / "schema.json")
     write_benchmark(
-        dataset, root / "benchmarks" / revision, f"Lund AI Society {revision}", f"Dataset {revision}, sliced by split and country."
+        dataset,
+        root / "benchmarks" / revision,
+        f"Lund AI Society {revision}",
+        f"Dataset {revision}, sliced by split, country and held out (validation and test together).",
     )
     benchmark, strided = load_benchmark(root / "benchmarks" / revision), out / "predictions" / "strided"
     report = score_set(strided, Labels(dataset), benchmark, model, int(config["procs"]))
@@ -56,6 +60,7 @@ def main() -> None:
         benchmark,
         load_schema(root / "schema.json"),
         tile_counts(benchmark, report.file),
+        baseline_for(benchmark, model),
         scorer=scorer,
         scored_at=date.today().isoformat(),
         settings=polygon_settings(strided),

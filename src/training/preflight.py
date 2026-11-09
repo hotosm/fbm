@@ -8,6 +8,7 @@ import urllib.request
 from collections.abc import Sequence
 from pathlib import Path
 
+from predictions.format import BASELINE, METRICS_REPO
 from training import publish
 from training.hot_worker import recipe
 from training.hot_worker.config import ENCODER
@@ -95,6 +96,18 @@ def check_layout(token: str, dataset: str, revision: str, say: Log) -> None:
         say(f"HF: couldn't pre-check columns/splits ({type(error).__name__}); the worker will check after the download")
 
 
+def check_baseline(token: str, revision: str, say: Log) -> None:
+    """The results of a model are compared with the baseline, whose tile scores on the benchmark of the dataset version have to be in the metrics repo: checked before a GPU is rented, not after the training."""
+    url = f"https://huggingface.co/datasets/{METRICS_REPO}/resolve/main/models/{BASELINE}/tile_scores/{revision}.parquet"
+    try:
+        hf_get(url, token, "HEAD")
+    except urllib.error.HTTPError as error:
+        raise fail(
+            f"the baseline {BASELINE} has no scores on the benchmark {revision} in {METRICS_REPO} ({error.code}): ship it on {revision} first"
+        ) from error
+    say(f"HF: the baseline {BASELINE} has scores on {revision}")
+
+
 def check_hf(dataset: str, token: str, revision: str, context: str | None, name: str, say: Log = log) -> tuple[str, str | None]:
     """The token (and that it may write to what a run writes to), the datasets, the licence and the name, before anything is billed; the dataset's and the context's commits."""
     publish.check_write_access(token)  # first: a run that cannot upload its model, scores and predictions at the end is wasted
@@ -120,4 +133,5 @@ def check_hf(dataset: str, token: str, revision: str, context: str | None, name:
     else:
         raise fail(f"{publish.MODEL_REPO} already has a model called {name}")
     check_layout(token, dataset, revision, say)
+    check_baseline(token, revision, say)
     return shas[dataset], ",".join(shas[s] for s in hub[1:]) or None

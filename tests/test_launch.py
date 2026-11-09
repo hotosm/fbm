@@ -49,3 +49,24 @@ def test_the_expected_speed_is_the_median_of_earlier_runs_else_the_table_for_the
         )
         == 229
     )
+
+
+def test_a_run_is_refused_before_it_is_billed_when_the_baseline_has_no_scores_on_the_benchmark(monkeypatch: pytest.MonkeyPatch) -> None:
+    import urllib.error
+
+    from training import preflight
+
+    def missing(url: str, token: str | None, method: str = "GET") -> tuple[int, bytes]:
+        raise urllib.error.HTTPError(url, 404, "not found", None, None)  # pyright: ignore[reportArgumentType]  # the headers are not read
+
+    lines: list[str] = []
+    monkeypatch.setattr(preflight, "hf_get", missing)
+    with pytest.raises(SystemExit, match="ship it on v9.9 first"):
+        preflight.check_baseline("token", "v9.9", lines.append)
+
+    def found(url: str, token: str | None, method: str = "GET") -> tuple[int, bytes]:
+        return 200, b""
+
+    monkeypatch.setattr(preflight, "hf_get", found)
+    preflight.check_baseline("token", "v1.1", lines.append)
+    assert lines == ["HF: the baseline v1.0-a has scores on v1.1"]

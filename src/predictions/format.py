@@ -28,8 +28,21 @@ SIZE = 256  # px per side of a stored channel
 LEVELS = 16
 BITS = 4  # ceil(log2(LEVELS))
 CELL = SIZE * SIZE * BITS // 8
-CHANNELS = ("mask", "boundary", "contact", "vector_x", "vector_y", "distance")  # every channel a model can store; a vector is stored as (v + 1) / 2
-SCHEMA_FILE = Path(__file__).parent / "schema.json"  # the metric registry of the metrics repo: THIS copy is the one, the metrics repo's is made from it and has to be the same
+CHANNELS = (
+    "mask",
+    "boundary",
+    "contact",
+    "vector_x",
+    "vector_y",
+    "distance",
+)  # every channel a model can store; a vector is stored as (v + 1) / 2
+METRICS_REPO = (
+    "LundAISociety/hot-metrics"  # the scores of every model on every benchmark: schema.json, benchmarks/<dataset version>/, models/<name>/
+)
+BASELINE = "v1.0-a"  # the model every model's results are compared with: each metric is also given as the model's minus the baseline's
+SCHEMA_FILE = (
+    Path(__file__).parent / "schema.json"
+)  # the metric registry of the metrics repo: THIS copy is the one, the metrics repo's is made from it and has to be the same
 PART = 2000  # rows per part file, a multiple of ROW_GROUP
 ROW_GROUP = 1000
 PAGE_BYTES = 256 * 1024
@@ -76,7 +89,11 @@ def channel_table(keys: Mapping[str, pa.Array[Any] | pa.ChunkedArray[Any]], leve
     return pa.table(cols)
 
 
-def polygon_table(keys: Mapping[str, pa.Array[Any] | pa.ChunkedArray[Any]], tile_xy: NDArray[np.integer], instances: Iterable[Iterable[tuple[int, bytes, float, bool]]]) -> pa.Table:
+def polygon_table(
+    keys: Mapping[str, pa.Array[Any] | pa.ChunkedArray[Any]],
+    tile_xy: NDArray[np.integer],
+    instances: Iterable[Iterable[tuple[int, bytes, float, bool]]],
+) -> pa.Table:
     """Rows for `polygons.parquet`: `instances[i]` are the (id, wkb, score, is_clipped) of tile i; `tile_xy` is (N, 2)."""
     cols = {**keys, "tile_x": pa.array(tile_xy[:, 0].astype(np.int32)), "tile_y": pa.array(tile_xy[:, 1].astype(np.int32))}
     cols["instances"] = pa.array([[dict(zip(INSTANCE.names, row)) for row in tile] for tile in instances], pa.list_(INSTANCE))
@@ -92,7 +109,13 @@ class WriteOptions(TypedDict):
 
 
 def write_options(columns: Iterable[str]) -> WriteOptions:
-    return WriteOptions(compression="snappy", write_page_index=True, data_page_size=PAGE_BYTES, write_batch_size=16, use_dictionary=[c for c in _DICTIONARY_COLUMNS if c in columns])
+    return WriteOptions(
+        compression="snappy",
+        write_page_index=True,
+        data_page_size=PAGE_BYTES,
+        write_batch_size=16,
+        use_dictionary=[c for c in _DICTIONARY_COLUMNS if c in columns],
+    )
 
 
 class Parts:

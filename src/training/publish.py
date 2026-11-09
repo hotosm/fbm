@@ -22,14 +22,12 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
+from predictions.format import METRICS_REPO
 from training.hot_worker import recipe
 
 type Json = None | bool | int | float | str | list[Json] | dict[str, Json]
 
 MODEL_REPO = "LundAISociety/hot-models"
-METRICS_REPO = (
-    "LundAISociety/hot-metrics"  # the scores of every model on every benchmark: schema.json, benchmarks/<dataset version>/, models/<name>/
-)
 PREDICTIONS_REPO = "LundAISociety/hot-building-predictions"  # where the pod puts the strided predictions of a model (upload_worker.py), under predictions/<name>/
 TREE = f"https://huggingface.co/{MODEL_REPO}/tree/main"
 TABLE_HEADER = "| model | category | released | what it is |"
