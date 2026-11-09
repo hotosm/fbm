@@ -179,7 +179,10 @@ class Shipper:
         ).exists():  # a benchmark is never changed: the hub's has the same tiles, and the first model uploads it only when the hub has none
             shutil.copy(SCHEMA_FILE, metrics / "schema.json")
             write_benchmark(
-                self.dataset, self.benchmark, f"Lund AI Society {self.revision}", f"Dataset {self.revision}, sliced by split, country and held out."
+                self.dataset,
+                self.benchmark,
+                f"Lund AI Society {self.revision}",
+                f"Dataset {self.revision}, sliced by split (with held-out: validation and test together) and country.",
             )
 
     def tuned(self, source: Source, work: Path) -> dict[str, float]:

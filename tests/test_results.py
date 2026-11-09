@@ -285,15 +285,27 @@ def test_the_intervals_of_the_model_itself_do_not_depend_on_the_baseline(tmp_pat
         assert (a["value"], a["low"], a["high"]) == (b["value"], b["low"], b["high"])
 
 
-def test_held_out_is_a_slice_of_the_benchmark_when_it_names_it(tmp_path: Path) -> None:
-    write_repo(tmp_path, [1, 2, 3, 4], 2)
-    path = tmp_path / "benchmarks" / "b" / "tiles.parquet"
-    table = pq.read_table(path).to_pydict()
-    table["held_out"] = ["no" if split == "train" else "yes" for split in table["split"]]
-    pq.write_table(pa.table(table), path)
-    meta = json.loads((path.parent / "benchmark.json").read_text())
-    meta["slice_by"].append({"attribute": "held_out", "label": "Held out"})
-    (path.parent / "benchmark.json").write_text(json.dumps(meta))
-    benchmark = load_benchmark(path.parent)
+def with_groups(folder: Path, groups: dict[str, list[str]]) -> Benchmark:
+    meta = json.loads((folder / "benchmark.json").read_text())
+    meta["slice_by"][0]["groups"] = groups
+    (folder / "benchmark.json").write_text(json.dumps(meta))
+    return load_benchmark(folder)
+
+
+def test_a_group_of_values_is_a_slice_of_its_own_next_to_the_values(tmp_path: Path) -> None:
+    write_repo(tmp_path, [1, 2, 3, 4], 2, split={1: "validation", 2: "train", 3: "test", 4: "train"})
+    benchmark = with_groups(tmp_path / "benchmarks" / "b", {"held-out": ["validation", "test"]})
     out = run(benchmark, random_counts(8), tmp_path)
-    assert {"held_out=yes", "held_out=no"} <= set(obj(out["slices"])) and obj(obj(out["slices"])["held_out=yes"])["projects"] == 2
+    slices = obj(out["slices"])
+    assert list(slices) == ["all", "split=test", "split=train", "split=validation", "split=held-out"]
+    assert obj(slices["split=held-out"])["projects"] == 2 and obj(slices["split=held-out"])["tiles"] == 4
+    assert obj(slices["split=train"])["projects"] == 2
+
+
+def test_a_group_has_to_be_values_of_the_attribute_under_a_name_that_is_none_of_them(tmp_path: Path) -> None:
+    write_repo(tmp_path, [1, 2], 2, split={1: "validation", 2: "train"})
+    folder = tmp_path / "benchmarks" / "b"
+    bad_groups: list[dict[str, list[str]]] = [{"validation": ["validation", "train"]}, {"held-out": ["test"]}, {"held-out": []}]
+    for bad in bad_groups:
+        with pytest.raises(SystemExit, match="held-out|validation"):
+            with_groups(folder, bad)

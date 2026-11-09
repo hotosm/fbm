@@ -22,7 +22,7 @@ import multiprocessing as mp
 import subprocess
 import time
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from multiprocessing.pool import Pool
 from pathlib import Path
@@ -177,6 +177,9 @@ class Benchmark:
     tile_ids: list[str]
     projects: NDArray[np.int64]  # project_id of each tile
     attributes: Mapping[str, NDArray[np.str_]]  # what to slice by: the value of each tile
+    groups: Mapping[str, Mapping[str, tuple[str, ...]]] = field(
+        default_factory=dict
+    )  # of an attribute: slices that are several of its values together ("held-out": validation and test)
 
     @property
     def root(self) -> Path:
@@ -184,9 +187,13 @@ class Benchmark:
         return self.folder.parent.parent
 
 
+HELD_OUT = "held-out"  # the name of the slice of the splits that are not trained on
+NOT_TRAINED = ("validation", "test")
+
+
 def write_benchmark(dataset: Dataset, folder: Path, name: str, description: str) -> None:
-    """benchmarks/<id>/ of the metrics repo for a dataset version: every tile of it, whatever its split, with the split, the country and whether the split is held out (validation and test together) of its
-    project to slice by. The id is the folder's name."""
+    """benchmarks/<id>/ of the metrics repo for a dataset version: every tile of it, whatever its split, with the split and the country of its
+    project to slice by. The splits that are not trained on, validation and test, are also a slice together: `split=held-out`. The id is the folder's name."""
     keys = pa.concat_tables(
         [
             pq.read_table(dataset.file(f["path"]), columns=list(KEY)).append_column("split", pa.array([f["split"]] * f["rows"]))
@@ -197,6 +204,7 @@ def write_benchmark(dataset: Dataset, folder: Path, name: str, description: str)
     projects, xs, ys = keys["project_id"].to_pylist(), keys["tile_x"].to_pylist(), keys["tile_y"].to_pylist()
     countries = {int(k): str(v["country"]) for k, v in dataset.manifest["projects"].items()}
     folder.mkdir(parents=True, exist_ok=True)
+    held = [split for split in NOT_TRAINED if split in set(keys["split"].to_pylist())]
     meta = {
         "format": FORMAT,
         "id": folder.name,
@@ -204,9 +212,8 @@ def write_benchmark(dataset: Dataset, folder: Path, name: str, description: str)
         "description": description,
         "dataset": {"repo": str(dataset.manifest["dataset"]["repo"]), "revision": str(dataset.manifest["dataset"]["revision"])},
         "slice_by": [
-            {"attribute": "split", "label": "Split"},
+            {"attribute": "split", "label": "Split", **({"groups": {HELD_OUT: held}} if held else {})},
             {"attribute": "country", "label": "Country"},
-            {"attribute": "held_out", "label": "Held out"},
         ],
     }
     (folder / "benchmark.json").write_text(json.dumps(meta, indent=1) + "\n")
@@ -217,7 +224,6 @@ def write_benchmark(dataset: Dataset, folder: Path, name: str, description: str)
         "tile_y": pa.array(ys, pa.int32()),
         "split": keys["split"].to_pylist(),
         "country": [countries[p] for p in projects],
-        "held_out": ["no" if split == "train" else "yes" for split in keys["split"].to_pylist()],  # validation and test are not trained on
     }
     pq.write_table(pa.table(table), folder / "tiles.parquet")
 
@@ -233,9 +239,26 @@ def load_benchmark(folder: Path) -> Benchmark:
     for name, values in attributes.items():  # a project is in one slice as a whole: its tiles are resampled as one unit
         if any(len(set(values[projects == p].tolist())) > 1 for p in np.unique(projects).tolist()):
             raise SystemExit(f"{folder}: {name} has projects with more than one value; slices have to be of whole projects")
+    groups = {
+        str(s["attribute"]): {str(g): tuple(str(v) for v in values) for g, values in s.get("groups", {}).items()} for s in meta["slice_by"]
+    }
+    for name, named in groups.items():
+        known = set(attributes[name].tolist())
+        for group, values in named.items():
+            if group in known or not values or not set(values) <= known:
+                raise SystemExit(
+                    f"{folder}: the group {name}={group} has to be several values of {name} ({sorted(known)}) under a name that is none of them"
+                )
     keys = list(zip(tiles["project_id"], tiles["tile_x"], tiles["tile_y"], strict=True))
     return Benchmark(
-        folder, meta["id"], f"hub:{meta['dataset']['repo']}@{meta['dataset']['revision']}", keys, tiles["tile_id"], projects, attributes
+        folder,
+        meta["id"],
+        f"hub:{meta['dataset']['repo']}@{meta['dataset']['revision']}",
+        keys,
+        tiles["tile_id"],
+        projects,
+        attributes,
+        groups,
     )
 
 
@@ -515,6 +538,9 @@ def results(
     for name, values in benchmark.attributes.items():
         by_project = {int(p): str(values[tiles_of[int(p)][0]]) for p in ids}
         slices |= {f"{name}={v}": np.array([by_project[int(p)] == v for p in ids]) for v in sorted(set(by_project.values()))}
+        slices |= {
+            f"{name}={g}": np.array([by_project[int(p)] in members for p in ids]) for g, members in benchmark.groups.get(name, {}).items()
+        }
     out: dict[str, Json] = {}
     for key, member in slices.items():
         units = np.flatnonzero(member)

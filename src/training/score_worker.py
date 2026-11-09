@@ -7,7 +7,7 @@
 
     HOT_MODEL=<name> HOT_SCORER=<commit> uv run score_worker.py out
 
-The benchmark is the dataset version the model was trained on, with all its tiles and projects, sliced by split, country and held out (validation and test together) (`predictions.score.write_benchmark`). The tar holds
+The benchmark is the dataset version the model was trained on, with all its tiles and projects, sliced by split (with held-out: validation and test together) and country (`predictions.score.write_benchmark`). The tar holds
 `schema.json`, `benchmarks/<revision>/` and `models/<name>/{tile_scores,results}/<revision>`, ready to be copied into a clone of the metrics repo. The model's name and the commit of
 this code come from the launcher, which knows them; the polygons' watershed settings from the prediction files.
 """
@@ -52,7 +52,7 @@ def main() -> None:
         dataset,
         root / "benchmarks" / revision,
         f"Lund AI Society {revision}",
-        f"Dataset {revision}, sliced by split, country and held out (validation and test together).",
+        f"Dataset {revision}, sliced by split (with held-out: validation and test together) and country.",
     )
     benchmark, strided = load_benchmark(root / "benchmarks" / revision), out / "predictions" / "strided"
     report = score_set(strided, Labels(dataset), benchmark, model, int(config["procs"]))
