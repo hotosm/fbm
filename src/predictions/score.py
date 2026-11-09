@@ -1,5 +1,5 @@
 """The counts that the metrics of a prediction set are made of, per tile, against the labels of a benchmark: `models/<id>/tile_scores/<benchmark>.parquet` of the metrics
-repo, and `results/<benchmark>.json` made of them: for every slice of the benchmark each metric of `schema.json` with its 80% interval.
+repo, and `results/<benchmark>.json` made of them: for every slice of the benchmark each metric of `schema.json` with its 80% interval, which is that of the difference to the baseline's.
 
 Only the inner part of the tile is scored: production runs the model on strided windows, where what is near a window's edge is covered by the next window, so
 the pixel counts leave a frame of `MARGIN` px out, and a label that is not completely inside the tile minus that frame is not scored, nor is the polygon matched to it (the
@@ -177,9 +177,8 @@ class Benchmark:
     tile_ids: list[str]
     projects: NDArray[np.int64]  # project_id of each tile
     attributes: Mapping[str, NDArray[np.str_]]  # what to slice by: the value of each tile
-    groups: Mapping[str, Mapping[str, tuple[str, ...]]] = field(
-        default_factory=dict
-    )  # of an attribute: slices that are several of its values together ("held-out": validation and test)
+    # of an attribute: slices that are several of its values together ("held-out": validation and test)
+    groups: Mapping[str, Mapping[str, tuple[str, ...]]] = field(default_factory=lambda: dict[str, Mapping[str, tuple[str, ...]]]())
 
     @property
     def root(self) -> Path:
@@ -456,22 +455,14 @@ def tile_counts(benchmark: Benchmark, scores: Path) -> NDArray[np.float64]:
     return np.array([[table[c][i] for c in TILE_COUNTS] for i in order], np.float64).reshape(len(order), len(TILE_COUNTS))
 
 
-@dataclass(frozen=True)
-class Baseline:
-    """The model the results are compared with: its tile counts on the benchmark, in the order of the benchmark's tiles. `counts` is None in the baseline's own results, which have nothing to compare with."""
-
-    name: str
-    counts: NDArray[np.float64] | None
-
-
-def baseline_for(benchmark: Benchmark, model_id: str) -> Baseline:
-    """The baseline for the results of `model_id` on `benchmark`: the tile scores of BASELINE from the metrics clone around the benchmark, or from the metrics repo when the clone lacks them.
-    A benchmark the baseline has no scores on cannot be scored for another model: ship the baseline on it first."""
+def baseline_counts(benchmark: Benchmark, model_id: str) -> NDArray[np.float64] | None:
+    """The tile counts of the baseline on `benchmark`, which the results of `model_id` are compared with: from the metrics clone around the benchmark, or from the metrics repo when the clone lacks
+    them. None for the baseline itself, which is zero away from itself. A benchmark the baseline has no scores on cannot be scored for another model: ship the baseline on it first."""
     if model_id == BASELINE:
-        return Baseline(BASELINE, None)
+        return None
     local = benchmark.root / "models" / BASELINE / "tile_scores" / f"{benchmark.id}.parquet"
     if local.exists():
-        return Baseline(BASELINE, tile_counts(benchmark, local))
+        return tile_counts(benchmark, local)
     from predictions.models._common import hf_hub_download
 
     try:
@@ -480,7 +471,7 @@ def baseline_for(benchmark: Benchmark, model_id: str) -> Baseline:
         raise SystemExit(
             f"the baseline {BASELINE} has no scores on the benchmark {benchmark.id} in {METRICS_REPO}: ship it on this benchmark first ({error})"
         ) from error
-    return Baseline(BASELINE, tile_counts(benchmark, path))
+    return tile_counts(benchmark, path)
 
 
 class _Side(NamedTuple):
@@ -516,24 +507,24 @@ def results(
     benchmark: Benchmark,
     schema: Schema,
     counts: NDArray[np.float64],
-    baseline: Baseline,
+    baseline: NDArray[np.float64] | None,
     *,
     scorer: str,
     scored_at: str,
     settings: Mapping[str, float] | None,
 ) -> dict[str, Json]:
-    """results/<benchmark>.json. For every slice (`all`, and `attribute=value` for every value of every attribute) each metric is the mean of the metric of its projects, a project
-    counting by the square root of its labels (tp + fn), so that a large project does not outweigh the rest. The interval resamples the projects of the slice with replacement and then the
-    tiles inside each drawn project, RESAMPLES times, and takes the central LEVEL of the means. With few projects a resample can only pick a few different sets of them, so the interval is rough: the
-    slice says how many projects it has.
+    """results/<benchmark>.json. For every slice (`all`, `attribute=value` for every value of every attribute, and `attribute=group` for every group of values) each metric is the mean of the metric of
+    its projects, a project counting by the square root of its labels (tp + fn), so that a large project does not outweigh the rest.
 
-    `vs_baseline` is the metric minus the baseline's on the same slice, with the interval of that difference taken over the same draws: the difficulty of the projects, which the models share, then
-    cancels, and the interval is much narrower than the two of them. It is None in the baseline's own results. The draws depend only on the benchmark's tiles, so every model on it is resampled alike.
-    `counts` is (tiles, counts) in the order of the benchmark's tiles."""
+    The interval is that of the model's DIFFERENCE to the baseline, added to the baseline's own score. The projects of the slice are resampled with replacement and then the tiles inside each drawn
+    project, RESAMPLES times, for the model and the baseline alike, and the central LEVEL of the differences of the means is taken. The difficulty of the projects, which the models share, cancels, so
+    the interval is much narrower than the model's own would be. It says how sure the comparison with the baseline is: it does not include the uncertainty of the baseline's own score, and the
+    baseline's own interval has no width. With few projects a resample can only pick a few different sets of them, so the interval is rough: the slice says how many projects it has. The draws depend
+    only on the benchmark's tiles, so every model on it is resampled alike. `counts` and `baseline` are (tiles, counts) in the order of the benchmark's tiles; no baseline is the baseline's own results."""
     ids = np.unique(benchmark.projects)
     tiles_of = {int(p): np.flatnonzero(benchmark.projects == p) for p in ids}
     mine = _side(ids, tiles_of, counts)
-    theirs = None if baseline.counts is None else _side(ids, tiles_of, baseline.counts)
+    theirs = mine if baseline is None else _side(ids, tiles_of, baseline)
     slices: dict[str, NDArray[np.bool_]] = {"all": np.ones(len(ids), np.bool_)}
     for name, values in benchmark.attributes.items():
         by_project = {int(p): str(values[tiles_of[int(p)][0]]) for p in ids}
@@ -546,23 +537,20 @@ def results(
         units = np.flatnonzero(member)
         entry: dict[str, Json] = {"tiles": int(sum(len(tiles_of[int(ids[u])]) for u in units)), "projects": len(units)}
         value, draws = _slice(schema, mine, ids, units)
-        other = None if theirs is None else _slice(schema, theirs, ids, units)
+        base_value, base_draws = (value, draws) if baseline is None else _slice(schema, theirs, ids, units)
         for m in schema.metrics:
-            low, high = _bounds(draws[m])
-            versus: Json = None
-            if other is not None:
-                gap_low, gap_high = _bounds(draws[m] - other[1][m])
-                versus = {"value": _round(value[m] - other[0][m]), "low": gap_low, "high": gap_high}
-            entry[m] = {"value": _round(value[m]), "low": low, "high": high, "vs_baseline": versus}
+            low, high = _bounds(draws[m] - base_draws[m], base_value[m])
+            entry[m] = {"value": _round(value[m]), "low": low, "high": high}
         out[key] = entry
     method: dict[str, Json] = {
+        "value": "the metric of the model on the slice",
+        "baseline": BASELINE,
+        "interval": "the interval of the difference to the baseline's metric over the same resamples, added to the baseline's own: how sure the comparison with the baseline is, without the uncertainty of the baseline's own score",
         "weights": "square root of the labels of the project",
-        "resample": "projects, then the tiles of each project",
+        "resample": "projects, then the tiles of each project, for the model and the baseline alike",
         "resamples": RESAMPLES,
         "level": LEVEL,
         "seed": SEED,
-        "baseline": baseline.name,
-        "comparison": "the metric minus the baseline's, on the same slice and the same resamples",
     }
     return {
         "format": FORMAT,
@@ -590,12 +578,12 @@ def _slice_draws(schema: Schema, tile_draws: NDArray[np.float64], weight: NDArra
     return {m: _weighted_mean(v.reshape(RESAMPLES, projects), weight[picked]) for m, v in metrics.items()}
 
 
-def _bounds(draws: NDArray[np.float64]) -> tuple[float | None, float | None]:
-    """The central LEVEL of the draws; None where the metric is undefined in all of them."""
+def _bounds(draws: NDArray[np.float64], shift: float) -> tuple[float | None, float | None]:
+    """The central LEVEL of the draws, moved by `shift`; None where the metric is undefined in all of them."""
     if np.isnan(draws).all():
         return None, None
     tail = (1 - LEVEL) / 2
-    return _round(float(np.nanquantile(draws, tail))), _round(float(np.nanquantile(draws, 1 - tail)))
+    return _round(float(np.nanquantile(draws, tail)) + shift), _round(float(np.nanquantile(draws, 1 - tail)) + shift)
 
 
 def polygon_settings(folder: Path) -> dict[str, float]:
@@ -625,7 +613,7 @@ def score_into(folder: Path, benchmark_folder: Path, model_id: str, workers: int
         check_schema(benchmark.root / "schema.json")
     schema = load_schema(SCHEMA_FILE)
     print(f"scoring {folder.name} on the benchmark {benchmark.id} as {model_id}")
-    baseline = baseline_for(benchmark, model_id)  # before the long part: a benchmark the baseline is not on is refused at once
+    baseline = baseline_counts(benchmark, model_id)  # before the long part: a benchmark the baseline is not on is refused at once
     report = score_set(folder, Labels(open_dataset(benchmark.dataset)), benchmark, model_id, workers)
     print(describe(report))
     content = results(

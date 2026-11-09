@@ -24,7 +24,7 @@ from pipeline.layout import open_dataset
 from predictions.format import SCHEMA_FILE
 from predictions.score import (
     Labels,
-    baseline_for,
+    baseline_counts,
     load_benchmark,
     load_schema,
     polygon_settings,
@@ -60,7 +60,7 @@ def main() -> None:
         benchmark,
         load_schema(root / "schema.json"),
         tile_counts(benchmark, report.file),
-        baseline_for(benchmark, model),
+        baseline_counts(benchmark, model),
         scorer=scorer,
         scored_at=date.today().isoformat(),
         settings=polygon_settings(strided),
