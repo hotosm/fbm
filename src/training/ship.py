@@ -47,6 +47,10 @@ AUTOMATIC_ANNOTATION: DatasetEntry = {  # what the U-Net of nilsho01 was trained
     "commit": "9578e8cbf5ca49ee879d7d28b92f6605e9aa1cc3",
 }
 MANIFEST_TRIES = 6  # to add an entry to a manifest that another queue is changing too
+LEGACY_TAGS = {
+    "v0": "v0.0",
+    "v1": "v0.1",
+}  # how the config.json of the first two models names the dataset: the tags were renamed afterwards
 LEGACY: dict[str, str] = {  # models of the model repo that the code can no longer build, and why
     "v0.4.1-vit320-lite": "its decoder outputs at half size (decoder_out=half), a variant removed from the code",
 }
@@ -111,7 +115,7 @@ class Trained(Source):
         repo = given["repo"] if isinstance(given, dict) else given
         if repo != DATASET_REPO or not isinstance(revision, str) or not revision:
             raise SystemExit(f"{self.name}: config.json does not say which version of {DATASET_REPO} it was trained on")
-        return version_entry(api, revision)
+        return version_entry(api, LEGACY_TAGS.get(revision, revision))
 
 
 class Reference(Source):
