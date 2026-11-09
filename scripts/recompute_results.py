@@ -15,7 +15,7 @@ from pathlib import Path
 from huggingface_hub import snapshot_download  # pyright: ignore[reportUnknownVariableType]  # its `user_agent: dict` is a bare dict
 
 from predictions.format import METRICS_REPO, SCHEMA_FILE
-from predictions.score import baseline_for, load_benchmark, load_schema, results, scorer_commit, tile_counts
+from predictions.score import baseline_counts, load_benchmark, load_schema, results, scorer_commit, tile_counts
 
 
 def main() -> None:
@@ -40,7 +40,7 @@ def main() -> None:
             benchmark,
             schema,
             tile_counts(benchmark, folder / "tile_scores" / f"{args.benchmark}.parquet"),
-            baseline_for(benchmark, folder.name),
+            baseline_counts(benchmark, folder.name),
             scorer=scorer,
             scored_at=date.today().isoformat(),
             settings=settings,

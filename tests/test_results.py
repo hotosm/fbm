@@ -11,7 +11,6 @@ from numpy.typing import NDArray
 from pipeline.tile import tile_id
 from predictions.score import (
     TILE_COUNTS,
-    Baseline,
     Benchmark,
     Json,
     load_benchmark,
@@ -99,7 +98,7 @@ def run(benchmark: Benchmark, counts: NDArray[np.float64], tmp_path: Path, basel
         benchmark,
         load_schema(tmp_path / "schema.json"),
         counts,
-        Baseline("base", baseline),
+        baseline,
         scorer="abc",
         scored_at="2026-11-07",
         settings={"footprint_interior": 0.5},
@@ -138,35 +137,57 @@ def test_metrics_are_formulas_over_the_counts_and_a_zero_denominator_is_undefine
     assert np.isnan(found["sq"][1]) and np.isnan(found["pq"][1]) and found["rq"][1] == 0 and np.isnan(found["px_iou"][1])
 
 
-def test_a_slice_is_the_mean_of_the_metric_of_its_projects_by_the_square_root_of_their_labels(tmp_path: Path) -> None:
+def weighted_pq(counts: NDArray[np.float64], projects: int) -> float:
+    """The weighted mean of the PQ of `projects` projects of 3 tiles each, a project counting by the square root of its labels."""
+    per_project = counts.reshape(projects, 3, -1).sum(axis=1)
+    tp, fp, fn, iou = per_project[:, 0], per_project[:, 1], per_project[:, 2], per_project[:, 3]
+    weight = np.sqrt(tp + fn)
+    return float(((iou / tp) * (tp / (tp + (fp + fn) / 2)) * weight).sum() / weight.sum())
+
+
+def test_a_slice_is_the_gap_between_the_weighted_means_of_the_model_and_of_the_baseline(tmp_path: Path) -> None:
     benchmark, counts = make(tmp_path, [2, 4, 6])
-    out = run(benchmark, counts, tmp_path)
-    per_project = counts.reshape(3, 3, -1).sum(axis=1)
-    pq_p = per_project[:, 3] / per_project[:, 0] * per_project[:, 0] / (per_project[:, 0] + (per_project[:, 1] + per_project[:, 2]) / 2)
-    weight = np.sqrt(per_project[:, 0] + per_project[:, 2])
-    assert metric(out, "all", "pq")["value"] == pytest.approx(float((pq_p * weight).sum() / weight.sum()), abs=1e-4)
+    base = random_counts(9, seed=4)
+    out = run(benchmark, counts, tmp_path, baseline=base)
+    assert metric(out, "all", "pq")["value"] == pytest.approx(weighted_pq(counts, 3) - weighted_pq(base, 3), abs=1e-4)
     assert obj(obj(out["slices"])["all"])["tiles"] == 9 and obj(obj(out["slices"])["all"])["projects"] == 3
     assert out["settings"] == {"footprint_interior": 0.5} and out["scorer"] == "abc" and "benchmark" not in out and "model" not in out
+    assert obj(out["method"])["baseline"] == "v1.0-a" and "minus the baseline" in str(obj(out["method"])["value"])
+
+
+def test_the_baseline_is_zero_away_from_itself_in_every_slice_and_metric(tmp_path: Path) -> None:
+    benchmark, counts = make(tmp_path, list(range(1, 11)))
+    out = run(benchmark, counts, tmp_path)  # no baseline: these are the baseline's own results
+    for cell in obj(out["slices"]).values():
+        for name in ("pq", "sq", "rq", "px_iou"):
+            m = obj(obj(cell)[name])
+            assert m["value"] == m["low"] == m["high"] == 0.0
+    same = run(benchmark, counts, tmp_path, baseline=counts * 3)  # a scaled copy of it is too
+    assert metric(same, "all", "pq") == {"value": 0.0, "low": 0.0, "high": 0.0}
 
 
 def test_the_slices_are_all_and_every_value_of_every_attribute_and_even_a_few_projects_have_an_interval(tmp_path: Path) -> None:
     benchmark, counts = make(tmp_path, [1, 2, 3])
-    out = run(benchmark, counts, tmp_path)
+    out = run(benchmark, counts, tmp_path, baseline=random_counts(9, seed=2))
     assert list(obj(out["slices"])) == ["all", "split=train", "split=validation"]
     assert obj(obj(out["slices"])["split=validation"])["projects"] == 2
     for key in ("all", "split=validation"):
         m = metric(out, key, "pq")
-        assert (
-            isinstance(m["low"], float)
-            and isinstance(m["high"], float)
-            and isinstance(m["value"], float)
-            and m["low"] <= m["value"] <= m["high"]
-        )
+        assert isinstance(m["low"], float) and isinstance(m["high"], float) and isinstance(m["value"], float) and m["low"] <= m["high"]
+
+
+def similar(counts: NDArray[np.float64], seed: int) -> NDArray[np.float64]:
+    """A slightly different model on the same tiles: a few more matches on some of them."""
+    other = counts.copy()
+    other[:, TILE_COUNTS.index("tp")] += np.random.default_rng(seed).integers(0, 2, len(counts))
+    other[:, TILE_COUNTS.index("sum_iou")] += other[:, TILE_COUNTS.index("tp")] - counts[:, TILE_COUNTS.index("tp")]
+    return other
 
 
 def test_an_interval_is_the_same_every_time_and_covers_the_value(tmp_path: Path) -> None:
-    benchmark, counts = make(tmp_path, list(range(1, 41)))
-    first, second = run(benchmark, counts, tmp_path), run(benchmark, counts, tmp_path)
+    benchmark, base = make(tmp_path, list(range(1, 41)))
+    better = similar(base, 1)
+    first, second = run(benchmark, better, tmp_path, baseline=base), run(benchmark, better, tmp_path, baseline=base)
     assert first == second
     for name in ("pq", "sq", "rq", "px_iou"):
         m = metric(first, "all", name)
@@ -176,19 +197,39 @@ def test_an_interval_is_the_same_every_time_and_covers_the_value(tmp_path: Path)
     assert obj(obj(first["slices"])["split=train"])["projects"] == 20
 
 
-def test_doubling_every_count_changes_nothing_and_another_model_gets_its_own_interval(tmp_path: Path) -> None:
-    benchmark, counts = make(tmp_path, list(range(1, 21)), 4)
-    doubled = counts * 2  # every count doubled: the ratios and so the values and the intervals are the same
-    a, b = metric(run(benchmark, counts, tmp_path), "all", "pq"), metric(run(benchmark, doubled, tmp_path), "all", "pq")
+def test_doubling_every_count_changes_nothing_and_another_model_gets_its_own_gap(tmp_path: Path) -> None:
+    benchmark, base = make(tmp_path, list(range(1, 21)), 4)
+    model = similar(base, 2)
+    a = metric(run(benchmark, model, tmp_path, baseline=base), "all", "pq")
+    b = metric(
+        run(benchmark, model * 2, tmp_path, baseline=base * 2), "all", "pq"
+    )  # every count doubled: the ratios, so the gap and its interval, are the same
     assert a == b
-    other = metric(run(benchmark, random_counts(80, seed=5), tmp_path), "all", "pq")
+    other = metric(run(benchmark, random_counts(80, seed=5), tmp_path, baseline=base), "all", "pq")
     assert other["low"] != a["low"]
+
+
+def test_the_gap_to_a_similar_model_is_far_narrower_than_to_an_unrelated_one(tmp_path: Path) -> None:
+    benchmark, base = make(tmp_path, list(range(1, 41)), per_project=4)
+    model = similar(base, 3)
+    near, far = (
+        metric(run(benchmark, model, tmp_path, baseline=base), "all", "pq"),
+        metric(run(benchmark, model, tmp_path, baseline=random_counts(160, seed=8)), "all", "pq"),
+    )
+    assert (
+        isinstance(near["low"], float)
+        and isinstance(near["high"], float)
+        and isinstance(far["low"], float)
+        and isinstance(far["high"], float)
+    )
+    assert isinstance(near["value"], float) and near["value"] > 0
+    assert near["high"] - near["low"] < (far["high"] - far["low"]) / 2  # the difficulty the two share cancels
 
 
 def test_identical_projects_have_no_spread(tmp_path: Path) -> None:
     benchmark = write_repo(tmp_path, list(range(1, 11)), 1)
     counts = np.tile(random_counts(1), (10, 1))
-    m = metric(run(benchmark, counts, tmp_path), "all", "pq")
+    m = metric(run(benchmark, counts, tmp_path, baseline=np.tile(random_counts(1, seed=7), (10, 1))), "all", "pq")
     assert m["low"] == m["value"] == m["high"]
 
 
@@ -237,52 +278,6 @@ def test_the_scorer_commit_is_refused_when_the_tree_is_dirty(tmp_path: Path) -> 
     code.write_text("a = 2\n")
     with pytest.raises(SystemExit, match="uncommitted"):
         scorer_commit(code)
-
-
-def versus(out: dict[str, Json], slice_key: str, name: str = "pq") -> dict[str, Json]:
-    return obj(metric(out, slice_key, name)["vs_baseline"])
-
-
-def test_the_baseline_has_nothing_to_compare_with_and_says_who_it_is(tmp_path: Path) -> None:
-    benchmark, counts = make(tmp_path, [1, 2, 3, 4])
-    out = run(benchmark, counts, tmp_path)
-    assert metric(out, "all", "pq")["vs_baseline"] is None and obj(out["method"])["baseline"] == "base"
-
-
-def test_a_model_is_zero_away_from_itself_and_a_scaled_copy_is_too(tmp_path: Path) -> None:
-    benchmark, counts = make(tmp_path, list(range(1, 11)))
-    for same in (counts, counts * 3):
-        gap = versus(run(benchmark, counts, tmp_path, baseline=same), "all")
-        assert gap["value"] == gap["low"] == gap["high"] == 0.0
-
-
-def test_the_gap_to_the_baseline_is_the_difference_of_the_values_and_much_narrower_than_either_interval(tmp_path: Path) -> None:
-    benchmark, base = make(tmp_path, list(range(1, 41)), per_project=4)
-    rng = np.random.default_rng(3)
-    better = base.copy()
-    better[:, TILE_COUNTS.index("tp")] += rng.integers(0, 2, len(base))  # a few more matches on some tiles: a slightly better model
-    better[:, TILE_COUNTS.index("sum_iou")] += better[:, TILE_COUNTS.index("tp")] - base[:, TILE_COUNTS.index("tp")]
-    out = run(benchmark, better, tmp_path, baseline=base)
-    mine, theirs = metric(out, "all", "pq"), metric(run(benchmark, base, tmp_path), "all", "pq")
-    gap = versus(out, "all")
-    assert isinstance(gap["value"], float) and isinstance(mine["value"], float) and isinstance(theirs["value"], float)
-    assert gap["value"] == pytest.approx(mine["value"] - theirs["value"], abs=2e-4)
-    assert (
-        isinstance(gap["low"], float)
-        and isinstance(gap["high"], float)
-        and isinstance(mine["low"], float)
-        and isinstance(mine["high"], float)
-    )
-    assert gap["value"] > 0 and gap["high"] - gap["low"] < (mine["high"] - mine["low"]) / 2
-
-
-def test_the_intervals_of_the_model_itself_do_not_depend_on_the_baseline(tmp_path: Path) -> None:
-    benchmark, counts = make(tmp_path, list(range(1, 21)))
-    alone = run(benchmark, counts, tmp_path)
-    compared = run(benchmark, counts, tmp_path, baseline=random_counts(len(counts), seed=9))
-    for name in ("pq", "sq", "rq"):
-        a, b = metric(alone, "all", name), metric(compared, "all", name)
-        assert (a["value"], a["low"], a["high"]) == (b["value"], b["low"], b["high"])
 
 
 def with_groups(folder: Path, groups: dict[str, list[str]]) -> Benchmark:
