@@ -64,7 +64,7 @@ def compare(outdir: Path, name: str, revision: str) -> None:
         for kind, ext in (("results", "json"), ("tile_scores", "parquet"))
     }
     now, then = json.loads((here / "results" / f"{revision}.json").read_text()), json.loads(hub["results"].read_text())
-    log(f"{name}: the pod's results against the hub's (weighted PQ minus the baseline's, 80% interval)")
+    log(f"{name}: the pod's results against the hub's (weighted PQ, 80% interval)")
     for key in ("all", "split=train", "split=validation", "split=test"):
         a, b = now["slices"][key]["pq"], then["slices"][key]["pq"]
         log(
