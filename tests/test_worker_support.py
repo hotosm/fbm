@@ -18,7 +18,7 @@ from predictions.watersheds import Vector
 def test_the_defaults_of_the_command_line_are_those_of_the_config() -> None:
     cfg = parse_args(["some/dataset"])
     assert cfg == Config(dataset="some/dataset", procs=cfg.procs)
-    assert cfg.img_size == 256 and cfg.torch_device.type in ("cpu", "cuda")
+    assert cfg.grid == 16 and cfg.torch_device.type in ("cpu", "cuda")
 
 
 def test_the_defaults_are_the_recipe_of_the_best_model() -> None:
@@ -35,14 +35,14 @@ def test_none_and_no_turn_the_defaults_off() -> None:
 def test_the_command_line_sets_the_config() -> None:
     cfg = parse_args(["d", "--epochs", "3", "--img-size", "512", "--resume", "--out", "somewhere"])
     assert (cfg.epochs, cfg.img_size, cfg.resume) == (3, 512, True)
-    assert str(cfg.out) == "somewhere"
+    assert str(cfg.out) == "somewhere" and cfg.grid == 32
 
 
-def test_an_image_size_that_is_not_a_multiple_of_the_stride_of_the_encoder_is_refused() -> None:
+def test_an_image_size_that_is_not_a_multiple_of_the_patch_size_is_refused() -> None:
     with pytest.raises(ValueError, match="divisible"):
-        Config(dataset="d", img_size=240)  # a multiple of 16, the stride of the ViT, but not of 32
+        Config(dataset="d", img_size=100)
     with pytest.raises(ValueError, match="vit-size"):
-        Config(dataset="d", vit_size=48)
+        Config(dataset="d", vit_size=40)
 
 
 def test_the_log_writes_one_json_line_per_measurement(tmp_path: Path) -> None:

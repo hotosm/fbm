@@ -1,7 +1,7 @@
 """The frozen DINOv3 encoders the by-dataset decoders were trained on, and how to tell which one a model used from its model card.
 
-The ConvNeXt-L is `training.hot_worker.config.ENCODER`, the ViT-S/16 `VIT`; the other ViTs (ViT-B/16, ViT-L/16 and the ViT-L/16 pretrained on satellite images) were trained
-with `model_encoders.py` of the model repo: the same decoder on the tapped blocks of another ViT. The satellite one takes its own colour statistics.
+The ViT-L/16 is `training.hot_worker.config.ENCODER`, the ViT-S/16 `VIT`; the ConvNeXt-L (v1.0-c) and the other ViTs (ViT-B/16 and the ViT-L/16 pretrained on satellite images) were trained
+with earlier code or `model_encoders.py` of the model repo: the same decoder on the tapped blocks of another ViT. The satellite one takes its own colour statistics.
 """
 
 from dataclasses import dataclass
