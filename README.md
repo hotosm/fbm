@@ -13,9 +13,9 @@ model trained on them learns those mistakes, and it cannot be fairly measured ag
 
 1. **Clean the dataset.** Steps look for label errors and only propose changes. People decide in a review viewer, and a compile step
    applies what was approved and writes the next version. Every version is kept, so any two can be compared.
-2. **Train one model on every version.** The architecture and recipe stay fixed (a frozen DINOv3 ConvNeXt-L encoder on the native 256 px tile and a
-   small decoder; the earlier models used the ViT-S/16), so a difference between two models comes from the data.
-3. **Look at the result.** Every model predicts every tile of the benchmark with overlapping (strided) windows, and the predictions are stored per tile. They are scored per project, weighted by the square root of a project's labels, with 80% intervals over projects, and can be browsed on a map next to the labels.
+2. **Train one model on every version.** The architecture and recipe stay fixed (a frozen DINOv3 ViT-L/16 encoder on the native 256 px tile and a
+   small decoder; the earlier models used the ViT-S/16 or a ConvNeXt-L), so a difference between two models comes from the data.
+3. **Look at the result.** Every model predicts every tile of the benchmark with overlapping (strided) windows, and the predictions are stored per tile. They are scored per project on the inner part of each tile, weighted by the square root of a project's labels, with 80% intervals for the difference to a baseline model (v1.0-a) over projects, and on the whole benchmark or only its held-out tiles (validation and test), and can be browsed on a map next to the labels.
 
 ## Resources
 
