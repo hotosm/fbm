@@ -249,12 +249,10 @@ def test_a_run_moves_only_the_labels_of_the_projects_with_a_shift(tmp_path: Path
     write_version({"train": build_table(rows)}, projects, src, version=1.0, label="v1.0", repo="x/y")
 
     out = tmp_path / "build" / "v1.1"
-    (src / "ignore.parquet").write_bytes(b"areas")
     manifest = run(src, tmp_path / "build", 1.1)
     old, new = Dataset(root=src), Dataset(root=out)
     assert check_version(out) == []
     assert manifest["dataset"]["version"] == 1.1 and len(new) == len(old) and new.projects.keys() == old.projects.keys()
-    assert (out / "ignore.parquet").read_bytes() == b"areas"  # as it was
     assert manifest["dataset"].get("derived_from") == {"version": 1.0, "steps": ["global_shift"]}  # a source with no history is where it starts
     before = {t.meta.key: t for t in old.tiles(range(len(old)))}
     after = {t.meta.key: t for t in new.tiles(range(len(new)))}

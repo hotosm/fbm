@@ -2,10 +2,10 @@
 
 Each field of `Config` is a flag of the command line (`shift` is `--shift`, `max_angle` is `--max-angle`), with its default and
 its help text written once, here. The defaults are the recipe of the best ViT-S model, v0.4.1-lr-wide (all splits, the sharp
-images of the highres context and the ignore areas), but with the ConvNeXt-L encoder on the native 256 px tile. The rest of the
+images of the highres context), but with the ConvNeXt-L encoder on the native 256 px tile. The rest of the
 recipe, the numbers that are not flags (the learning rate and its schedule, the decoder's width, the loss weights, ...), is in
 `recipe.py`.
-A flag whose value may be none takes `none` (`--context none`); a yes/no flag has a `--no-` form (`--no-ignore`).
+A flag whose value may be none takes `none` (`--context none`); a yes/no flag has a `--no-` form (`--no-resume`).
 """
 
 # ruff: noqa: RUF009  (`option` is a dataclass field with a help text, not a default that is shared)
@@ -48,11 +48,6 @@ class Config:
     context: str | None = option(
         "LundAISociety/hot-building-segmentation-highres",
         "dataset of sharper images of the tiles (build-context): a folder or a hub repo; several, joined with a comma; none for no context",
-    )
-    ignore: bool = option(
-        True,
-        "weigh the loss in the areas of the dataset's ignore.parquet (where the labels are likely wrong, pipeline step `audit`) by the weights they carry;"
-        " a dataset without the file has none",
     )
     shift: float = option(0.25, "tiles; how far the window of a training image may be moved against its tile, in x and in y")
     min_side: float = option(0.84, "tiles; the smallest window, a crop (0.84 is a crop of 70% of the area)")

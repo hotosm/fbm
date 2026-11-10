@@ -9,9 +9,9 @@ from hot_worker.config import Config, parse_args
 from hot_worker.data import load_windowed
 from hot_worker.hardware import gpu_stats, host_stats, memory_limit
 from hot_worker.runlog import RunLog
-from postprocess_vector import Settings
 from torch import nn
 
+from postprocess_vector import Settings
 from predictions.watersheds import Vector
 
 
@@ -23,13 +23,13 @@ def test_the_defaults_of_the_command_line_are_those_of_the_config() -> None:
 
 def test_the_defaults_are_the_recipe_of_the_best_model() -> None:
     cfg = parse_args(["d"])
-    assert (recipe.LR_SCHEDULE, recipe.LEARNING_RATE, cfg.ignore, recipe.TRAIN_SPLIT) == ("cosine", 1e-3, True, "train")
+    assert (recipe.LR_SCHEDULE, recipe.LEARNING_RATE, recipe.TRAIN_SPLIT) == ("cosine", 1e-3, "train")
     assert cfg.context == "LundAISociety/hot-building-segmentation-highres"
 
 
 def test_none_and_no_turn_the_defaults_off() -> None:
-    cfg = parse_args(["d", "--context", "none", "--revision", "None", "--no-ignore"])
-    assert (cfg.context, cfg.revision, cfg.ignore) == (None, None, False)
+    cfg = parse_args(["d", "--context", "none", "--revision", "None", "--no-resume"])
+    assert (cfg.context, cfg.revision, cfg.resume) == (None, None, False)
 
 
 def test_the_command_line_sets_the_config() -> None:
@@ -128,7 +128,7 @@ def test_the_config_of_a_finished_run_is_read_back_from_its_config_json() -> Non
 
     from hot_worker.config import Config, from_saved
 
-    config = Config(dataset="somewhere", seed=3, img_size=512, context=None, ignore=False)
+    config = Config(dataset="somewhere", seed=3, img_size=512, context=None)
     assert from_saved({**asdict(config), "encoder": "ignored"}) == config
 
 

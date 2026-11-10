@@ -48,7 +48,6 @@ class ConfigChanges(TypedDict, total=False):
     batch_size: int
     limit: int
     context: str | None
-    ignore: bool
     shift: float
     min_side: float
     max_side: float
@@ -66,7 +65,6 @@ def make_config(tmp_path: Path, **changes: Unpack[ConfigChanges]) -> Config:
         procs=2,
         device="cpu",
         context=None,
-        ignore=False,
     )
     return replace(settings, **changes)
 
@@ -263,85 +261,6 @@ def test_several_context_folders_are_one_context(tmp_path: Path) -> None:
     write_tiles(tmp_path / "second", "train", [(1, x + 1, y, solid((0, 200, 0), SHARP), [])])
     tiles = load_windowed(make_config(tmp_path, context=f"{tmp_path / 'first'},{tmp_path / 'second'}"), "train")
     assert tiles.context is not None and set(tiles.context.rows) == {(1, x, y), (1, x + 1, y)}
-
-
-def write_ignore(path: Path, area: bytes, channels: list[str], weights: list[int]) -> None:
-    import json
-
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-
-    area_type = pa.struct([("geometry", pa.binary()), ("kind", pa.uint8()), ("p", pa.uint8()), ("weights", pa.list_(pa.uint8()))])
-    row = {"geometry": area, "kind": 0, "p": 200, "weights": weights}
-    table = pa.table(
-        {
-            "project_id": pa.array([1], pa.int32()),
-            "tile_x": pa.array([TILE[0]], pa.int32()),
-            "tile_y": pa.array([TILE[1]], pa.int32()),
-            "areas": pa.array([[row]], pa.list_(area_type)),
-        }
-    ).replace_schema_metadata({"channels": json.dumps(channels)})
-    pq.write_table(table, path)
-
-
-def test_the_ignore_areas_weigh_each_loss_by_their_own_weight(tmp_path: Path) -> None:
-    import shapely
-    from worker_data import tile_polygon
-
-    write_split(tmp_path / "data", "train", tiles=2)
-    area = shapely.to_wkb(tile_polygon(36, 4, 60, 28, TILE))  # in the north-east of the first tile, where it has no building
-    write_ignore(
-        tmp_path / "data" / "ignore.parquet", area, ["vector", "interior"], [51, 128]
-    )  # the border is not named: it counts in full
-    with_ignore = load_windowed(make_config(tmp_path, ignore=True, **PLAIN), "train")
-    sample = with_ignore.render(1, tile_window(TILE), sharp=False)
-    assert sample.valid.shape == (3, SIZE, SIZE)
-    assert np.allclose(sample.valid[:, 8:24, 40:56].reshape(3, -1).T, [128 / 255, 1, 51 / 255])  # interior, border, vector
-    assert (sample.valid[1] == 1).all()
-    assert np.allclose(sample.valid[0, 8:24, 61:62], np.sqrt(128 / 255), atol=1e-3)  # AREA_REACH is 2 px of this image: half-way there, the square root
-    assert (sample.valid[0, 8:24, 36 - 4 : 36 - 3] == 1).all() and (sample.valid[0, 40:, :] == 1).all()  # and in full beyond it
-    assert (with_ignore.render(1, tile_window((TILE[0] + 1, TILE[1])), sharp=False).valid == 1).all()  # the other tile has none
-    assert (load_windowed(make_config(tmp_path, **PLAIN), "train").render(1, tile_window(TILE), sharp=False).valid == 1).all()
-
-
-def test_the_first_format_of_the_ignore_file_counts_for_half_in_every_loss_with_a_hard_edge(tmp_path: Path) -> None:
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-    import shapely
-    from worker_data import tile_polygon
-
-    write_split(tmp_path / "data", "train", tiles=2)
-    area = shapely.to_wkb(tile_polygon(36, 4, 60, 28, TILE))
-    table = pa.table(
-        {
-            "project_id": pa.array([1], pa.int32()),
-            "tile_x": pa.array([TILE[0]], pa.int32()),
-            "tile_y": pa.array([TILE[1]], pa.int32()),
-            "ignore": pa.array([[area]], pa.list_(pa.binary())),
-        }
-    )
-    pq.write_table(table, tmp_path / "data" / "ignore.parquet")
-    sample = load_windowed(make_config(tmp_path, ignore=True, **PLAIN), "train").render(1, tile_window(TILE), sharp=False)
-    assert np.allclose(sample.valid[:, 8:24, 40:56], 0.5)
-    assert (sample.valid[:, 8:24, 61:62] == 1).all()  # and a hard edge: the pixel next to the area counts in full
-
-
-def test_a_dataset_without_ignore_areas_has_none(tmp_path: Path) -> None:
-    write_split(tmp_path / "data", "train", tiles=2)
-    assert load_windowed(make_config(tmp_path, ignore=True, **PLAIN), "train").ignore is None
-
-
-def test_the_reader_takes_the_file_the_pipeline_writes_and_skips_channels_it_does_not_know(tmp_path: Path) -> None:
-    import shapely
-    from worker_data import tile_polygon
-
-    from pipeline.ignore import Area, write_ignore
-
-    write_split(tmp_path / "data", "train", tiles=2)
-    area = shapely.to_wkb(tile_polygon(36, 4, 60, 28, TILE))
-    write_ignore(tmp_path / "data" / "ignore.parquet", {(1, *TILE): [Area(area, "ghost", 0.9, (0.25, 1.0, 0.5, 0.1))]}, ["ghost"], ["interior", "border", "vector", "colour"])
-    sample = load_windowed(make_config(tmp_path, ignore=True, **PLAIN), "train").render(1, tile_window(TILE), sharp=False)
-    assert np.allclose(sample.valid[:, 8:24, 40:56].reshape(3, -1).T, [0.25, 1.0, 0.5], atol=1 / 255)  # the fourth channel is not a loss of this reader
 
 
 def test_only_the_train_split_is_loaded_for_training(tmp_path: Path) -> None:

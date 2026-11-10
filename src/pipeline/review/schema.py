@@ -124,7 +124,7 @@ def add_findings(root: Path, version: str, findings: Iterable[Finding]) -> int:
 # What the votes on a finding come to.
 #
 # The latest vote of each reviewer counts. If those who have an opinion agree, a single vote is enough: the change is applied (`apply`) or the dataset's label is
-# kept (`original`). If they disagree, the finding stays open, and its area stays ignored. `unsure` is no opinion: it neither helps nor blocks.
+# kept (`original`). If they disagree, the finding stays open. `unsure` is no opinion: it neither helps nor blocks.
 #
 
 Outcome = Literal["apply", "original", "open"]

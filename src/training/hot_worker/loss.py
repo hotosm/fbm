@@ -1,8 +1,7 @@
 """The loss: soft BCE + dice for the interior and the border, squared error for the vector.
 
 Two things can be given besides the logits and the targets. `valid` (B, 3, H, W) is the share of a pixel in the interior, border and
-vector loss: 1 where the target is known, 0 where it is not (outside the tiles of a window, see `windows`), and in between where the
-labels are doubtful (an ignore area). `weights` (B, 3) scales the
+vector loss: 1 where the target is known, 0 where it is not (outside the tiles of a window, see `windows`). `weights` (B, 3) scales the
 interior, border and vector loss of each sample: a project that is over-represented counts less (see `weights`). The weighted
 terms are divided by the sum of the weights, not by the number of pixels, so the loss is a weighted mean: it keeps the scale of
 an unweighted loss (the training loss can be compared with the validation loss) and the step size does not depend on how many

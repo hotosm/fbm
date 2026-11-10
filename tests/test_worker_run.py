@@ -60,7 +60,7 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[MakeRun, Pat
         settings = Config(
             dataset=str(tmp_path / "data"), work=tmp_path / "work", out=out, img_size=SIZE, batch_size=4, procs=2,
             device="cpu", epochs=2,
-            context=None, ignore=False,
+            context=None,
         )  # fmt: skip
         cfg = replace(settings, **changes)
         seed_everything(0)

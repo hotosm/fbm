@@ -6,14 +6,13 @@ It starts from the latest version on the hub and writes the next one to `build/`
 there), so push your votes first. Only the findings made on the latest version count (`source_version`): a finding of another version was made on labels that
 may have changed since. What the votes (`decide` in `pipeline.review.schema`) come to decides each finding:
   apply     the change is made (add, remove or modify the label; the reviewer's drawing replaces the step's if there is one, and on a removal it
-            puts the label where it was drawn instead), and nothing is ignored there
-  original  the dataset's label was confirmed: nothing changes, nothing is ignored
-  open      no vote, only `unsure`, or reviewers disagree: the area of the finding is ignored in training (`ignore.parquet`)
-A change that cannot be made (the label is gone, or another change of this compile has it already) stays open. The votes are the log of what was decided; the version is only the tiles and `ignore.parquet`.
+            puts the label where it was drawn instead)
+  original  the dataset's label was confirmed: nothing changes
+  open      no vote, only `unsure`, or reviewers disagree: nothing changes
+A change that cannot be made (the label is gone, or another change of this compile has it already) stays open. The votes are the log of what was decided; the version is only the tiles.
 The steps propose and the reviewers decide: nothing is changed without a vote.
 """
 
-from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,16 +24,10 @@ from huggingface_hub import snapshot_download  # pyright: ignore[reportUnknownVa
 
 from pipeline.base import Building, Key
 from pipeline.export import finish_version
-from pipeline.ignore import FILE as IGNORE_FILE
-from pipeline.ignore import Area, write_ignore
 from pipeline.layout import DATASET_REPO, Dataset, Manifest, Piece, open_dataset
 from pipeline.relabel import place, rewrite_labels, without
 from pipeline.review.schema import Finding, Vote, decide, read_findings, read_votes
 from pipeline.review.versions import latest, next_after
-from pipeline.steps import calibrate
-from pipeline.steps.common import Issue, to_pixels
-from pipeline.steps.weights import tile_areas
-from pipeline.tile import tile_x, tile_y
 
 BUILD = Path("build")
 FIRST_ID = 20_000_000_000_000  # above every id of OpenStreetMap and of the labels added by hand before
@@ -43,7 +36,7 @@ FIRST_ID = 20_000_000_000_000  # above every id of OpenStreetMap and of the labe
 @dataclass(frozen=True)
 class Resolution:
     applied: list[tuple[Finding, str | None]]  # a finding to change, and the reviewer's drawing of the label if there is one
-    open: list[Finding]  # still doubted: ignored in training
+    open: list[Finding]  # still doubted: left as it is
     confirmed: int  # findings whose label of the dataset was confirmed
     other_version: int  # findings made on another version, which are left alone
     orphans: int  # votes on a finding that no scan made
@@ -100,21 +93,6 @@ def apply_changes(
     return current, made, failed
 
 
-def ignore_areas(findings: Sequence[Finding], keys: set[Key]) -> dict[Key, list[Area]]:
-    """The areas to ignore for the open findings, by tile: a finding's area is its label as it is and as it would be, cut to each tile it reaches."""
-    issues: defaultdict[Key, list[Issue]] = defaultdict(list)
-    for finding in findings:
-        geometry = shapely.union_all([shapely.make_valid(shapely.from_wkt(w)) for w in (finding.before_wkt, finding.after_wkt) if w is not None])  # a drawn or a predicted outline may be self-touching
-        west, south, east, north = geometry.bounds
-        confidence = calibrate.confidence(finding.score)
-        for x in range(tile_x(west), tile_x(east) + 1):
-            for y in range(tile_y(north), tile_y(south) + 1):
-                key = (finding.project, x, y)
-                if key in keys:
-                    issues[key].append(Issue(finding.kind, key, to_pixels(geometry, key), confidence, {"raw": finding.score}))
-    return {key: tile_areas(key, found) for key, found in issues.items()}
-
-
 def max_label_id(ds: Dataset) -> int:
     best = 0
     for file in ds.files:
@@ -145,8 +123,6 @@ def run(source: str, version: str, review: Path, build: Path, tag: str) -> Manif
     changed = sorted(index[key] for key in after if after[key] != before[key])
 
     rewrite_labels(ds, changed, after, out)
-    areas = ignore_areas(open_findings, set(index))
-    write_ignore(out / IGNORE_FILE, areas, sorted({a.kind for tile in areas.values() for a in tile}))
     came_from = ds.manifest["dataset"].get("derived_from", {"version": ds.version, "steps": []})
     manifest = finish_version(out, ds, [*came_from["steps"], "review"], ds.version, came_from["version"], tag)
     print(

@@ -101,15 +101,6 @@ def write_card(hf_dir: Path, manifest: Manifest) -> None:
         "  `image` is the picture and `labels` lists the buildings on the tile:",
         "  `osm_id`, `geometry` (WKB polygon, lon/lat, cut to the tile) and `is_clipped` (the tile border cut the building).",
         "  A building that spans several tiles is one piece per tile with the same `osm_id`.",
-        *(
-            [
-                "- `ignore.parquet`: where the labels are likely wrong, per tile (`project_id`, `tile_x`, `tile_y`, `areas`: WKB polygon,",
-                "  lon/lat, cut to the tile, with its `kind`, the probability `p` and a `weights` per loss, 255 for 1). The metadata names the",
-                "  `kinds` and `channels` (interior, border, vector); training counts a pixel in an area for that share of the loss.",
-            ]
-            if (hf_dir / "ignore.parquet").exists()
-            else []
-        ),
         "",
         "## Statistics",
         "",

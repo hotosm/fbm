@@ -10,7 +10,6 @@ from shapely.geometry import box
 from shapely.geometry.base import BaseGeometry
 
 from pipeline.base import Building, Key
-from pipeline.ignore import read_ignore
 from pipeline.layout import (
     Dataset,
     TileInput,
@@ -137,7 +136,7 @@ def test_changes_are_made_across_tiles_and_a_label_is_changed_once() -> None:
     assert [f.id for f in made] == ["remove", "move", "add", "ghost"] and [f.id for f in failed] == ["again", "lost"]
 
 
-def test_a_compile_applies_what_was_approved_and_ignores_what_is_open(tmp_path: Path) -> None:
+def test_a_compile_applies_what_was_approved_and_leaves_what_is_open(tmp_path: Path) -> None:
     source, version = make_version(tmp_path)
     moved = square(X + 1, Y, (0.1, 0.3), (0.1, 0.3))
     findings = [
@@ -178,10 +177,6 @@ def test_a_compile_applies_what_was_approved_and_ignores_what_is_open(tmp_path: 
     assert now[(PROJECT, X + 2, Y)] == was[(PROJECT, X + 2, Y)]
     images = {name: [r["image"] for r in ds.rows(range(len(ds)))] for name, ds in (("old", old), ("new", new))}
     assert images["new"] == images["old"]
-    areas = read_ignore(out / "ignore.parquet")
-    assert list(areas) == [(PROJECT, X, Y)] and {a.kind for a in areas[(PROJECT, X, Y)]} == {
-        "shift"
-    }  # only the open one, of a kind with a lift
     with pytest.raises(FileExistsError):  # a version is written once: a second compile to the same name does not write over the first
         run(str(source), version, review, tmp_path / "build", "v1.1")
-    assert sorted(p.name for p in out.iterdir()) == ["README.md", "ignore.parquet", "manifest.json", "tiles"]  # nothing but the version
+    assert sorted(p.name for p in out.iterdir()) == ["README.md", "manifest.json", "tiles"]  # nothing but the version

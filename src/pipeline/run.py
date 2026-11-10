@@ -4,7 +4,7 @@ Reads `SOURCE`, a dataset version in the layout of `pipeline.layout` that has to
 tiles of the projects of `SHIFTS` change (`pipeline.steps.global_shift`); every tile file without a tile of those projects is copied
 as it is, and the images are never decoded. The output in `build/_work/v<version>` is a dataset version in the layout of `pipeline.layout`,
 ready for `upload-dataset`: manifest.json, README.md, tiles/<split>-<n>.parquet (the same files as in the version that was read)
-and the ignore.parquet of that version, as it was. `compile-dataset` makes the next versions from it.
+`compile-dataset` makes the next versions from it.
 
     uv run generate-dataset
 """
@@ -16,7 +16,6 @@ from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-from huggingface_hub.errors import EntryNotFoundError
 
 from pipeline.base import Key
 from pipeline.dataset import dataset
@@ -66,10 +65,6 @@ def run(source: Path = SOURCE, build: Path = BUILD, version: float = VERSION) ->
         write_part(table.set_column(index, table.schema.field("labels"), pa.array(labels, table.schema.field("labels").type)), dest)
         print(f"{file['path']}: {len(by_file[i])} tiles moved", flush=True)
 
-    try:
-        shutil.copy2(ds.file("ignore.parquet"), out_dir / "ignore.parquet")  # the areas training leaves out, as they were
-    except (FileNotFoundError, EntryNotFoundError):
-        pass
     came_from = ds.manifest["dataset"].get("derived_from", {"version": ds.version, "steps": []})
     manifest = finish_version(out_dir, ds, [*came_from["steps"], "global_shift"], version, came_from["version"])
     print(f"wrote version {manifest['dataset']['version']} ({manifest['dataset']['tiles']} tiles) to {out_dir}")
