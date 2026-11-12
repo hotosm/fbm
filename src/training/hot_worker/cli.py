@@ -13,7 +13,7 @@ from .config import ENCODER, Config, parse_args
 from .data import Tiles, WindowedTiles, load_split, load_windowed
 from .hardware import system_info
 from .loss import Loss
-from .model import Networks
+from .model import OUTPUT, Networks
 from .runlog import RunLog
 from .trainer import EXIT_SLOW_HOST, SlowHost, Trainer, seed_everything
 from .validate import Validator
@@ -29,7 +29,7 @@ def run(cfg: Config, log: RunLog) -> None:
     torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = True
     torch.backends.cudnn.benchmark = True
     seed_everything(cfg.seed)  # before the decoder is created: its initial weights, and the augmentation draws on the GPU
-    write_json(cfg.out / "config.json", {**asdict(cfg), "encoder": ENCODER})  # the prediction code reads the encoder from it
+    write_json(cfg.out / "config.json", {**asdict(cfg), "encoder": ENCODER, "output": OUTPUT})  # the prediction code reads the encoder and the watershed from it
     write_json(cfg.out / "system.json", system_info(cfg, device))
     train_tiles = load_windowed(cfg, recipe.TRAIN_SPLIT)  # before the encoder: a wrong dataset fails at once
     val_tiles, test_tiles = load_split(cfg, recipe.VAL_SPLIT), load_split(cfg, recipe.TEST_SPLIT)  # also before the encoder
@@ -39,7 +39,7 @@ def run(cfg: Config, log: RunLog) -> None:
 def train(cfg: Config, log: RunLog, nets: Networks, train_tiles: WindowedTiles, val_tiles: Tiles, test_tiles: Tiles) -> None:
     """Train `nets` on the dataset of `cfg`, choosing the best epoch on `val_tiles`; sweep the watershed settings with it, score `test_tiles`
     with it once, and push the results."""
-    loss = Loss(recipe.LAMBDA_INTERIOR, recipe.LAMBDA_BORDER, recipe.LAMBDA_VECTOR).to(nets.device)
+    loss = Loss(recipe.LAMBDA_INTERIOR, recipe.LAMBDA_VECTOR).to(nets.device)
     validator = Validator(cfg, nets, loss, log)
     trainer = Trainer(cfg, nets, loss, Augment(nets.device), validator, train_tiles, val_tiles, test_tiles, log)
     parameters = sum(p.numel() for p in nets.decoder.parameters())

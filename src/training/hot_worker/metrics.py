@@ -27,7 +27,6 @@ from .watershed import Flowing, Watershed
 
 NAMES = (
     "interior",
-    "border",
     "vector",
 )  # what the metrics call the outputs; the two vector maps are one
 
@@ -45,20 +44,20 @@ class PixelMetrics:
     """
 
     def __init__(self) -> None:
-        self.intersection = torch.zeros(3)
-        self.union = torch.zeros(3)
-        self.predicted = torch.zeros(3)
-        self.wanted = torch.zeros(3)
+        self.intersection = torch.zeros(len(NAMES))
+        self.union = torch.zeros(len(NAMES))
+        self.predicted = torch.zeros(len(NAMES))
+        self.wanted = torch.zeros(len(NAMES))
 
     def update(self, logits: Tensor, target: Tensor) -> None:
-        predicted = (logits[:, :3] > 0).float()  # sigmoid > .5
-        wanted = (target[:, :3] > 0.5).float()  # a soft target counts where it is > .5
-        want_vector = target[:, 2:4] * 2 - 1
-        got_vector = torch.sigmoid(logits[:, 2:4]) * 2 - 1
+        """`logits` and `target` (B, 3, S, S): the interior, then the x and y of the vector."""
+        want_vector = target[:, 1:3] * 2 - 1
+        got_vector = torch.sigmoid(logits[:, 1:3]) * 2 - 1
         inside = want_vector.square().sum(1) > 0.25
         cosine = (want_vector * got_vector).sum(1) / got_vector.square().sum(1).sqrt().clamp(min=1e-6)
-        predicted[:, 2] = ((cosine > 0.7071) & inside).float()
-        wanted[:, 2] = inside.float()
+        interior = (logits[:, 0] > 0).float(), (target[:, 0] > 0.5).float()  # sigmoid > .5; a soft target counts where it is > .5
+        predicted = torch.stack([interior[0], ((cosine > 0.7071) & inside).float()], 1)
+        wanted = torch.stack([interior[1], inside.float()], 1)
         self.intersection += (predicted * wanted).sum((0, 2, 3)).cpu()
         self.union += ((predicted + wanted) > 0).float().sum((0, 2, 3)).cpu()
         self.predicted += predicted.sum((0, 2, 3)).cpu()
@@ -138,12 +137,13 @@ class Pieces(NamedTuple):
 def tile_pieces(maps: NDArray[np.float32], labels: Sequence[Label], tile_xy: TileXY, watershed: Flowing, below: int, margin: int = 0) -> Pieces:
     """The instances of `watershed` (with the keep rule off) split at `below` px, for fitting the keep rule. With a `margin` (see `match_buildings`) the matches
     are of the buildings cut to the tile, and a building's size and features are those of the whole building."""
-    instances = instance_map(maps[0], maps[1], maps[2:4], replace(watershed.flow, keep_max_area=0))
+    interior, boundary, vector = watershed.split(maps)
+    instances = instance_map(interior, boundary, vector, replace(watershed.flow, keep_max_area=0))
     ids, ious, wanted = matched_instances(inside(instances, margin), labels, tile_xy)
     small = np.bincount(instances.ravel(), minlength=int(ids.max(initial=0)) + 1)[ids] < below
     big = ious[~small]
     matched = int((big > 0).sum())
-    features = piece_features(instances, maps[0], maps[1], maps[2:4] * 2 - 1, ids[small])
+    features = piece_features(instances, interior, boundary, vector * 2 - 1, ids[small])
     return Pieces((matched, len(big) - matched, wanted - matched, float(big.sum())), features, ious[small])
 
 

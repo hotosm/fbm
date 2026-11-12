@@ -1,12 +1,11 @@
 """The work that makes a sample, on the CPU of a loader process: the images, the target maps and the mask of what a window sees.
 
 A sample is made from the tiles under a window (`windows.Window`): their images are put on one canvas and sampled through the
-window (`render_image`), their labels become the 4 target maps (`window_targets`, or `tile_targets` for a tile as it is stored),
+window (`render_image`), their labels become the 3 target maps (`window_targets`, or `tile_targets` for a tile as it is stored),
 and `valid_mask` says how much each pixel counts in the loss. The target maps come from the exact distance of every pixel centre
 (i + .5, j + .5) to the building outlines, in pixel units of the S x S image:
 
-    interior  1 inside a building, at least `interior_margin` px from the outline, and not on the border (border < 1)
-    border    1 on the outline, falling linearly to 0 at `border_radius` px from it, on both sides
+    interior  1 inside a building, at least `interior_margin` px from the outline (and never on it)
     vector    the unit vector from each building pixel towards the pixel of its building that is farthest from the
               outline, stored as (v + 1) / 2 in two maps; 0.5 outside buildings. A pixel inside two buildings takes the
               one it is deeper in (its distance over the building's largest).
@@ -181,11 +180,11 @@ def cut_segments(window: "Window", present: Collection[TileXY], size: int) -> ND
     return np.concatenate([image_edge(size), ends])
 
 
-LOSSES = 3  # interior, border, vector: the channels of `valid_mask`
+LOSSES = 2  # interior, vector: the channels of `valid_mask`
 
 
 def valid_mask(window: "Window", present: Collection[TileXY], size: int) -> NDArray[np.float32]:
-    """(3, size, size) float32, each pixel's share of the interior, border and vector loss: 1 where the window sees one of the
+    """(2, size, size) float32, each pixel's share of the interior and vector loss: 1 where the window sees one of the
     `present` tiles and 0 elsewhere."""
     return np.broadcast_to(seen_pixels(window, present, size).astype(np.float32), (LOSSES, size, size)).copy()
 
@@ -270,33 +269,32 @@ def window_rings(buildings: Sequence[BaseGeometry], window: "Window", size: int,
 # --- the target maps
 
 
-def window_targets(
-    window: "Window", labels: Mapping[TileXY, Sequence[Label] | None], size: int, border_radius: float, interior_margin: float
-) -> NDArray[np.uint8]:
-    """The target maps of a window, (4, size, size) uint8, from the labels of the tiles it sees (by tile)."""
+RING_MARGIN = 2  # px around a building's box that `rasterise` computes: every pixel centre inside the building, with room to spare
+
+
+def window_targets(window: "Window", labels: Mapping[TileXY, Sequence[Label] | None], size: int, interior_margin: float) -> NDArray[np.uint8]:
+    """The target maps of a window, (3, size, size) uint8, from the labels of the tiles it sees (by tile)."""
     buildings = join_pieces(chain.from_iterable(label_geometries(tile_labels, tile) for tile, tile_labels in labels.items()))
-    rings = window_rings(buildings, window, size, math.ceil(border_radius) + 3)  # 2 px more than the reach of the border, to be sure
-    return rasterise(rings, cut_segments(window, labels.keys(), size), size, border_radius, interior_margin)
+    rings = window_rings(buildings, window, size, RING_MARGIN + 2)  # 2 px more than the box rasterise computes, to be sure
+    return rasterise(rings, cut_segments(window, labels.keys(), size), size, interior_margin)
 
 
-def tile_targets(labels: Sequence[Label] | None, tile_xy: TileXY, size: int, border_radius: float, interior_margin: float) -> NDArray[np.uint8]:
-    """The target maps of a tile as it is stored: (4, size, size) uint8, interior, border and the two vector maps, as 0..255."""
-    return rasterise(rings_of(pixel_polygons(labels, tile_xy, size)), image_edge(size), size, border_radius, interior_margin)
+def tile_targets(labels: Sequence[Label] | None, tile_xy: TileXY, size: int, interior_margin: float) -> NDArray[np.uint8]:
+    """The target maps of a tile as it is stored: (3, size, size) uint8, the interior and the two vector maps, as 0..255."""
+    return rasterise(rings_of(pixel_polygons(labels, tile_xy, size)), image_edge(size), size, interior_margin)
 
 
-def rasterise(rings: Rings, cut: NDArray[np.float64], size: int, border_radius: float, interior_margin: float) -> NDArray[np.uint8]:
-    """The target maps of buildings given as rings in pixels: (4, size, size) uint8, interior, border and the two vector maps.
+def rasterise(rings: Rings, cut: NDArray[np.float64], size: int, interior_margin: float) -> NDArray[np.uint8]:
+    """The target maps of buildings given as rings in pixels: (3, size, size) uint8, the interior and the two vector maps.
     `cut` (M, 4) are the segments where an outline does not count, because the labels were cut there and the building goes on."""
     cut = np.asarray(cut, np.float64).reshape(-1, 4)
     strip = shapely.MultiLineString(list(cut.reshape(-1, 2, 2))).buffer(EPS_PX) if len(cut) else None
     interior = np.zeros((size, size), np.float32)
-    border = np.zeros((size, size), np.float32)
     depth = np.zeros((size, size), np.float32)  # how deep the pixel is in the building its vector belongs to
     vector = np.zeros((2, size, size), np.float32)
-    margin = int(np.ceil(border_radius)) + 1  # beyond this a building cannot change the border
     for start, stop in zip(rings.offsets[:-1], rings.offsets[1:], strict=True):
         ring = rings.coords[start:stop]
-        window = _window(ring, margin, size)
+        window = _window(ring, RING_MARGIN, size)
         if window is None:
             continue
         rows, cols = window
@@ -306,13 +304,10 @@ def rasterise(rings: Rings, cut: NDArray[np.float64], size: int, border_radius: 
         outline = building.exterior if strip is None else building.exterior.difference(strip)
         inside = shapely.contains_xy(building, xs.ravel(), ys.ravel())
         distance = _distance(xs.ravel(), ys.ravel(), _segments(outline))
-        tent = np.clip(1 - distance / border_radius, 0, 1).reshape(xs.shape)  # on both sides of the outline
-        core = (inside & (distance >= interior_margin)).reshape(xs.shape)
-        border[window] = np.maximum(border[window], tent)
+        core = (inside & (distance > 0) & (distance >= interior_margin)).reshape(xs.shape)  # never a pixel on the outline
         interior[window] = np.maximum(interior[window], core)
         _point_to_centre(depth, vector, window, xs, ys, inside, distance)
-    interior *= border < 1
-    maps = np.stack([interior, border, (vector[0] + 1) / 2, (vector[1] + 1) / 2])
+    maps = np.stack([interior, (vector[0] + 1) / 2, (vector[1] + 1) / 2])
     return np.rint(maps * 255).astype(np.uint8)
 
 

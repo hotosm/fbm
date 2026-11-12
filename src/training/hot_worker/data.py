@@ -113,9 +113,7 @@ class Tiles(Dataset[tuple[Tensor, Tensor]]):
     def __getitem__(self, i: int) -> tuple[Tensor, Tensor]:
         row = _row(self.ds, int(self.indices[i]))
         image = decode_image(row["image"]["bytes"], STORE)
-        targets = tile_targets(
-            row["labels"], (row["tile_x"], row["tile_y"]), self.cfg.img_size, recipe.BORDER_RADIUS, recipe.INTERIOR_MARGIN
-        )
+        targets = tile_targets(row["labels"], (row["tile_x"], row["tile_y"]), self.cfg.img_size, recipe.INTERIOR_MARGIN)
         return (
             torch.from_numpy(image),  # pyright: ignore[reportUnknownMemberType]  # torch's stub leaves from_numpy partly unknown
             torch.from_numpy(targets),  # pyright: ignore[reportUnknownMemberType]  # torch's stub leaves from_numpy partly unknown
@@ -142,16 +140,16 @@ class Context:
 
 class Sample(NamedTuple):
     image: NDArray[np.uint8]  # (S, S, 3)
-    targets: NDArray[np.uint8]  # (4, S, S)
-    valid: NDArray[np.float32]  # (3, S, S), each pixel's share of the interior, border and vector loss: 1 where the window sees a tile, 0 elsewhere
-    weights: NDArray[np.float32]  # (3,) the project's loss weights
+    targets: NDArray[np.uint8]  # (3, S, S)
+    valid: NDArray[np.float32]  # (2, S, S), each pixel's share of the interior and vector loss: 1 where the window sees a tile, 0 elsewhere
+    weights: NDArray[np.float32]  # (2,) the project's loss weights
     sharp: bool  # whether the image is from the context
 
 
 class WindowedTiles(Dataset[tuple[Tensor, Tensor, Tensor, Tensor]]):
     """One split as windows. A sample is a view of the map around a tile, drawn at random: shifted, zoomed in or out and
     rotated (`windows.Ranges`), made from the tile and its neighbours of the same project and split. Its image and targets are
-    (S, S, 3) and (4, S, S) uint8, `valid` (3, S, S) tells where the window sees a tile, and `weights` (3,) is the project's."""
+    (S, S, 3) and (3, S, S) uint8, `valid` (2, S, S) tells where the window sees a tile, and `weights` (2,) is the project's."""
 
     def __init__(
         self,
@@ -214,7 +212,7 @@ class WindowedTiles(Dataset[tuple[Tensor, Tensor, Tensor, Tensor]]):
         images, per_tile = self._images(project, rows, sharp)
         image = render_image(window, images, size, per_tile)
         labels = {tile: row["labels"] for tile, row in rows.items()}
-        targets = window_targets(window, labels, size, recipe.BORDER_RADIUS, recipe.INTERIOR_MARGIN)
+        targets = window_targets(window, labels, size, recipe.INTERIOR_MARGIN)
         weights = np.array(self.weights.get(project, NEUTRAL), np.float32)
         valid = valid_mask(window, seen, size)
         return Sample(image, targets, valid, weights, per_tile == SHARP)

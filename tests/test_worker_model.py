@@ -1,8 +1,10 @@
 import torch
 from hot_worker.augment import Augment
+from hot_worker.config import ENCODER_DIM, ENCODER_TAPS
 from hot_worker.loss import Loss
-from hot_worker.model import DIM, OUTPUTS, Decoder, encode_stages
+from hot_worker.model import DIM, FUSED_DIMS, OUTPUTS, Decoder, encode_both, encode_stages
 from transformers import DINOv3ConvNextConfig, DINOv3ConvNextModel
+from worker_data import FakeConvNet, FakeVit
 
 STAGE_DIMS = (1536, 768, 384, 192)  # the ConvNeXt-L of v1.0-c, whose decoders the prediction code still loads
 
@@ -22,16 +24,16 @@ def test_decoder_output_has_one_map_per_output_at_full_size() -> None:
 
 
 def test_loss_is_the_weighted_sum_of_its_parts() -> None:
-    logits, target = torch.randn(3, 4, 16, 16), torch.rand(3, 4, 16, 16)
-    loss = Loss(1.0, 2.0, 4.0)
-    interior, border, vector = loss.parts(logits, target)
-    assert torch.allclose(loss(logits, target), interior + 2 * border + 4 * vector)
+    logits, target = torch.randn(3, 3, 16, 16), torch.rand(3, 3, 16, 16)
+    loss = Loss(1.0, 4.0)
+    interior, vector = loss.parts(logits, target)
+    assert torch.allclose(loss(logits, target), interior + 4 * vector)
 
 
 def test_loss_is_small_for_a_perfect_prediction() -> None:
-    target = torch.zeros(1, 4, 16, 16)
+    target = torch.zeros(1, 3, 16, 16)
     target[:, 0, 4:12, 4:12] = 1  # an interior
-    target[:, 2:4] = 0.5  # no vectors
+    target[:, 1:3] = 0.5  # no vectors
     logits = (target - 0.5) * 40  # sigmoid(logits) ~ target
     assert Loss()(logits, target) < 0.2
 
@@ -44,7 +46,7 @@ def test_the_colour_and_noise_keep_the_shape_of_the_batch() -> None:
 
 
 def reference_soft(logits: torch.Tensor, target: torch.Tensor, smooth: float = 1.0) -> torch.Tensor:
-    """The loss of an interior or border map as it was written before weights and masks, the formula of dinov3-hot's run.py."""
+    """The loss of a soft map (the interior) as it was written before weights and masks, the formula of dinov3-hot's run.py."""
     prob = torch.sigmoid(logits)
     bce = torch.nn.functional.binary_cross_entropy_with_logits(logits, target)
     return bce + 1 - (2 * (prob * target).sum((0, 2, 3)) + smooth) / (prob.sum((0, 2, 3)) + target.sum((0, 2, 3)) + smooth)
@@ -52,52 +54,52 @@ def reference_soft(logits: torch.Tensor, target: torch.Tensor, smooth: float = 1
 
 def test_without_weights_and_mask_the_loss_is_the_original_one() -> None:
     torch.manual_seed(0)  # pyright: ignore[reportUnknownMemberType]  # torch leaves manual_seed's seed unannotated
-    logits, target = torch.randn(3, 4, 16, 16), torch.rand(3, 4, 16, 16)
+    logits, target = torch.randn(3, 3, 16, 16), torch.rand(3, 3, 16, 16)
     loss = Loss()
     assert torch.allclose(loss.soft(logits[:, 0:1], target[:, 0:1]), reference_soft(logits[:, 0:1], target[:, 0:1]), atol=1e-6)
-    ones = torch.ones(3, 3), torch.ones(3, 3, 16, 16)
+    ones = torch.ones(3, 2), torch.ones(3, 2, 16, 16)
     assert torch.allclose(loss(logits, target), loss(logits, target, *ones), atol=1e-5)  # a weight of 1 and a mask of 1 change nothing
 
 
 def test_a_sample_with_weight_zero_counts_for_nothing() -> None:
     torch.manual_seed(0)  # pyright: ignore[reportUnknownMemberType]  # torch leaves manual_seed's seed unannotated
-    logits, target = torch.randn(2, 4, 16, 16), torch.rand(2, 4, 16, 16)
-    weights = torch.tensor([[1.0, 1.0, 1.0], [0.0, 0.0, 0.0]])
+    logits, target = torch.randn(2, 3, 16, 16), torch.rand(2, 3, 16, 16)
+    weights = torch.tensor([[1.0, 1.0], [0.0, 0.0]])
     changed = logits.clone()
     changed[1] += 5  # whatever the model says about the second sample
     loss = Loss()
     assert torch.allclose(loss(logits, target, weights), loss(changed, target, weights))
-    assert loss(logits, target, torch.zeros(2, 3)) == 0
+    assert loss(logits, target, torch.zeros(2, 2)) == 0
 
 
 def test_the_weights_make_a_weighted_mean_so_the_same_weight_everywhere_changes_nothing() -> None:
     torch.manual_seed(0)  # pyright: ignore[reportUnknownMemberType]  # torch leaves manual_seed's seed unannotated
-    logits, target = torch.randn(2, 4, 16, 16), torch.rand(2, 4, 16, 16)
+    logits, target = torch.randn(2, 3, 16, 16), torch.rand(2, 3, 16, 16)
     loss = Loss()
     plain = loss.parts(logits, target)
-    quarter = loss.parts(logits, target, torch.full((2, 3), 0.25))
-    assert torch.allclose(quarter[2], plain[2], atol=1e-6)  # the vector: exact
-    assert torch.allclose(quarter[:2], plain[:2], atol=5e-3)  # bce + dice: only the smoothing of the dice sees the scale (more on a tiny batch)
+    quarter = loss.parts(logits, target, torch.full((2, 2), 0.25))
+    assert torch.allclose(quarter[1], plain[1], atol=1e-6)  # the vector: exact
+    assert torch.allclose(quarter[0], plain[0], atol=5e-3)  # bce + dice: only the smoothing of the dice sees the scale (more on a tiny batch)
 
 
 def test_with_weight_zero_on_one_sample_the_loss_is_that_of_the_others() -> None:
     torch.manual_seed(0)  # pyright: ignore[reportUnknownMemberType]  # torch leaves manual_seed's seed unannotated
-    logits, target = torch.randn(2, 4, 16, 16), torch.rand(2, 4, 16, 16)
+    logits, target = torch.randn(2, 3, 16, 16), torch.rand(2, 3, 16, 16)
     loss = Loss()
-    weights = torch.tensor([[1.0, 1.0, 1.0], [0.0, 0.0, 0.0]])
+    weights = torch.tensor([[1.0, 1.0], [0.0, 0.0]])
     assert torch.allclose(loss.parts(logits, target, weights), loss.parts(logits[:1], target[:1]), atol=1e-6)
 
 
 def test_pixels_that_are_not_valid_count_for_nothing() -> None:
     torch.manual_seed(0)  # pyright: ignore[reportUnknownMemberType]  # torch leaves manual_seed's seed unannotated
-    logits, target = torch.randn(2, 4, 16, 16), torch.rand(2, 4, 16, 16)
-    valid = torch.ones(2, 3, 16, 16)
+    logits, target = torch.randn(2, 3, 16, 16), torch.rand(2, 3, 16, 16)
+    valid = torch.ones(2, 2, 16, 16)
     valid[:, :, :, 8:] = 0  # the right half is not known
     changed = logits.clone()
     changed[..., 8:] += 5
     loss = Loss()
     assert torch.allclose(loss(logits, target, valid=valid), loss(changed, target, valid=valid))
-    assert loss(logits, target, valid=torch.zeros(2, 3, 16, 16)) == 0  # and a batch with nothing known is not a NaN
+    assert loss(logits, target, valid=torch.zeros(2, 2, 16, 16)) == 0  # and a batch with nothing known is not a NaN
 
 
 def test_the_decoder_is_wide_and_its_width_can_be_read_back_from_the_weights() -> None:
@@ -146,6 +148,19 @@ def test_the_normalised_inputs_are_in_the_weights_and_the_decoder_is_rebuilt_wit
 def test_a_decoder_without_normalised_inputs_has_no_extra_weights() -> None:
     assert not any(key.startswith("input_norms") for key in Decoder().state_dict())  # the checkpoints on the hub load unchanged
     assert Decoder.from_state(Decoder(dim=1024).state_dict()).input_norms[0].__class__ is torch.nn.Identity
+
+
+def test_both_encoders_give_the_maps_the_decoder_fuses_in_order() -> None:
+    size = 64
+    image = torch.randn(2, 3, size, size)
+    maps = [m.float() for m in encode_both(FakeVit(size // 16), FakeConvNet(), image, size // 16, ENCODER_TAPS, ENCODER_DIM)]
+    assert [m.shape[1] for m in maps] == list(FUSED_DIMS)
+    assert [m.shape[-1] for m in maps] == [size // 32, *[size // 16] * len(ENCODER_TAPS), size // 16, size // 8, size // 4]  # each at its size or finer than the one before
+    decoder = Decoder(dim=FUSED_DIMS, normalise=True)
+    decoder.train()(maps, (size, size), image)  # the statistics of the normalised inputs are collected
+    again = Decoder.from_state(decoder.state_dict()).eval()  # strict: every key and shape matches
+    with torch.no_grad():
+        assert again(maps, (size, size), image).shape == (2, OUTPUTS, size, size)
 
 
 def test_a_convnext_gives_its_four_stages_deepest_first() -> None:

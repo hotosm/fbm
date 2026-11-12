@@ -27,6 +27,7 @@ from pipeline.layout import (
     write_version,
 )
 from pipeline.tile import tile_bounds
+from predictions.encoders import Json, encoder_of, output_text
 from predictions.format import CELL, CHANNELS, LEVELS, SIZE, pack, to_levels, unpack
 from predictions.geo import lonlat, vectorise
 from predictions.manifest import DatasetEntry, add_prediction
@@ -38,7 +39,9 @@ from predictions.score import TILE_COUNTS, Benchmark, Labels, load_benchmark, po
 from predictions.strided import STRIDE, StridedStream, corners, fill, kernel
 from predictions.tiles import TileStream
 from predictions.verify import verify
-from predictions.watersheds import WATERSHEDS
+from predictions.watersheds import WATERSHEDS, kind_of
+from training.hot_worker.config import ENCODER, ENCODERS, STAGE_DIMS
+from training.hot_worker.model import OUTPUT, OUTPUTS
 
 importlib.import_module("predictions.models")  # registers the models
 
@@ -244,6 +247,15 @@ def test_a_watershed_stores_every_map_of_its_decoder_and_a_vector_as_two_channel
     assert np.allclose(stored[:, 1], maps[:, 1].reshape(2, SIZE, 2, SIZE, 2).max(axis=(2, 4)))  # thin lines keep their peak
     decoded = vector.decoded(stored[0], 2 * SIZE)
     assert decoded.dtype == np.uint8 and decoded.shape == (4, 2 * SIZE, 2 * SIZE)
+
+
+def test_the_card_the_training_writes_names_both_encoders_and_the_watershed_without_the_perimeter() -> None:
+    card: dict[str, Json] = {"encoder": ENCODER, "output": OUTPUT}  # what the worker writes into config.json
+    assert kind_of(output_text(card)) == "interior-vector" and WATERSHEDS["interior-vector"].outputs == OUTPUTS
+    assert kind_of("") == "vector" and kind_of("3 channels at 512 px: interior seeds, building perimeter, contact dams (sigmoid)") == "contact"
+    spec = encoder_of(card)
+    assert spec.pair is not None and tuple(e.repo for e in spec.pair) == ENCODERS
+    assert spec.dim == STAGE_DIMS[0]  # the first map the decoder takes, which ByDataset checks against the weights
 
 
 # ---------------------------------------------------------------- scores

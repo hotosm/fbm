@@ -33,7 +33,7 @@ TREE = f"https://huggingface.co/{MODEL_REPO}/tree/main"
 TABLE_HEADER = "| model | category | released | what it is |"
 CATEGORY = "Lund AI Society"
 REFERENCE = "Reference"  # the category of a model trained elsewhere, scored for comparison
-THIRD_OUTPUT = "vector"  # what the decoder predicts besides the interior and the border (watersheds.kind_of): every model of this recipe
+THIRD_OUTPUT = "interior-vector"  # the kind of watershed (watersheds.kind_of): the interior and the vector, no perimeter map, every model of this recipe; "vector" before v1.1-b
 MACHINE_SETTINGS = (
     "work",
     "out",

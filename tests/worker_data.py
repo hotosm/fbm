@@ -11,7 +11,7 @@ import pyarrow.parquet as pq
 import shapely
 import torch
 import torch.nn.functional as F
-from hot_worker.config import ENCODER_DIM
+from hot_worker.config import ENCODER_DIM, STAGE_DIMS
 from hot_worker.model import REGISTERS, Layer, Layers
 from hot_worker.preprocess import Label, tile_lat, tile_lon
 from torch import nn
@@ -137,3 +137,16 @@ class FakeVit(nn.Module):
         tokens = self.project(pooled)
         special = torch.zeros(len(tokens), 1 + REGISTERS, ENCODER_DIM)  # the class token and the registers
         return FakeHidden((torch.cat([special, tokens], 1),) * 25)
+
+
+class FakeConvNet(nn.Module):
+    """Stands in for the DINOv3 ConvNeXt-T, which is gated: the image and then four stages of the right shapes, computed from the pixels."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.project = nn.ModuleList(nn.Conv2d(3, dim, 1) for dim in reversed(STAGE_DIMS))  # the shallowest stage first, as in transformers
+        self.requires_grad_(False)
+
+    def forward(self, pixel_values: torch.Tensor, output_hidden_states: bool = True) -> FakeHidden:
+        stages = tuple(project(F.avg_pool2d(pixel_values.float(), stride)) for project, stride in zip(self.project, (4, 8, 16, 32), strict=True))
+        return FakeHidden((pixel_values, *stages))

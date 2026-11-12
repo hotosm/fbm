@@ -1,7 +1,8 @@
 """The frozen DINOv3 encoders the by-dataset decoders were trained on, and how to tell which one a model used from its model card.
 
-The ViT-L/16 is `training.hot_worker.config.ENCODER`, the ViT-S/16 `VIT`; the ConvNeXt-L (v1.0-c) and the other ViTs (ViT-B/16 and the ViT-L/16 pretrained on satellite images) were trained
-with earlier code or `model_encoders.py` of the model repo: the same decoder on the tapped blocks of another ViT. The satellite one takes its own colour statistics.
+The ViT-L/16 and the ConvNeXt-T together are `training.hot_worker.config.ENCODER` (v1.1-b on), the ViT-S/16 `VIT`; the ViT-L/16 alone (v1.0-a to v1.1), the ConvNeXt-L
+(v1.0-c) and the other ViTs (ViT-B/16 and the ViT-L/16 pretrained on satellite images) were trained with earlier code or `model_encoders.py` of the model repo: the same
+decoder on the tapped blocks of another ViT. The satellite one takes its own colour statistics.
 """
 
 from dataclasses import dataclass
@@ -17,20 +18,26 @@ SATELLITE = (
 
 @dataclass(frozen=True)
 class Encoder:
-    repo: str  # the hub id of the ViT or ConvNeXt
+    repo: str  # the hub id of the ViT or ConvNeXt; for two encoders together, theirs joined with "+"
     taps: tuple[int, ...]  # the blocks of a ViT whose output goes to the decoder; none for a ConvNeXt, whose four stages all do
     dim: int  # channels of the first map the decoder takes: the ViT's, or the ConvNeXt's deepest stage
     mean: tuple[float, float, float] = IMAGENET[0]
     std: tuple[float, float, float] = IMAGENET[1]
     convolutional: bool = False
+    pair: tuple["Encoder", "Encoder"] | None = None  # a ViT and a ConvNeXt whose maps one decoder fuses (`hot_worker.model.encode_both`)
 
+
+VITL = Encoder("facebook/dinov3-vitl16-pretrain-lvd1689m", (5, 11, 17, 23), 1024)
+CONVNEXT_T = Encoder("facebook/dinov3-convnext-tiny-pretrain-lvd1689m", (), 768, convolutional=True)
 
 ENCODERS = (
     Encoder("facebook/dinov3-vits16-pretrain-lvd1689m", (2, 5, 8, 11), 384),
     Encoder("facebook/dinov3-vitb16-pretrain-lvd1689m", (2, 5, 8, 11), 768),
-    Encoder("facebook/dinov3-vitl16-pretrain-lvd1689m", (5, 11, 17, 23), 1024),
+    VITL,
     Encoder("facebook/dinov3-vitl16-pretrain-sat493m", (5, 11, 17, 23), 1024, *SATELLITE),
     Encoder("facebook/dinov3-convnext-large-pretrain-lvd1689m", (), 1536, convolutional=True),
+    CONVNEXT_T,
+    Encoder(f"{VITL.repo}+{CONVNEXT_T.repo}", (), CONVNEXT_T.dim, pair=(VITL, CONVNEXT_T)),  # its first map: the ConvNeXt's deepest stage
 )
 
 

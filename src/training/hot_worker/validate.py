@@ -26,7 +26,7 @@ from .model import OUTPUTS, Networks, normalise
 from .runlog import RunLog
 from .watershed import VectorWatershed
 
-type Batch = tuple[Tensor, Tensor]  # images (B, 256, 256, 3) uint8 and targets (B, 4, S, S) uint8
+type Batch = tuple[Tensor, Tensor]  # images (B, 256, 256, 3) uint8 and targets (B, 3, S, S) uint8
 type Metrics = dict[str, dict[str, float]]  # what metrics.json holds: IoU and F1 per output, loss_parts, timing, panoptic
 type Thresholds = dict[str, float]  # the watershed settings that the sweep moves
 type Score = dict[str, float]  # the panoptic quality: pq, sq, rq, tp, fp, fn, tiles
@@ -175,7 +175,7 @@ class Validator:
             self._maps = shared_array(np.float32, (pq_tiles, OUTPUTS, self.cfg.img_size, self.cfg.img_size))
         watershed = VectorWatershed().at_size(self.cfg.img_size)  # the models of this recipe predict a vector
         pixels = PixelMetrics()
-        loss_sum, parts_sum, seen = 0.0, torch.zeros(3), 0
+        loss_sum, parts_sum, seen = 0.0, torch.zeros(len(NAMES)), 0
         pending: list[AsyncResult[list[TileCounts]]] = []
         # the panoptic quality of a batch runs on the CPUs while the GPU does the next batch
         with PanopticPool(self._maps, self.cfg.procs) as pool:

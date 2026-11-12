@@ -95,7 +95,7 @@ def test_the_config_loses_the_settings_of_the_machine(tmp_path: Path) -> None:
 def test_the_postprocess_names_the_tuned_settings_as_the_other_models_do() -> None:
     assert postprocess(METRICS, 256) == {
         "format": 1,
-        "third_output": "vector",
+        "third_output": "interior-vector",
         "grid_px": 256,
         "settings_used": {"FOOTPRINT_INTERIOR": 0.5, "FLOW_STEPS": 40, "MIN_INSTANCE_AREA": 30},
     }

@@ -90,7 +90,7 @@ def test_a_split_gives_images_and_targets_and_their_labels(tmp_path: Path) -> No
     assert isinstance(tiles, Tiles) and len(tiles) == 5
     image, targets = tiles[2]
     assert image.shape == (STORE, STORE, 3) and image.dtype == torch.uint8
-    assert targets.shape == (4, SIZE, SIZE) and targets.dtype == torch.uint8 and targets[0].max() == 255
+    assert targets.shape == (3, SIZE, SIZE) and targets.dtype == torch.uint8 and targets[0].max() == 255
     labels = tiles.labels_of(1, 2)
     assert [xy for _, xy in labels] == [(300001, 200000), (300002, 200000)] and all(len(buildings) == 2 for buildings, _ in labels)
 
@@ -134,7 +134,7 @@ def test_the_window_that_is_the_tile_gives_the_targets_of_the_tile(tmp_path: Pat
     windowed, plain = load_windowed(cfg, "train"), load_split(cfg, "train")
     sample = windowed.sample(1, np.random.default_rng(0))
     expected = plain[1][1].numpy().astype(int)
-    assert sample.image.shape == (SIZE, SIZE, 3) and sample.targets.shape == (4, SIZE, SIZE) and (sample.valid == 1).all()
+    assert sample.image.shape == (SIZE, SIZE, 3) and sample.targets.shape == (3, SIZE, SIZE) and (sample.valid == 1).all()
     different = np.abs(sample.targets.astype(int) - expected)
     assert different.max() <= 12 and (different > 0).mean() < 0.01  # the same maps, up to the rounding of the map projection
 
@@ -144,7 +144,7 @@ def test_a_batch_of_windows_has_an_image_targets_a_mask_and_weights(tmp_path: Pa
     cfg = make_config(tmp_path, batch_size=2)
     images, targets, valid, weights = next(iter(make_loader(load_windowed(cfg, "train"), cfg, shuffle=True)))
     assert images.shape == (2, SIZE, SIZE, 3) and images.dtype == torch.uint8
-    assert targets.shape == (2, 4, SIZE, SIZE) and valid.shape == (2, 3, SIZE, SIZE) and weights.shape == (2, 3)
+    assert targets.shape == (2, 3, SIZE, SIZE) and valid.shape == (2, 2, SIZE, SIZE) and weights.shape == (2, 2)
 
 
 def test_a_building_cut_by_the_border_of_two_tiles_is_whole_in_a_window_over_both(tmp_path: Path) -> None:
@@ -155,11 +155,10 @@ def test_a_building_cut_by_the_border_of_two_tiles_is_whole_in_a_window_over_bot
     cfg = make_config(tmp_path)
     tiles = load_windowed(cfg, "train")
     sample = tiles.render(1, Window(x + 1.0, y + 0.5, 1.0), sharp=False)  # over the seam: pixel column 32 is the border of the tiles
-    interior, border = sample.targets[0], sample.targets[1]
+    interior = sample.targets[0]
     assert (sample.valid == 1).all()
-    assert (interior[32, 12:54] == 255).all()  # one building across the seam, not two
-    assert border[32, 30:35].max() == 0  # and no outline on the seam
-    assert border[32, 8] > 0 and border[32, 57] > 0  # but at its real ends (8 and 58 px)
+    assert (interior[32, 12:54] == 255).all()  # one building across the seam, not two: no outline (and so no margin) on the seam
+    assert interior[32, 4] == 0 and interior[32, 61] == 0  # but it ends at its real ends (8 and 58 px)
     assert sample.image[10, 4, 0] > 150 and sample.image[10, 60, 1] > 150  # red on the left, green on the right
 
 
@@ -201,14 +200,14 @@ def test_a_sample_takes_the_weights_of_its_project(tmp_path: Path) -> None:
     manifest = tmp_path / "data" / "manifest.json"
     manifest.write_text(json.dumps({"projects": {"7": {"name": "n", "weight": 0.25}}}))
     sample = load_windowed(make_config(tmp_path), "train").sample(0, np.random.default_rng(0))
-    assert np.allclose(sample.weights, [0.25, 0.25, 0.25])
+    assert np.allclose(sample.weights, [0.25, 0.25])
     manifest.write_text(json.dumps({"projects": {"7": {"name": "n", "weight": 1.0}}}))
     neutral = load_windowed(make_config(tmp_path), "train").sample(0, np.random.default_rng(0))
-    assert np.allclose(neutral.weights, [1, 1, 1])
+    assert np.allclose(neutral.weights, [1, 1])
     manifest.write_text(json.dumps({"projects": {"7": {"name": "n"}}}))  # a version before v1.0: no weights, and it says so
     with pytest.warns(UserWarning, match="no project weights"):
         old = load_windowed(make_config(tmp_path), "train").sample(0, np.random.default_rng(0))
-    assert np.allclose(old.weights, [1, 1, 1])
+    assert np.allclose(old.weights, [1, 1])
 
 
 def test_the_same_generator_gives_the_same_sample_and_another_a_different_one(tmp_path: Path) -> None:
@@ -246,7 +245,7 @@ def test_the_vectors_point_to_the_building_in_a_window_that_is_turned_or_mirrore
     sample = load_windowed(make_config(tmp_path), "train").render(
         1, Window(x + 0.5, y + 0.5, 1.0, math.radians(degrees), mirror), sharp=False
     )
-    vectors = sample.targets[2:4].astype(np.float32) / 255 * 2 - 1
+    vectors = sample.targets[1:3].astype(np.float32) / 255 * 2 - 1
     centre = SIZE / 2
     for dx, dy in [(-12, 0), (12, 0), (0, -12), (0, 12), (-9, -9), (9, 9)]:
         pixel = (int(centre + dy), int(centre + dx))

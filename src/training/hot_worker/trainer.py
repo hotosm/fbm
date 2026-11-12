@@ -52,7 +52,7 @@ class EpochStats:
 
 type Batch = tuple[
     Tensor, Tensor, Tensor, Tensor
-]  # images (B, S, S, 3) uint8, targets (B, 4, S, S) uint8, valid (B, 3, S, S) float32, weights (B, 3)
+]  # images (B, S, S, 3) uint8, targets (B, 3, S, S) uint8, valid (B, 2, S, S) float32, weights (B, 2)
 
 
 @dataclass

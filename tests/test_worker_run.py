@@ -7,14 +7,15 @@ import pytest
 import torch
 from hot_worker import recipe
 from hot_worker.cli import train
-from hot_worker.config import ENCODER_DIM, Config
+from hot_worker.config import Config
 from hot_worker.data import SHARP, Tiles, WindowedTiles, load_split, load_windowed
-from hot_worker.model import Decoder, Networks
+from hot_worker.model import FUSED_DIMS, Decoder, Networks
 from hot_worker.runlog import RunLog
 from hot_worker.trainer import SlowHost, Trainer, seed_everything
 from worker_data import (
     SIZE,
     TILE,
+    FakeConvNet,
     FakeVit,
     StoredLabel,
     solid,
@@ -64,7 +65,7 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[MakeRun, Pat
         )  # fmt: skip
         cfg = replace(settings, **changes)
         seed_everything(0)
-        nets = Networks(cfg, torch.device("cpu"), FakeVit(cfg.grid), Decoder(dim=ENCODER_DIM), compiled=False)
+        nets = Networks(cfg, torch.device("cpu"), FakeVit(cfg.grid), FakeConvNet(), Decoder(dim=FUSED_DIMS, normalise=True), compiled=False)
         return cfg, nets, RunLog(out)
 
     return make, out
@@ -79,7 +80,7 @@ def test_a_run_writes_its_files_and_the_metrics_of_the_best_epoch(setup: tuple[M
     assert len(history["train_loss"]) == len(history["val_loss"]) == 2 and all(v > 0 for v in history["train_loss"])
     metrics = json.loads((out / "metrics.json").read_text())
     assert metrics["epoch"] in (1, 2) and metrics["val_loss"] == min(history["val_loss"])
-    assert {"interior", "border", "vector", "loss_parts", "timing", "panoptic", "panoptic_tuned_weighted"} <= metrics.keys()
+    assert {"interior", "vector", "loss_parts", "timing", "panoptic", "panoptic_tuned_weighted"} <= metrics.keys()
     weighted = metrics["panoptic_tuned_weighted"]
     assert {"thresholds", "tuned_on", "checked_on"} <= weighted.keys() and {"defaults", "tuned"} <= weighted["checked_on"].keys()
     kinds = {json.loads(line)["kind"] for line in (out / "perf.jsonl").read_text().splitlines()}
@@ -148,7 +149,7 @@ def test_the_weights_are_those_of_the_decoder(setup: tuple[MakeRun, Path]) -> No
     cfg, nets, log = make(epochs=1)
     train(cfg, log, nets, *splits(cfg))
     saved = torch.load(out / "dinov3_decoder_last.pt")
-    assert saved.keys() == Decoder(dim=ENCODER_DIM).state_dict().keys()
+    assert saved.keys() == Decoder(dim=FUSED_DIMS, normalise=True).state_dict().keys()
 
 
 def test_the_trainer_reports_its_loss_as_a_float(setup: tuple[MakeRun, Path]) -> None:

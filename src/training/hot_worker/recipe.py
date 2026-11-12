@@ -9,13 +9,11 @@ weights, and the run that made it recorded the rest in its config.json.
 DECODER_HIDDEN = 128  # channels of the trunk where the encoder's maps are fused: a multiple of 32 (GroupNorm's groups)
 DECODER_FINE = 2  # multiplier of the channels at 1/4, 1/2 and full size: 1 (the narrow decoder of the models before v0.4-lr-wide), 2 or 4
 
-# the targets (preprocess)
-BORDER_RADIUS = 1.0  # px (of 256; 2 at 512 px, the same width on the ground); the border target falls from 1 on the outline to 0 this far away, on both sides
-INTERIOR_MARGIN = 0.5  # px (of 256; 1 at 512 px); the interior target stops this far inside the outline
+# the targets (preprocess): the interior and the vector, no perimeter (the models before v1.1-b had one, a tent of 1 px, with weight 2 in the loss)
+INTERIOR_MARGIN = 0.0  # px (of 256); the interior target stops this far inside the outline: 0 covers the whole building (0.5 before v1.1-b, to keep it off the perimeter map)
 
-# what the three outputs count for in the loss (loss.Loss)
+# what the two outputs count for in the loss (loss.Loss)
 LAMBDA_INTERIOR = 1.0
-LAMBDA_BORDER = 2.0
 LAMBDA_VECTOR = 4.0
 
 # the optimizer (AdamW)

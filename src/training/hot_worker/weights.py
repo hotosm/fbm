@@ -11,9 +11,9 @@ from huggingface_hub.errors import EntryNotFoundError
 if TYPE_CHECKING:
     from .config import Config
 
-type Weights = tuple[float, float, float]  # interior, border, vector
+type Weights = tuple[float, float]  # interior, vector
 
-NEUTRAL: Weights = (1.0, 1.0, 1.0)  # a project that counts in full
+NEUTRAL: Weights = (1.0, 1.0)  # a project that counts in full
 MANIFEST = "manifest.json"
 
 
@@ -33,4 +33,4 @@ def load_project_weights(cfg: "Config") -> dict[int, Weights]:
     projects = json.loads(path.read_text())["projects"]
     if not any("weight" in p for p in projects.values()):
         warnings.warn(f"the manifest of {cfg.dataset} has no project weights (a version before v1.0): every project counts in full", stacklevel=2)
-    return {int(project): (p["weight"], p["weight"], p["weight"]) for project, p in projects.items() if p.get("weight", 1.0) != 1.0}
+    return {int(project): (p["weight"], p["weight"]) for project, p in projects.items() if p.get("weight", 1.0) != 1.0}
