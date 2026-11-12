@@ -9,6 +9,7 @@ lowest or after `recipe.STEPS` steps. A fine-tune on the whole pool has no valid
 """
 
 import json
+import math
 import random
 import time
 from pathlib import Path
@@ -64,6 +65,14 @@ def _logits(model: ByDataset, decoder: Decoder, x: Tensor) -> Tensor:
         return decoder(model.encode(xs), (size, size), xn).float()
 
 
+def lr_at(step: int) -> float:
+    """The learning rate of optimizer step `step` (from 0): a linear warmup to `recipe.LEARNING_RATE`, then a cosine decay to `recipe.MIN_LR` at `recipe.STEPS`."""
+    if step < recipe.WARMUP_STEPS:
+        return recipe.LEARNING_RATE * (0.01 + 0.99 * step / recipe.WARMUP_STEPS)
+    done = min(1.0, (step - recipe.WARMUP_STEPS) / max(1, recipe.STEPS - recipe.WARMUP_STEPS))
+    return recipe.MIN_LR + (recipe.LEARNING_RATE - recipe.MIN_LR) * 0.5 * (1 + math.cos(math.pi * done))
+
+
 def _train_mode(decoder: Decoder) -> None:
     decoder.train()
     decoder.input_norms.eval()  # the normalisation of a ConvNeXt's maps keeps the statistics it was trained with
@@ -114,6 +123,8 @@ def finetune(model: ByDataset, project: Project, tiles: list[TileXY], val: list[
     for step, (images, targets, valid, _) in enumerate(loader, 1):
         x = augment(upsample(images.to(device), size))
         value = loss(_logits(model, decoder, x), targets.to(device).float() / 255, None, valid.to(device))
+        for group in optimizer.param_groups:
+            group["lr"] = lr_at(step - 1)
         optimizer.zero_grad(set_to_none=True)
         value.backward()
         optimizer.step()  # pyright: ignore[reportUnknownMemberType]  # torch's Optimizer.step stub is partly unknown
