@@ -3,7 +3,8 @@
     uv run finetune-benchmark --weights hub:LundAISociety/hot-models/v1.1/decoder.pt \\
         --dataset hub:LundAISociety/hot-building-segmentation@v1.1 --polygons 50 100 200
 
-For each project of `recipe.SPLIT` and each N: the decoder is fine-tuned on the shortest start of the project's pool with N labels (`split`, `train`), predicts
+For each project of `recipe.SPLIT` and each N: the decoder is fine-tuned on the shortest start of the project's pool with N labels, the step chosen by the loss on the
+rest of the pool (`split`, `train`), predicts
 the whole project strided (the pool's tiles are only the surroundings of the eval tiles), and the eval tiles are scored as in `predictions.score`. N = 0, the
 published model as it is, is run first: the others are compared with it. Everything is local, under `<out>/<dataset revision>/`:
 
@@ -107,15 +108,23 @@ def main(argv: list[str] | None = None) -> None:
             used: dict[str, Json] = {}
             for project in found:
                 tiles = project.take(polygons)
-                used[str(project.id)] = {"tiles": len(tiles), "labels": project.labels_in(len(tiles))}
+                val = [tile for tile, _ in project.pool[len(tiles) :]] if tiles else []
+                used[str(project.id)] = {
+                    "tiles": len(tiles),
+                    "labels": project.labels_in(len(tiles)),
+                    "val_tiles": len(val),
+                    "val_labels": project.labels - project.labels_in(len(tiles)) if val else 0,
+                }
                 if (root / "models" / run_id / "tile_scores" / f"{project.id}.parquet").exists():
                     continue
-                print(f"{run_id}, project {project.id}: {len(tiles)} tiles, {project.labels_in(len(tiles))} labels")
+                print(f"{run_id}, project {project.id}: {used[str(project.id)]}")
                 model = base
                 if tiles:
                     trainee = ByDataset(base.weights, args.threshold)
                     trainee.load(args.device)
-                    trained = finetune(trainee, project, tiles, root / "runs" / run_id / "decoders" / str(project.id), args.out / "work")
+                    decoders = root / "runs" / run_id / "decoders" / str(project.id)
+                    trained, step = finetune(trainee, project, tiles, val, decoders, args.out / "work")
+                    print(f"{run_id}, project {project.id}: the decoder of step {step}")
                     del trainee
                     gc.collect()
                     model = ByDataset(Weights(trained, "unpublished", "local"), args.threshold)
@@ -151,6 +160,8 @@ def main(argv: list[str] | None = None) -> None:
                     "batch_size": recipe.BATCH_SIZE,
                     "learning_rate": recipe.LEARNING_RATE,
                     "weight_decay": recipe.WEIGHT_DECAY,
+                    "val_every": recipe.VAL_EVERY,
+                    "patience": recipe.PATIENCE,
                 },
             }
             out.parent.mkdir(parents=True, exist_ok=True)
