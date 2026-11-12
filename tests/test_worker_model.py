@@ -1,10 +1,9 @@
 import torch
 from hot_worker.augment import Augment
+from hot_worker.config import STAGE_DIMS
 from hot_worker.loss import Loss
 from hot_worker.model import DIM, OUTPUTS, Decoder, encode_stages
 from transformers import DINOv3ConvNextConfig, DINOv3ConvNextModel
-
-STAGE_DIMS = (1536, 768, 384, 192)  # the ConvNeXt-L of v1.0-c, whose decoders the prediction code still loads
 
 # the keys of the checkpoints on the hub (LundAISociety/hot-models): the decoder's parts must keep these names
 CHECKPOINT_PARTS = {"projections", "fusion_blocks", "trunk", "up1", "up2", "final_up", "head", "stem1", "stem2", "merge1", "merge2"}
@@ -122,7 +121,7 @@ def test_a_decoder_of_any_width_is_rebuilt_from_its_weights() -> None:
 
 
 def stages(batch: int, size: int) -> list[torch.Tensor]:
-    """Maps of the shapes of a ConvNeXt-L's stages for an image of `size` px, the deepest first."""
+    """Maps of the shapes of a ConvNeXt-T's stages for an image of `size` px, the deepest first."""
     return [torch.randn(batch, dim, size // stride, size // stride) for dim, stride in zip(STAGE_DIMS, (32, 16, 8, 4), strict=True)]
 
 

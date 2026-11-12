@@ -1,5 +1,5 @@
-"""The frozen DINOv3 ViT, the decoder that is trained on its features, and the compiled forward pass. The ConvNeXt of v1.0-c is still
-here for the prediction code.
+"""The frozen DINOv3 encoder (a ConvNeXt; the ViT of the earlier models is still here for the prediction code), the decoder that is
+trained on its features, and the compiled forward pass.
 
 The names of the decoder's parts are the keys of the checkpoints on the hub, so they must not change.
 """
@@ -12,7 +12,7 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from . import recipe
-from .config import DIM, ENCODER, ENCODER_DIM, ENCODER_TAPS, TAPS, Config
+from .config import DIM, ENCODER, STAGE_DIMS, TAPS, Config
 from .config import VIT as VIT  # noqa: PLC0414  (re-exported: the prediction code reads it from here)
 
 MEAN, STD = (
@@ -192,8 +192,8 @@ def _pretrained_convnext(name: str) -> ConvNet:
     return AutoModel.from_pretrained(name, dtype=torch.bfloat16)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # transformers does not type the model it builds
 
 
-def load_convnext(device: torch.device, repo: str) -> ConvNet:
-    """The frozen ConvNeXt in bf16 (prediction with the models of v1.0-c). It has no attention, so no attn_implementation (transformers refuses "sdpa" for it)."""
+def load_convnext(device: torch.device, repo: str = ENCODER) -> ConvNet:
+    """The frozen ConvNeXt in bf16. It has no attention, so no attn_implementation (transformers refuses "sdpa" for it)."""
     return _pretrained_convnext(repo).to(device).eval().requires_grad_(False)
 
 
@@ -204,7 +204,7 @@ def encode_stages(net: ConvNet, x: Tensor) -> list[Tensor]:
     transformers puts the image itself in front of the stages (the last four are the stages whichever version it is). The final
     LayerNorm of the model is not applied: it is on the deepest stage only, and the decoder normalises every map.
     """
-    stages = net(pixel_values=x.to(torch.bfloat16), output_hidden_states=True).hidden_states[-4:]
+    stages = net(pixel_values=x.to(torch.bfloat16), output_hidden_states=True).hidden_states[-len(STAGE_DIMS) :]
     return list(reversed(stages))
 
 
@@ -216,27 +216,26 @@ def normalise(x: Tensor) -> Tensor:
 
 
 class Networks:
-    """The frozen ViT and the decoder, with the compiled versions that the training and validation loops call."""
+    """The frozen encoder and the decoder, with the compiled versions that the training and validation loops call."""
 
-    def __init__(self, cfg: Config, device: torch.device, vit: Backbone, decoder: Decoder, compiled: bool = True) -> None:
+    def __init__(self, cfg: Config, device: torch.device, encoder: ConvNet, decoder: Decoder, compiled: bool = True) -> None:
         self.cfg = cfg
         self.device = device
-        self.vit = vit
+        self.encoder = encoder
         self.decoder = decoder
-        self._encoder: Backbone = torch.compile(vit) if compiled else vit  # pyright: ignore[reportAttributeAccessIssue]  # the compiled module forwards the attributes
+        self._encoder: ConvNet = torch.compile(encoder) if compiled else encoder  # pyright: ignore[reportAttributeAccessIssue]  # the compiled module forwards the attributes
         self._decoder = torch.compile(decoder) if compiled else decoder
 
     @classmethod
     def load(cls, cfg: Config, device: torch.device) -> "Networks":
-        """The ViT from the hub and a new decoder. NCHW: channels_last was 20% slower for this decoder, whose convs have 16-64 channels."""
-        decoder = Decoder(dim=ENCODER_DIM, hidden=recipe.DECODER_HIDDEN, taps=len(ENCODER_TAPS), fine=recipe.DECODER_FINE)
-        return cls(cfg, device, load_vit(device, ENCODER_TAPS, ENCODER), decoder.to(device))
+        """The encoder from the hub and a new decoder. NCHW: channels_last was 20% slower for the ViT's decoder, whose convs have 16-64 channels."""
+        decoder = Decoder(dim=STAGE_DIMS, hidden=recipe.DECODER_HIDDEN, fine=recipe.DECODER_FINE, normalise=True)
+        return cls(cfg, device, load_convnext(device), decoder.to(device))
 
     def logits(self, x: Tensor) -> Tensor:
-        """Logits (B, 4, S, S) of a normalised batch (B, 3, S, S), computed in bf16. The ViT sees it resized to cfg.vit_px."""
+        """Logits (B, 4, S, S) of a normalised batch (B, 3, S, S), computed in bf16. The encoder sees it resized to cfg.vit_px."""
         cfg = self.cfg
         size = (cfg.img_size, cfg.img_size)
         with torch.autocast(self.device.type, torch.bfloat16):
             xs = x if cfg.vit_px == cfg.img_size else F.interpolate(x, size=(cfg.vit_px, cfg.vit_px), mode="bilinear", align_corners=False)
-            features = encode(self._encoder, xs, cfg.grid, ENCODER_TAPS, ENCODER_DIM).to(torch.bfloat16)
-            return self._decoder(features, size, x)
+            return self._decoder(encode_stages(self._encoder, xs), size, x)
