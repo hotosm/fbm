@@ -41,6 +41,7 @@ OUTPUTS = SRC.parent / "outputs" / "runpod"  # gitignored; a run lands in output
 RESUME_FILES = (
     "resume.pt",
     "dinov3_decoder_best.pt",
+    "dinov3_encoder_best.pt",
     "metrics.json",
     "loss_history.json",
     "perf.jsonl",

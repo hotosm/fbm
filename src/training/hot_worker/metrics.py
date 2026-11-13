@@ -1,8 +1,8 @@
 """Pixel metrics, and the panoptic quality of the predicted buildings.
 
 The panoptic quality runs the watershed of `postprocess_vector` on a tile's predicted maps and matches the instances
-to the label polygons (exact, not rasterised) at IoU > 0.5. It is recorded next to the pixel metrics and never used to
-pick the best epoch. The watershed is CPU work, so it runs on a pool of processes that read the maps from shared memory.
+to the label polygons (exact, not rasterised) at IoU > 0.5. It is recorded next to the pixel metrics, and picks the best epoch
+(at the watershed settings of `recipe.VALIDATION_SETTINGS`). The watershed is CPU work, so it runs on a pool of processes that read the maps from shared memory.
 """
 
 import multiprocessing

@@ -163,6 +163,17 @@ def test_both_encoders_give_the_maps_the_decoder_fuses_in_order() -> None:
         assert again(maps, (size, size), image).shape == (2, OUTPUTS, size, size)
 
 
+def test_gradients_reach_the_convnext_and_not_the_vit() -> None:
+    size = 64
+    image = torch.randn(2, 3, size, size)
+    vit, convnext = FakeVit(size // 16), FakeConvNet()
+    vit.project.requires_grad_(True)  # even if the ViT had weights that could learn, nothing is computed for them
+    maps = encode_both(vit, convnext, image, size // 16, ENCODER_TAPS, ENCODER_DIM)
+    torch.stack([m.float().sum() for m in maps]).sum().backward()  # pyright: ignore[reportUnknownMemberType]  # torch's stub leaves backward partly unknown
+    assert all(p.grad is not None and p.grad.abs().sum() > 0 for p in convnext.parameters())
+    assert all(p.grad is None for p in vit.parameters())
+
+
 def test_a_convnext_gives_its_four_stages_deepest_first() -> None:
     """The contract of transformers that `encode_stages` relies on: the image in front of the stages, which come at 1/4 .. 1/32."""
     config = DINOv3ConvNextConfig(hidden_sizes=[8, 16, 32, 64], depths=[1, 1, 1, 1])

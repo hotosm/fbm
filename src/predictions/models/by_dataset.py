@@ -25,6 +25,15 @@ if TYPE_CHECKING:
     from torch import Tensor
 
 
+def encoder_file(weights: Weights) -> Path:
+    """The weights of a trained ConvNeXt, next to the decoder's: `decoder` in the file's name becomes `encoder` (decoder.pt, dinov3_decoder_best.pt), in the same
+    folder, on disk or on the hub at the commit of the decoder."""
+    name = weights.path.name.replace("decoder", "encoder")
+    if weights.repo == "unpublished":
+        return weights.path.with_name(name)
+    return Path(hf_hub_download(weights.repo, f"{weights.subfolder}/{name}" if weights.subfolder else name, revision=weights.revision))
+
+
 def sidecar(weights: Weights, name: str) -> dict[str, Json]:
     """A json file that was uploaded next to the weights (config.json, postprocess.json), or {} when there is none."""
     if weights.repo == "unpublished":
@@ -115,6 +124,8 @@ class ByDataset(PredictionModel):
         if spec.pair is not None:
             vit_spec, convnext_spec = spec.pair
             vit, convnet = net.load_vit(self.device, vit_spec.taps, vit_spec.repo), net.load_convnext(self.device, convnext_spec.repo)
+            if self.card.get("finetuned_encoder") == net.FINETUNED:  # the ConvNeXt was trained: the decoder needs its weights
+                convnet.load_state_dict(torch.load(encoder_file(self.weights), map_location=self.device))
             # the maps of both, in the order the decoder fuses them
             self.encode = lambda xs: net.encode_both(vit, convnet, xs, self.vit_size // 16, vit_spec.taps, vit_spec.dim)
         elif spec.convolutional:

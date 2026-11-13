@@ -32,7 +32,9 @@ from predictions.format import CELL, CHANNELS, LEVELS, SIZE, pack, to_levels, un
 from predictions.geo import lonlat, vectorise
 from predictions.manifest import DatasetEntry, add_prediction
 from predictions.model import REGISTRY, Instances, Maps, Prediction, PredictionModel
-from predictions.models.by_dataset import ByDataset
+from predictions.models import by_dataset
+from predictions.models._common import Weights
+from predictions.models.by_dataset import ByDataset, encoder_file
 from predictions.repolygon import polygons_again
 from predictions.run import run
 from predictions.score import TILE_COUNTS, Benchmark, Labels, load_benchmark, polis, score_set
@@ -41,7 +43,7 @@ from predictions.tiles import TileStream
 from predictions.verify import verify
 from predictions.watersheds import WATERSHEDS, kind_of
 from training.hot_worker.config import ENCODER, ENCODERS, STAGE_DIMS
-from training.hot_worker.model import OUTPUT, OUTPUTS
+from training.hot_worker.model import FINETUNED, OUTPUT, OUTPUTS
 
 importlib.import_module("predictions.models")  # registers the models
 
@@ -249,8 +251,22 @@ def test_a_watershed_stores_every_map_of_its_decoder_and_a_vector_as_two_channel
     assert decoded.dtype == np.uint8 and decoded.shape == (4, 2 * SIZE, 2 * SIZE)
 
 
+def test_the_weights_of_a_trained_convnext_are_next_to_the_decoders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    local = Weights(tmp_path / "dinov3_decoder_best.pt", "unpublished", "local")
+    assert encoder_file(local) == tmp_path / "dinov3_encoder_best.pt"  # in the folder of a run
+    asked: list[tuple[str, str, str | None]] = []
+
+    def download(repo: str, name: str, revision: str | None = None) -> str:
+        asked.append((repo, name, revision))
+        return str(tmp_path / name)
+
+    monkeypatch.setattr(by_dataset, "hf_hub_download", download)
+    hub = Weights(tmp_path / "snapshot" / "v1.1-c" / "decoder.pt", "LundAISociety/hot-models", "abc123", "v1.1-c")
+    assert encoder_file(hub) == tmp_path / "v1.1-c/encoder.pt" and asked == [("LundAISociety/hot-models", "v1.1-c/encoder.pt", "abc123")]  # the commit of the decoder
+
+
 def test_the_card_the_training_writes_names_both_encoders_and_the_watershed_without_the_perimeter() -> None:
-    card: dict[str, Json] = {"encoder": ENCODER, "output": OUTPUT}  # what the worker writes into config.json
+    card: dict[str, Json] = {"encoder": ENCODER, "output": OUTPUT, "finetuned_encoder": FINETUNED}  # what the worker writes into config.json
     assert kind_of(output_text(card)) == "interior-vector" and WATERSHEDS["interior-vector"].outputs == OUTPUTS
     assert kind_of("") == "vector" and kind_of("3 channels at 512 px: interior seeds, building perimeter, contact dams (sigmoid)") == "contact"
     spec = encoder_of(card)

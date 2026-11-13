@@ -118,6 +118,8 @@ class FakeLayers:
 class FakeVit(nn.Module):
     """Stands in for the DINOv3 ViT-L, which is gated: hidden states of the right shape, computed from the pixels."""
 
+    dtype = torch.float32
+
     def __init__(self, grid: int) -> None:
         super().__init__()
         self.grid = grid
@@ -140,12 +142,14 @@ class FakeVit(nn.Module):
 
 
 class FakeConvNet(nn.Module):
-    """Stands in for the DINOv3 ConvNeXt-T, which is gated: the image and then four stages of the right shapes, computed from the pixels."""
+    """Stands in for the DINOv3 ConvNeXt-T, which is gated: the image and then four stages of the right shapes, computed from the pixels. Trainable, as the
+    real one is in a run."""
+
+    dtype = torch.float32
 
     def __init__(self) -> None:
         super().__init__()
         self.project = nn.ModuleList(nn.Conv2d(3, dim, 1) for dim in reversed(STAGE_DIMS))  # the shallowest stage first, as in transformers
-        self.requires_grad_(False)
 
     def forward(self, pixel_values: torch.Tensor, output_hidden_states: bool = True) -> FakeHidden:
         stages = tuple(project(F.avg_pool2d(pixel_values.float(), stride)) for project, stride in zip(self.project, (4, 8, 16, 32), strict=True))

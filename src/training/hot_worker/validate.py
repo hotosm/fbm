@@ -10,6 +10,7 @@ import torch
 from numpy.typing import NDArray
 from torch import Tensor
 
+from . import recipe
 from .config import Config
 from .data import Tiles, make_loader, upsample
 from .hardware import memory_limit
@@ -167,13 +168,14 @@ class Validator:
 
     @torch.no_grad()
     def run(self, tiles: Tiles) -> tuple[float, Metrics]:
-        """The mean loss over the split, and its metrics: pixel IoU and F1, the loss parts, the timing and the panoptic quality."""
+        """The mean loss over the split, and its metrics: pixel IoU and F1, the loss parts, the timing and the panoptic quality (at `recipe.VALIDATION_SETTINGS`)."""
         started = time.time()
         self.nets.decoder.eval()
         pq_tiles = len(tiles)
         if self._maps is None or len(self._maps) != pq_tiles:
             self._maps = shared_array(np.float32, (pq_tiles, OUTPUTS, self.cfg.img_size, self.cfg.img_size))
-        watershed = VectorWatershed().at_size(self.cfg.img_size)  # the models of this recipe predict a vector
+        # the vector watershed, as the models of this recipe predict a vector, with the settings of the recipe
+        watershed = VectorWatershed().at_size(self.cfg.img_size).with_settings(recipe.VALIDATION_SETTINGS)
         pixels = PixelMetrics()
         loss_sum, parts_sum, seen = 0.0, torch.zeros(len(NAMES)), 0
         pending: list[AsyncResult[list[TileCounts]]] = []
