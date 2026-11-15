@@ -19,6 +19,7 @@ dependencies = [
 [project.scripts]
 build-context = "training.context:main"
 generate-predictions = "predictions.cli:main"
+finetune-benchmark = "finetune.cli:main"
 generate-dataset = "pipeline.run:main"
 upload-dataset = "pipeline.upload:main"
 compile-dataset = "pipeline.review.compile:main"
@@ -33,7 +34,7 @@ requires = ["uv_build>=0.11.0,<0.12.0"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-module-name = ["inference", "pipeline", "postprocess_vector", "predictions", "training"]
+module-name = ["finetune", "inference", "pipeline", "postprocess_vector", "predictions", "training"]
 
 [dependency-groups]
 dev = [
