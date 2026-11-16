@@ -14,7 +14,7 @@ from torch.utils.data import DataLoader
 
 from . import recipe
 from .augment import Augment
-from .checkpoint import History, load_best, load_resume, save_epoch, write_json
+from .checkpoint import History, load_resume, save_epoch, write_json
 from .config import Config
 from .data import Tiles, WindowedTiles, make_loader, upsample
 from .hardware import gpu_stats, host_stats
@@ -52,7 +52,7 @@ class EpochStats:
 
 type Batch = tuple[
     Tensor, Tensor, Tensor, Tensor
-]  # images (B, S, S, 3) uint8, targets (B, 3, S, S) uint8, valid (B, 2, S, S) float32, weights (B, 2)
+]  # images (B, S, S, 3) uint8, targets (B, 4, S, S) uint8, valid (B, 3, S, S) float32, weights (B, 3)
 
 
 @dataclass
@@ -84,21 +84,16 @@ class Trainer:
         self.test = test
         self.log = log
         self.device = nets.device
-        groups = [(nets.decoder, 1.0), (nets.convnext, recipe.ENCODER_LR_SCALE)]  # each trained module with its share of the learning rate
-        self.optimizer = torch.optim.AdamW(
-            [{"params": list(module.parameters()), "lr": recipe.LEARNING_RATE * scale, "scale": scale} for module, scale in groups],
-            weight_decay=recipe.WEIGHT_DECAY,
-            fused=self.device.type == "cuda",
-        )
+        self.optimizer = torch.optim.AdamW(nets.decoder.parameters(), lr=recipe.LEARNING_RATE, weight_decay=recipe.WEIGHT_DECAY, fused=self.device.type == "cuda")
         self._seed = cfg.seed
         self._loader = self._new_loader()
         self._total_steps = cfg.epochs * (len(self._loader) // recipe.GRAD_ACCUM)  # of the learning-rate schedule
         self._opt_step = 0  # optimizer steps done
 
     def fit(self) -> None:
-        """Train for cfg.epochs, or from the epoch of out/resume.pt with cfg.resume, and stop early when the validation panoptic quality has not improved for
-        `recipe.PATIENCE` epochs. Each epoch writes its files, see `checkpoint`."""
-        first, history, best = self._resume() if self.cfg.resume else (0, History(), float("-inf"))
+        """Train for cfg.epochs, or from the epoch of out/resume.pt with cfg.resume, and stop early when the validation loss has not improved for `recipe.PATIENCE`
+        epochs. Each epoch writes its files, see `checkpoint`."""
+        first, history, best = self._resume() if self.cfg.resume else (0, History(), float("inf"))
         epoch_seconds: list[float] = []
         for epoch in range(first, self.cfg.epochs):
             started = time.time()
@@ -111,23 +106,23 @@ class Trainer:
             history.samples_per_s.append(stats.samples_per_s)
             history.lr.append(self._lr())
             self._log_epoch(epoch, stats, val_loss, metrics)
-            is_best = history.val_pq[-1] > best
-            best = max(best, history.val_pq[-1])
+            is_best = val_loss < best
+            best = min(best, val_loss)
             best_metrics = {"epoch": epoch + 1, "val_loss": val_loss, **metrics} if is_best else None
-            save_epoch(self.cfg.out, epoch + 1, self.nets.decoder, self.nets.convnext, self.optimizer, history, best_metrics, self._opt_step)
+            save_epoch(self.cfg.out, epoch + 1, self.nets.decoder, self.optimizer, history, best_metrics, self._opt_step)
             self.log(f"saved epoch {epoch + 1}")  # launch.py copies the results off the machine when it sees this
             if self.cfg.max_minutes and self.log.elapsed() / 60 + max(epoch_seconds) / 60 > self.cfg.max_minutes:
                 self.log("time budget reached, stopping")
                 break
-            if len(history.val_pq) - 1 - int(np.argmax(history.val_pq)) >= recipe.PATIENCE:  # the first highest, as `is_best` takes it
-                self.log(f"validation panoptic quality has not improved for {recipe.PATIENCE} epochs, stopping")
+            if len(history.val_loss) - 1 - int(np.argmin(history.val_loss)) >= recipe.PATIENCE:  # the first lowest, as `is_best` takes it
+                self.log(f"validation loss has not improved for {recipe.PATIENCE} epochs, stopping")
                 break
 
     def tune_best(self) -> None:
         """Tune the watershed settings with the best epoch's weights on a sample of the training tiles, each counted by the weight of
         its project, and check them against the defaults on another sample. The result goes into metrics.json."""
         out = self.cfg.out
-        load_best(out, self.nets.decoder, self.nets.convnext, self.device)
+        self.nets.decoder.load_state_dict(torch.load(out / "dinov3_decoder_best.pt", map_location=self.device))
         tune_at, check_at = draw_samples(len(self.train), TUNE_TILES, self.cfg.seed)
         found = sweep(self._sample(tune_at), lambda: self._sample(check_at), self.cfg.procs, self.log, VectorWatershed().at_size(self.cfg.img_size))
         self.log.perf(kind="tune", s=round(found.seconds, 1), evals=len(found.trail), pq=round(found.tuned_pq, 4), checked_pq=round(found.checked_pq, 4))
@@ -141,7 +136,7 @@ class Trainer:
         """Score the test split with the best epoch's weights, at the default watershed settings and at the tuned ones (when `tune_best`
         found them), and put the result in metrics.json under `test`. Nothing is chosen with it: it is read once, after the epoch and the settings are."""
         out = self.cfg.out
-        load_best(out, self.nets.decoder, self.nets.convnext, self.device)
+        self.nets.decoder.load_state_dict(torch.load(out / "dinov3_decoder_best.pt", map_location=self.device))
         recorded = json.loads((out / "metrics.json").read_text())
         loss, metrics = self.validator.run(self.test)
         result: dict[str, object] = {"epoch": recorded["epoch"], "tiles": len(self.test), "loss": loss, **metrics}
@@ -163,13 +158,13 @@ class Trainer:
         return Sample(self.validator.maps_of(tiles), tiles.labels_of(0, len(tiles)), weights)
 
     def _resume(self) -> tuple[int, History, float]:
-        first, self._opt_step, history = load_resume(self.cfg.out, self.nets.decoder, self.nets.convnext, self.optimizer, self.device)
+        first, self._opt_step, history = load_resume(self.cfg.out, self.nets.decoder, self.optimizer, self.device)
         torch.manual_seed(self.cfg.seed + first)  # pyright: ignore[reportUnknownMemberType]  # not the draws of an uninterrupted run, but fresh ones for the epochs still to run
         torch.cuda.manual_seed_all(self.cfg.seed + first)
         self._seed = self.cfg.seed + first
         self._loader = self._new_loader()
         self.log(f"resumed after epoch {first}, at optimizer step {self._opt_step} of {self._total_steps}")
-        return first, history, max(history.val_pq)
+        return first, history, min(history.val_loss)
 
     def _new_loader(self) -> DataLoader[Batch]:
         """The training loader, built once per run: its workers and its shuffling go on from epoch to epoch."""
@@ -204,7 +199,7 @@ class Trainer:
                 window.loader_wait += waited
                 if steps % recipe.GRAD_ACCUM == 0:
                     for group in self.optimizer.param_groups:
-                        group["lr"] = lr_at(self._opt_step, self._total_steps) * group["scale"]
+                        group["lr"] = lr_at(self._opt_step, self._total_steps)
                     self.optimizer.step()  # pyright: ignore[reportUnknownMemberType]  # torch's Optimizer.step stub is partly unknown
                     self._opt_step += 1
                     self.optimizer.zero_grad(set_to_none=True)

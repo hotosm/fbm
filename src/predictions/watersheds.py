@@ -185,12 +185,8 @@ class Vector(Watershed):
     def from_pairs(cls, pairs: Sequence[str]) -> Self:
         return cls(postprocess_vector.Settings.from_pairs(pairs))
 
-    def split(self, maps: Tile) -> tuple[NDArray[np.float32], NDArray[np.float32] | None, NDArray[np.float32]]:
-        """One tile's maps as `postprocess_vector` takes them: the interior, the perimeter (none without that map) and the vector."""
-        return maps[0], maps[1], maps[2:4]
-
     def instances(self, maps: Tile) -> Labels:
-        return postprocess_vector.instance_map(*self.split(maps), self.flow)
+        return postprocess_vector.instance_map(maps[0], maps[1], maps[2:4], self.flow)
 
     def at_size(self, size: int) -> Self:
         return type(self)(postprocess_vector.DEFAULT.scaled(size))
@@ -210,19 +206,6 @@ class Vector(Watershed):
                 **{k: type(getattr(self.flow, k))(v) for k, v in settings.items()},
             )
         )
-
-
-@register_watershed
-class InteriorVector(Vector):
-    """Interior and the vector, without the perimeter map (v1.1-b on): the building domain is the interior alone."""
-
-    name, outputs = "interior-vector", 3
-    channels = ("mask", "vector_x", "vector_y")
-    pooling = ("mean", "mean", "mean")
-    tunable = postprocess_vector.TUNABLE_WITHOUT_BORDER
-
-    def split(self, maps: Tile) -> tuple[NDArray[np.float32], NDArray[np.float32] | None, NDArray[np.float32]]:
-        return maps[0], None, maps[1:3]
 
 
 class Own(Watershed):
@@ -293,9 +276,6 @@ class Edt(Own):
 
 def kind_of(output_text: str) -> str:
     """The watershed a decoder needs, from the `output` line of its model card ("3 channels at 512 px: interior seeds, building perimeter, contact dams (sigmoid)"):
-    contact dams, a depth, the vector without the perimeter ("no border", `training.hot_worker.model.OUTPUT`), or (when it names none of these) the vector
-    with the perimeter of the models from v0.2-vector up to v1.1-b."""
+    contact dams, a depth, or (when it names neither) the vector of every model since v0.2-vector."""
     text = output_text.lower()
-    if "no border" in text:
-        return InteriorVector.name
     return Contact.name if "contact" in text else Depth.name if "depth" in text else Vector.name

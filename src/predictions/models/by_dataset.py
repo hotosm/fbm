@@ -1,8 +1,8 @@
-"""The by-dataset models: a frozen DINOv3 encoder (a ViT, a ConvNeXt, or one of each) and a decoder trained on one dataset version (LundAISociety/hot-models).
+"""The by-dataset models: a frozen DINOv3 encoder (a ViT, or a ConvNeXt) and a decoder trained on one dataset version (LundAISociety/hot-models).
 
 The network is the training's own (`training.hot_worker.model`). Which encoder, how many maps and how the buildings are found follow from the weights: the model card
 (`config.json`, next to them on the hub) names the encoder and what the decoder predicts, and `watersheds.kind_of` turns that into a `Watershed` (contact dams, a depth, or the
-vector towards the building centre, the kind of every model since v0.2-vector, with the perimeter map or without it). Settings are the ones published with the model (`postprocess.json`), then
+vector towards the building centre, the kind of every model since v0.2-vector). Settings are the ones published with the model (`postprocess.json`), then
 `--threshold`. A model of a new kind needs a `Watershed` subclass and, for another network, its own `PredictionModel`.
 """
 
@@ -23,15 +23,6 @@ from predictions.watersheds import WATERSHEDS, Vector, Watershed, kind_of
 
 if TYPE_CHECKING:
     from torch import Tensor
-
-
-def encoder_file(weights: Weights) -> Path:
-    """The weights of a trained ConvNeXt, next to the decoder's: `decoder` in the file's name becomes `encoder` (decoder.pt, dinov3_decoder_best.pt), in the same
-    folder, on disk or on the hub at the commit of the decoder."""
-    name = weights.path.name.replace("decoder", "encoder")
-    if weights.repo == "unpublished":
-        return weights.path.with_name(name)
-    return Path(hf_hub_download(weights.repo, f"{weights.subfolder}/{name}" if weights.subfolder else name, revision=weights.revision))
 
 
 def sidecar(weights: Weights, name: str) -> dict[str, Json]:
@@ -83,14 +74,14 @@ class ByDataset(PredictionModel):
         default = WATERSHEDS[kind_of(output_text(self.card))].from_pairs([])
         size = _int(self.card, "img_size") or self.grid
         if isinstance(default, Vector) and size != self.grid:
-            default = type(default)(default.flow.scaled(size))  # the defaults, as for the model's own maps
+            default = Vector(default.flow.scaled(size))  # the defaults, as for the model's own maps
         given = thresholds_of(pairs)
         published = {k: v for k, v in published_settings(weights).items() if k in default.settings()}
         # in px of the model's own maps, as the training's sweep gives them
         self.watershed: Watershed = default.with_settings({**published, **given})
         # the maps are enlarged to self.grid below, and so are the lengths and areas
         if isinstance(self.watershed, Vector) and size != self.grid:
-            self.watershed = type(self.watershed)(self.watershed.flow.scaled(self.grid, size))
+            self.watershed = Vector(self.watershed.flow.scaled(self.grid, size))
         self.channels = self.watershed.channels  # every map of the decoder is stored: the buildings can be found again from the files
         self.channel_names = self.watershed.channel_names
         self.vector_channels = self.watershed.vector
@@ -120,18 +111,10 @@ class ByDataset(PredictionModel):
         self.out_size = _int(self.card, "img_size") or 512  # the decoder's output
         self.vit_size = _int(self.card, "vit_size") or self.out_size  # what the backbone sees
         spec = self.encoder_spec
-        self.encode: Callable[[Tensor], Tensor | list[Tensor]]
-        if spec.pair is not None:
-            vit_spec, convnext_spec = spec.pair
-            vit, convnet = net.load_vit(self.device, vit_spec.taps, vit_spec.repo), net.load_convnext(self.device, convnext_spec.repo)
-            if self.card.get("finetuned_encoder") == net.FINETUNED:  # the ConvNeXt was trained: the decoder needs its weights
-                convnet.load_state_dict(torch.load(encoder_file(self.weights), map_location=self.device))
-            # the maps of both, in the order the decoder fuses them
-            self.encode = lambda xs: net.encode_both(vit, convnet, xs, self.vit_size // 16, vit_spec.taps, vit_spec.dim)
-        elif spec.convolutional:
+        if spec.convolutional:
             convnet = net.load_convnext(self.device, spec.repo)
             # the four stages, the deepest first
-            self.encode = lambda xs: net.encode_stages(convnet, xs)
+            self.encode: Callable[[Tensor], Tensor | list[Tensor]] = lambda xs: net.encode_stages(convnet, xs)
         else:
             vit = net.load_vit(self.device, spec.taps, spec.repo)  # a ViT without the blocks after the last tap
             self.encode = lambda xs: net.encode(vit, xs, self.vit_size // 16, spec.taps, spec.dim).to(torch.bfloat16)

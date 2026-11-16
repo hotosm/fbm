@@ -8,12 +8,12 @@ import torch
 
 from . import recipe
 from .augment import Augment
-from .checkpoint import load_published_decoder, write_json
+from .checkpoint import write_json
 from .config import ENCODER, Config, parse_args
 from .data import Tiles, WindowedTiles, load_split, load_windowed
 from .hardware import system_info
 from .loss import Loss
-from .model import FINETUNED, OUTPUT, Networks
+from .model import Networks
 from .runlog import RunLog
 from .trainer import EXIT_SLOW_HOST, SlowHost, Trainer, seed_everything
 from .validate import Validator
@@ -29,28 +29,21 @@ def run(cfg: Config, log: RunLog) -> None:
     torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = True
     torch.backends.cudnn.benchmark = True
     seed_everything(cfg.seed)  # before the decoder is created: its initial weights, and the augmentation draws on the GPU
-    write_json(cfg.out / "config.json", {**asdict(cfg), "encoder": ENCODER, "output": OUTPUT, "finetuned_encoder": FINETUNED})  # the prediction code reads these from it
+    write_json(cfg.out / "config.json", {**asdict(cfg), "encoder": ENCODER})  # the prediction code reads the encoder from it
     write_json(cfg.out / "system.json", system_info(cfg, device))
     train_tiles = load_windowed(cfg, recipe.TRAIN_SPLIT)  # before the encoder: a wrong dataset fails at once
     val_tiles, test_tiles = load_split(cfg, recipe.VAL_SPLIT), load_split(cfg, recipe.TEST_SPLIT)  # also before the encoder
-    nets = Networks.load(cfg, device)
-    if recipe.INIT_DECODER:
-        load_published_decoder(nets.decoder, recipe.INIT_DECODER, device)
-        log(f"the decoder starts from {recipe.INIT_DECODER}")
-    train(cfg, log, nets, train_tiles, val_tiles, test_tiles)
+    train(cfg, log, Networks.load(cfg, device), train_tiles, val_tiles, test_tiles)
 
 
 def train(cfg: Config, log: RunLog, nets: Networks, train_tiles: WindowedTiles, val_tiles: Tiles, test_tiles: Tiles) -> None:
     """Train `nets` on the dataset of `cfg`, choosing the best epoch on `val_tiles`; sweep the watershed settings with it, score `test_tiles`
     with it once, and push the results."""
-    loss = Loss(recipe.LAMBDA_INTERIOR, recipe.LAMBDA_VECTOR).to(nets.device)
+    loss = Loss(recipe.LAMBDA_INTERIOR, recipe.LAMBDA_BORDER, recipe.LAMBDA_VECTOR).to(nets.device)
     validator = Validator(cfg, nets, loss, log)
     trainer = Trainer(cfg, nets, loss, Augment(nets.device), validator, train_tiles, val_tiles, test_tiles, log)
-    decoder, convnext = (sum(p.numel() for p in module.parameters()) for module in (nets.decoder, nets.convnext))
-    log(
-        f"training: {len(train_tiles)} tiles, validating on {len(val_tiles)} tiles, testing on {len(test_tiles)}, "
-        f"params {decoder / 1e6:.2f}M (decoder) + {convnext / 1e6:.2f}M (ConvNeXt, at {recipe.ENCODER_LR_SCALE:g} x the learning rate)"
-    )
+    parameters = sum(p.numel() for p in nets.decoder.parameters())
+    log(f"training: {len(train_tiles)} tiles, validating on {len(val_tiles)} tiles, testing on {len(test_tiles)}, params {parameters / 1e6:.2f}M")
     log_inputs(cfg, log, train_tiles)
     trainer.fit()
     try:

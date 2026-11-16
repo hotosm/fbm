@@ -1,7 +1,7 @@
 """The watershed as the training's sweeps see it: something that finds the buildings in a tile's maps with settings, and says which settings are worth moving.
 
-`predictions.watersheds` has one class for each kind of decoder and fits this protocol; the worker does not import it (it is the pod's own package), and trains the vector one
-without the perimeter map, `VectorWatershed`, so the validation of a run and the sweep after it need nothing else.
+`predictions.watersheds` has one class for each kind of decoder and fits this protocol; the worker does not import it (it is the pod's own package), and trains the vector one,
+`VectorWatershed`, so the validation of a run and the sweep after it need nothing else.
 """
 
 from dataclasses import asdict, dataclass, field, replace
@@ -9,10 +9,7 @@ from typing import ClassVar, Protocol, Self, runtime_checkable
 
 import numpy as np
 from numpy.typing import NDArray
-from postprocess_vector import DEFAULT, TUNABLE_WITHOUT_BORDER, Settings, instance_map
-
-type Map = NDArray[np.float32]
-type Split = tuple[Map, Map | None, Map]  # the interior (S, S), the perimeter (S, S) or none, the vector (2, S, S)
+from postprocess_vector import DEFAULT, TUNABLE, Settings, instance_map
 
 
 class Watershed(Protocol):
@@ -43,26 +40,19 @@ class Flowing(Watershed, Protocol):
 
     flow: Settings
 
-    def split(self, maps: NDArray[np.float32]) -> Split:
-        """One tile's maps (outputs, S, S) as `postprocess_vector` takes them: the interior, the perimeter (none without that map) and the vector."""
-        ...
-
 
 @dataclass(frozen=True)
 class VectorWatershed:
-    """The vector watershed of the models this recipe trains: the interior and the vector, no perimeter map."""
+    """The vector watershed of the models this recipe trains."""
 
-    tunable: ClassVar[tuple[str, ...]] = TUNABLE_WITHOUT_BORDER
+    tunable: ClassVar[tuple[str, ...]] = TUNABLE
     flow: Settings = field(default=DEFAULT)
 
     def has_keep_rule(self) -> bool:
         return True
 
-    def split(self, maps: NDArray[np.float32]) -> Split:
-        return maps[0], None, maps[1:3]
-
     def instances(self, maps: NDArray[np.float32]) -> NDArray[np.int32]:
-        return instance_map(*self.split(maps), self.flow)
+        return instance_map(maps[0], maps[1], maps[2:4], self.flow)
 
     def at_size(self, size: int) -> Self:
         return type(self)(DEFAULT.scaled(size))

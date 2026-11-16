@@ -1,17 +1,19 @@
-"""Fine-tune the decoder of a published model on the start of a project's pool, and choose the step with the rest of the pool.
+"""Fine-tune the output head of a published model on the start of a project's pool, and choose the step with the rest of the pool.
 
 The samples are made as in training (`hot_worker.data.WindowedTiles`: windows shifted, zoomed and turned around a tile, seeing only the tiles that are
-trained on, so no label of the rest of the pool or of the eval part), with the training's colour augmentation and loss. The encoder is frozen.
+trained on, so no label of the rest of the pool or of the eval part), with the training's colour augmentation and loss. Only the head is trainable,
+and its loss includes a penalty for moving away from its published weights.
 
-The rest of the pool is the validation: its tiles as stored, without augmentation, every `recipe.VAL_EVERY` steps and before the first, so the published
-decoder is a candidate too. The decoder with the lowest validation loss is kept, and the fine-tune stops after `recipe.PATIENCE` validations without a new
-lowest or after `recipe.STEPS` steps. A fine-tune on the whole pool has no validation left: it keeps the last step. The eval part is never seen here.
+The rest of the pool is the validation: its tiles as stored, without augmentation, before training, at early steps and every `recipe.VAL_EVERY` steps.
+The decoder with the lowest validation loss is kept, and the fine-tune stops after `recipe.PATIENCE` regular validations without a new lowest or after
+`recipe.STEPS` steps. A fine-tune on the whole pool has no validation left: it keeps the last step. The eval part is never seen here.
 """
 
 import json
 import math
 import random
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -78,6 +80,41 @@ def _train_mode(decoder: Decoder) -> None:
     decoder.input_norms.eval()  # the normalisation of a ConvNeXt's maps keeps the statistics it was trained with
 
 
+def head_parameters(decoder: Decoder) -> tuple[list[torch.nn.Parameter], list[Tensor]]:
+    """Freeze the decoder except its head and retain the original head weights and bias."""
+    decoder.requires_grad_(False)
+    decoder.head.requires_grad_(True)
+    parameters = list(decoder.head.parameters())
+    return parameters, [parameter.detach().clone() for parameter in parameters]
+
+
+def distance_to_base(parameters: Sequence[Tensor], base: Sequence[Tensor]) -> Tensor:
+    """Sum of squared differences from the published head, including its bias."""
+    return torch.stack([(parameter - original).square().sum() for parameter, original in zip(parameters, base, strict=True)]).sum()
+
+
+def validation_due(step: int) -> bool:
+    return step in recipe.EARLY_VAL_STEPS or step % recipe.VAL_EVERY == 0
+
+
+class Checkpoints:
+    """Keep the first lowest-loss checkpoint and count regular checks since it."""
+
+    def __init__(self) -> None:
+        self.validations: list[tuple[int, float]] = []
+        self.best: dict[str, Tensor] | None = None
+
+    def add(self, step: int, value: float, decoder: Decoder) -> int:
+        if not self.validations or value < min(v for _, v in self.validations):
+            self.best = {k: v.detach().clone() for k, v in decoder.state_dict().items()}
+        self.validations.append((step, value))
+        return min(self.validations, key=lambda v: v[1])[0]
+
+    def should_stop(self, step: int, chosen: int) -> bool:
+        regular_since_best = sum(1 for s, _ in self.validations if s > chosen and s % recipe.VAL_EVERY == 0)
+        return step % recipe.VAL_EVERY == 0 and regular_since_best >= recipe.PATIENCE
+
+
 @torch.no_grad()
 def _validate(model: ByDataset, decoder: Decoder, loader: DataLoader[tuple[Tensor, Tensor]], loss: Loss) -> float:
     """The loss on the validation tiles, a mean over the tiles."""
@@ -92,7 +129,7 @@ def _validate(model: ByDataset, decoder: Decoder, loader: DataLoader[tuple[Tenso
 
 
 def finetune(model: ByDataset, project: Project, tiles: list[TileXY], val: list[TileXY], out: Path, work: Path) -> tuple[Path, int]:
-    """Train the decoder of `model` (loaded) on `tiles` of the project's pool, choosing the step by the loss on `val` (the rest of the pool), and write it to
+    """Train the output head of `model` (loaded) on `tiles` of the project's pool, choosing the step by the loss on `val` (the rest of the pool), and write it to
     `out/decoder.pt` with the model card and the watershed settings of the published model next to it, so that `ByDataset` reads them as for the published
     one. The losses go to `out/losses.json`. Returns the decoder's file and the step it is from (0: the published decoder)."""
     device = model.device
@@ -110,19 +147,20 @@ def finetune(model: ByDataset, project: Project, tiles: list[TileXY], val: list[
     loss = Loss(training.LAMBDA_INTERIOR, training.LAMBDA_BORDER, training.LAMBDA_VECTOR).to(device)
     augment = Augment(device, compiled=False)
     decoder = model.decoder
+    parameters, base = head_parameters(decoder)
     _train_mode(decoder)
-    optimizer = torch.optim.AdamW(decoder.parameters(), lr=recipe.LEARNING_RATE, weight_decay=recipe.WEIGHT_DECAY)
+    optimizer = torch.optim.AdamW(parameters, lr=recipe.LEARNING_RATE, weight_decay=recipe.WEIGHT_DECAY)
     losses: list[float] = []
-    validations: list[tuple[int, float]] = []  # (step, loss)
-    best: dict[str, Tensor] | None = None
+    checkpoints = Checkpoints()
     if val_loader is not None:
-        validations.append((0, _validate(model, decoder, val_loader, loss)))
-        best = {k: v.detach().clone() for k, v in decoder.state_dict().items()}
-        print(f"  step 0  val {validations[-1][1]:.4f} (the published decoder)")
+        value = _validate(model, decoder, val_loader, loss)
+        checkpoints.add(0, value, decoder)
+        print(f"  step 0  val {value:.4f} (the published decoder)")
     started = time.time()
     for step, (images, targets, valid, _) in enumerate(loader, 1):
         x = augment(upsample(images.to(device), size))
         value = loss(_logits(model, decoder, x), targets.to(device).float() / 255, None, valid.to(device))
+        value = value + recipe.L2_TO_BASE * distance_to_base(parameters, base)
         for group in optimizer.param_groups:
             group["lr"] = lr_at(step - 1)
         optimizer.zero_grad(set_to_none=True)
@@ -132,20 +170,17 @@ def finetune(model: ByDataset, project: Project, tiles: list[TileXY], val: list[
         if step % LOG_EVERY == 0:
             rate = step * recipe.BATCH_SIZE / (time.time() - started)
             print(f"  step {step}/{recipe.STEPS}  loss {np.mean(losses[-LOG_EVERY:]):.4f}  {rate:.1f} samples/s")
-        if val_loader is not None and step % recipe.VAL_EVERY == 0:
+        if val_loader is not None and validation_due(step):
             value = _validate(model, decoder, val_loader, loss)
-            if value < min(v for _, v in validations):
-                best = {k: v.detach().clone() for k, v in decoder.state_dict().items()}
-            validations.append((step, value))
-            chosen = min(validations, key=lambda v: v[1])[0]  # the first lowest
+            chosen = checkpoints.add(step, value, decoder)
             print(f"  step {step}  val {value:.4f}  lowest at step {chosen}")
-            if (step - chosen) // recipe.VAL_EVERY >= recipe.PATIENCE:
-                print(f"  no new lowest validation loss for {recipe.PATIENCE} validations, stopping")
+            if checkpoints.should_stop(step, chosen):
+                print(f"  no new lowest validation loss for {recipe.PATIENCE} regular validations, stopping")
                 break
-    if best is not None:
-        decoder.load_state_dict(best)
-    chosen = min(validations, key=lambda v: v[1])[0] if validations else len(losses)
-    print(f"  kept the decoder of step {chosen}" + ("" if validations else " (the last: no validation tiles left in the pool)"))
+    if checkpoints.best is not None:
+        decoder.load_state_dict(checkpoints.best)
+    chosen = min(checkpoints.validations, key=lambda v: v[1])[0] if checkpoints.validations else len(losses)
+    print(f"  kept the decoder of step {chosen}" + ("" if checkpoints.validations else " (the last: no validation tiles left in the pool)"))
     decoder.eval()
     out.mkdir(parents=True, exist_ok=True)
     weights = out / "decoder.pt"
@@ -157,7 +192,7 @@ def finetune(model: ByDataset, project: Project, tiles: list[TileXY], val: list[
         "val_tiles": len(val),
         "chosen_step": chosen,
         "loss": [round(v, 5) for v in losses],
-        "val_loss": [[s, round(v, 5)] for s, v in validations],
+        "val_loss": [[s, round(v, 5)] for s, v in checkpoints.validations],
     }
     (out / "losses.json").write_text(json.dumps(record) + "\n")
     return weights, chosen

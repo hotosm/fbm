@@ -160,6 +160,7 @@ def main(argv: list[str] | None = None) -> None:
                     "batch_size": recipe.BATCH_SIZE,
                     "learning_rate": recipe.LEARNING_RATE,
                     "weight_decay": recipe.WEIGHT_DECAY,
+                    "early_val_steps": list(recipe.EARLY_VAL_STEPS),
                     "val_every": recipe.VAL_EVERY,
                     "patience": recipe.PATIENCE,
                 },

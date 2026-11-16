@@ -11,7 +11,7 @@ from pathlib import Path
 from predictions.format import BASELINE, METRICS_REPO
 from training import publish
 from training.hot_worker import recipe
-from training.hot_worker.config import ENCODERS
+from training.hot_worker.config import ENCODER
 from training.js import JSON, dig, string
 from training.runpod import Log, log
 
@@ -119,11 +119,12 @@ def check_hf(dataset: str, token: str, revision: str, context: str | None, name:
     say(f"HF: token of {dig(who, 'name')} ({dig(who, 'auth', 'accessToken', 'displayName') or 'unnamed token'})")
     hub = [s for s in [dataset, *(context or "").split(",")] if s]
     shas = commits_of(token, hub, dataset, revision)
-    for encoder in ENCODERS:  # gated, each: the token's account must have accepted the licence of every one
-        try:
-            hf_get(f"https://huggingface.co/{encoder}/resolve/main/config.json", token, "HEAD")
-        except urllib.error.HTTPError as error:
-            raise fail(f"no access to the DINOv3 licence ({error.code}): accept the licence at https://huggingface.co/{encoder}") from error
+    try:
+        hf_get(
+            f"https://huggingface.co/{ENCODER}/resolve/main/config.json", token, "HEAD"
+        )  # gated: the token's account must have accepted the licence
+    except urllib.error.HTTPError as error:
+        raise fail(f"no access to the DINOv3 licence ({error.code}): accept the licence at https://huggingface.co/{ENCODER}") from error
     try:
         hf_get(f"https://huggingface.co/api/models/{publish.MODEL_REPO}/tree/main/{name}", token)
     except urllib.error.HTTPError as error:

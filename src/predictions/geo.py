@@ -77,8 +77,8 @@ def vectorise(
     flat = labels.ravel()
     counts = np.bincount(flat, minlength=n + 1)
     sums = np.bincount(flat, weights=np.asarray(score, np.float64).ravel(), minlength=n + 1)
-    if regularise is not None:  # to a 1e-3 px grid, so sub-pixel vertices that nearly touch can't make it invalid; settings scaled to the tile (w), not the padded map
-        found: list[regular.Outline] = [(k, shapely.set_precision(g, 1e-3)) for k, g in regular.regular_outlines(labels, regularise.scaled(w))]  # pyright: ignore[reportUnknownMemberType]  # shapely's stub
+    if regularise is not None:  # to a 1e-3 px grid, so sub-pixel vertices that nearly touch can't make it invalid
+        found: list[regular.Outline] = [(k, shapely.set_precision(g, 1e-3)) for k, g in regular.outlines(labels, regularise)]  # pyright: ignore[reportUnknownMemberType]  # shapely's stub
     else:
         found = regular.pixel_outlines(labels, simplify_px)
     out: list[tuple[int, bytes, float, bool]] = []

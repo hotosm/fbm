@@ -2,8 +2,7 @@
 
 The folder is what the repo's standard asks of every new model (LundAISociety/hot-models/<name>/):
 
-decoder.pt          the weights of the epoch with the highest validation panoptic quality (a bare state dict)
-encoder.pt          when the run trained the ConvNeXt (`finetuned_encoder` in config.json): its weights of that epoch, which the decoder needs (a bare state dict, fp32)
+decoder.pt          the weights of the epoch with the lowest validation loss (a bare state dict)
 config.json         the run's config.json without the settings of the machine it ran on
 loss_history.json,  perf.jsonl, metrics.json: written by the worker
 postprocess.json    the tuned watershed settings of metrics.json
@@ -34,7 +33,7 @@ TREE = f"https://huggingface.co/{MODEL_REPO}/tree/main"
 TABLE_HEADER = "| model | category | released | what it is |"
 CATEGORY = "Lund AI Society"
 REFERENCE = "Reference"  # the category of a model trained elsewhere, scored for comparison
-THIRD_OUTPUT = "interior-vector"  # the kind of watershed (watersheds.kind_of): the interior and the vector, no perimeter map, every model of this recipe; "vector" before v1.1-b
+THIRD_OUTPUT = "vector"  # what the decoder predicts besides the interior and the border (watersheds.kind_of): every model of this recipe
 MACHINE_SETTINGS = (
     "work",
     "out",
@@ -160,8 +159,6 @@ def build(out: Path, folder: Path, launch: Launch) -> None:
     """Make `folder` from the worker's `out`; the folder's name is the model's."""
     folder.mkdir(parents=True)
     shutil.copy(out / "dinov3_decoder_best.pt", folder / "decoder.pt")
-    if (out / "dinov3_encoder_best.pt").exists():
-        shutil.copy(out / "dinov3_encoder_best.pt", folder / "encoder.pt")
     for name in ("loss_history.json", "perf.jsonl", "metrics.json"):
         shutil.copy(out / name, folder / name)
     config = read(out / "config.json")

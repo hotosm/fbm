@@ -10,7 +10,6 @@ import torch
 from numpy.typing import NDArray
 from torch import Tensor
 
-from . import recipe
 from .config import Config
 from .data import Tiles, make_loader, upsample
 from .hardware import memory_limit
@@ -27,7 +26,7 @@ from .model import OUTPUTS, Networks, normalise
 from .runlog import RunLog
 from .watershed import VectorWatershed
 
-type Batch = tuple[Tensor, Tensor]  # images (B, 256, 256, 3) uint8 and targets (B, 3, S, S) uint8
+type Batch = tuple[Tensor, Tensor]  # images (B, 256, 256, 3) uint8 and targets (B, 4, S, S) uint8
 type Metrics = dict[str, dict[str, float]]  # what metrics.json holds: IoU and F1 per output, loss_parts, timing, panoptic
 type Thresholds = dict[str, float]  # the watershed settings that the sweep moves
 type Score = dict[str, float]  # the panoptic quality: pq, sq, rq, tp, fp, fn, tiles
@@ -168,16 +167,15 @@ class Validator:
 
     @torch.no_grad()
     def run(self, tiles: Tiles) -> tuple[float, Metrics]:
-        """The mean loss over the split, and its metrics: pixel IoU and F1, the loss parts, the timing and the panoptic quality (at `recipe.VALIDATION_SETTINGS`)."""
+        """The mean loss over the split, and its metrics: pixel IoU and F1, the loss parts, the timing and the panoptic quality."""
         started = time.time()
         self.nets.decoder.eval()
         pq_tiles = len(tiles)
         if self._maps is None or len(self._maps) != pq_tiles:
             self._maps = shared_array(np.float32, (pq_tiles, OUTPUTS, self.cfg.img_size, self.cfg.img_size))
-        # the vector watershed, as the models of this recipe predict a vector, with the settings of the recipe
-        watershed = VectorWatershed().at_size(self.cfg.img_size).with_settings(recipe.VALIDATION_SETTINGS)
+        watershed = VectorWatershed().at_size(self.cfg.img_size)  # the models of this recipe predict a vector
         pixels = PixelMetrics()
-        loss_sum, parts_sum, seen = 0.0, torch.zeros(len(NAMES)), 0
+        loss_sum, parts_sum, seen = 0.0, torch.zeros(3), 0
         pending: list[AsyncResult[list[TileCounts]]] = []
         # the panoptic quality of a batch runs on the CPUs while the GPU does the next batch
         with PanopticPool(self._maps, self.cfg.procs) as pool:

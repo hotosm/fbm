@@ -1,8 +1,7 @@
 """Model maps -> building instances for the models that predict a vector towards the building centre instead of contact dams.
 
-The vector maps are the x and y of a unit vector from each building pixel towards its building's centre (the
-point farthest from the outline), stored as (v + 1) / 2. Besides them a decoder predicts the interior, and the perimeter (every
-model before v1.1-b) or not: without it the building domain is the interior alone. Every building pixel follows the vectors for `flow_steps` steps,
+The third and fourth maps are the x and y of a unit vector from each building pixel towards its building's centre (the
+point farthest from the outline), stored as (v + 1) / 2. Every building pixel follows the vectors for `flow_steps` steps,
 as in Cellpose; where at least `flow_min_px` pixels end close together is a building, and each pixel belongs to the
 building its path ends in. Self-contained (numpy and opencv), because the training worker is copied to the pod next to it.
 """
@@ -73,21 +72,17 @@ class Settings:
 
 DEFAULT = Settings()
 TUNABLE = ("footprint_interior", "footprint_border", "flow_steps", "flow_min_px", "min_instance_area")  # what the training's sweep moves
-TUNABLE_WITHOUT_BORDER = tuple(name for name in TUNABLE if name != "footprint_border")  # the same, for a decoder without the perimeter map
 
 
-def instance_map(interior: np.ndarray, boundary: np.ndarray | None, vectors: np.ndarray, settings: Settings = DEFAULT) -> np.ndarray:
-    """Instance ids (1..N, 0 = background) of the buildings in a tile's probability maps, [H, W] int32. `vectors` is [2, H, W]; `boundary`
-    is None for a decoder without the perimeter map, whose building domain is then the interior alone (footprint_border does nothing)."""
+def instance_map(interior: np.ndarray, boundary: np.ndarray, vectors: np.ndarray, settings: Settings = DEFAULT) -> np.ndarray:
+    """Instance ids (1..N, 0 = background) of the buildings in a tile's probability maps, [H, W] int32. `vectors` is [2, H, W]."""
     interior = np.asarray(interior, np.float32)
     h, w = interior.shape
     out = np.zeros((h, w), np.int32)
     # the building domain: interior, and perimeter attached to it
     core = interior > settings.footprint_interior
-    footprint = core
-    if boundary is not None:
-        near = cv2.dilate(core.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
-        footprint = core | ((np.asarray(boundary, np.float32) > settings.footprint_border) & near)
+    near = cv2.dilate(core.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    footprint = core | ((np.asarray(boundary, np.float32) > settings.footprint_border) & near)
     ys, xs = np.nonzero(footprint)
     if not len(ys):
         return out
@@ -131,7 +126,7 @@ def instance_map(interior: np.ndarray, boundary: np.ndarray | None, vectors: np.
     if settings.keep_max_area > 0:
         doubtful = np.nonzero(keep & (counts < settings.keep_max_area))[0]
         if len(doubtful):
-            features = piece_features(out, interior, None if boundary is None else np.asarray(boundary, np.float32), d, doubtful)
+            features = piece_features(out, interior, np.asarray(boundary, np.float32), d, doubtful)
             keep[doubtful] = settings.keep_bias + features @ settings.keep_weights() >= 0
     renumber = np.zeros(len(counts), np.int32)
     renumber[keep] = np.arange(1, int(keep.sum()) + 1)
@@ -141,13 +136,10 @@ def instance_map(interior: np.ndarray, boundary: np.ndarray | None, vectors: np.
 KEEP_FEATURES = ("ring", "max", "mean", "vector", "perimeter")  # the columns of piece_features, and the keep_* weights of Settings
 
 
-def piece_features(
-    labels: np.ndarray, interior: np.ndarray, boundary: np.ndarray | None, d: np.ndarray, ids: np.ndarray
-) -> NDArray[np.float64]:
+def piece_features(labels: np.ndarray, interior: np.ndarray, boundary: np.ndarray, d: np.ndarray, ids: np.ndarray) -> NDArray[np.float64]:
     """(len(ids), 5) features of the instances `ids` of `labels`, the columns of KEEP_FEATURES: the mean interior probability of the 8-connected
     1 px outer ring (clipped to the map, other instances included; 0 without one), the highest and the mean interior probability, the mean
-    length of the vector (`d`, [2, H, W], in -1..1) and the mean perimeter probability inside the instance (0 without a perimeter map: a
-    constant column, which the keep rule's fit gives the weight 0)."""
+    length of the vector (`d`, [2, H, W], in -1..1) and the mean perimeter probability inside the instance."""
     h, w = labels.shape
     out = np.zeros((len(ids), len(KEEP_FEATURES)))
     ys, xs = np.nonzero(labels)  # the bounding box of each instance
@@ -172,7 +164,7 @@ def piece_features(
             float(inside.max()),
             float(inside.mean()),
             float(length[a:b, c:e][me].mean()),
-            0.0 if boundary is None else float(boundary[a:b, c:e][me].mean()),
+            float(boundary[a:b, c:e][me].mean()),
         )
     return out
 
