@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from training import job
+from training.js import JSON
 from training.orchestrate import Attempt, Budget, Chunk, Machine, Plan, Timeline, execute
 from training.runpod import PodLost, pod_of, to_fetch
 
@@ -187,7 +188,40 @@ def test_only_plain_names_directly_in_out_are_fetched_and_unchanged_files_are_no
 def test_a_pod_without_an_id_is_an_error_not_an_empty_name() -> None:
     with pytest.raises(TypeError):
         pod_of({"name": "trn-x"})
-    assert pod_of({"id": "p", "name": "trn-x", "portMappings": {"22": 1234, "x": "y"}})["portMappings"] == {"22": 1234}
+    assert pod_of({"id": "p", "name": "trn-x"})["ssh_port"] is None
+
+
+def test_a_pod_is_read_from_the_v2_shape() -> None:
+    raw: JSON = {
+        "id": "p",
+        "name": "trn-x",
+        "status": "RUNNING",
+        "cost": 0.34,
+        "gpu": {"id": "NVIDIA GeForce RTX 4090", "count": 1, "vcpuCount": 16, "memory": 62},
+        "ssh": {
+            "proxy": {"host": "ssh.runpod.io", "port": 22, "username": "x", "command": ""},
+            "direct": {"host": "1.2.3.4", "port": 40022, "username": "root", "command": ""},
+        },
+    }
+    pod = pod_of(raw)
+    assert (pod["status"], pod["cost"], pod["vcpus"], pod["ram_gb"], pod["ssh_host"], pod["ssh_port"]) == (
+        "RUNNING",
+        0.34,
+        16,
+        62,
+        "1.2.3.4",
+        40022,
+    )
+
+
+def test_the_ssh_port_falls_back_to_the_runtime_port_mapping_of_port_22() -> None:
+    ports: JSON = [
+        {"private": 8888, "public": 1, "type": "http", "ip": "9.9.9.9"},
+        {"private": 22, "public": 40100, "type": "tcp", "ip": "5.6.7.8"},
+    ]
+    pod = pod_of({"id": "p", "name": "trn-x", "ssh": {"proxy": None, "direct": None}, "runtime": {"ports": ports}})
+    assert (pod["ssh_host"], pod["ssh_port"]) == ("5.6.7.8", 40100)
+    assert pod_of({"id": "p", "name": "trn-x", "ssh": {"proxy": None, "direct": None}, "runtime": None})["ssh_host"] == ""
 
 
 def test_pod_lost_is_an_exception() -> None:
