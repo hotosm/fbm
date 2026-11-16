@@ -29,7 +29,7 @@ def run(cfg: Config, log: RunLog) -> None:
     torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = True
     torch.backends.cudnn.benchmark = True
     seed_everything(cfg.seed)  # before the decoder is created: its initial weights, and the augmentation draws on the GPU
-    write_json(cfg.out / "config.json", {**asdict(cfg), "encoder": ENCODER, "output": OUTPUT, "finetuned_encoder": FINETUNED})  # the prediction code reads these from it
+    write_json(cfg.out / "config.json", {**asdict(cfg), "encoder": ENCODER, "output": OUTPUT, "finetuned_encoder": FINETUNED, "convnext_px": recipe.CONVNEXT_PX})  # the prediction code reads these from it
     write_json(cfg.out / "system.json", system_info(cfg, device))
     train_tiles = load_windowed(cfg, recipe.TRAIN_SPLIT)  # before the encoder: a wrong dataset fails at once
     val_tiles, test_tiles = load_split(cfg, recipe.VAL_SPLIT), load_split(cfg, recipe.TEST_SPLIT)  # also before the encoder

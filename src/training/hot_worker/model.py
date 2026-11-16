@@ -219,12 +219,18 @@ def encode_stages(net: ConvNet, x: Tensor) -> list[Tensor]:
     return list(reversed(stages))
 
 
-def encode_both(vit: Backbone, net: ConvNet, x: Tensor, grid: int, taps: tuple[int, ...], dim: int) -> list[Tensor]:
+def encode_both(vit: Backbone, net: ConvNet, x: Tensor, grid: int, taps: tuple[int, ...], dim: int, convnext_px: int = 0) -> list[Tensor]:
     """Normalised images (B, 3, S, S) -> the maps of both encoders in the order the decoder fuses them (FUSED_DIMS): the ConvNeXt's deepest
     stage (1/32), the ViT's taps (1/16, `grid` tokens a side, the shallowest first), then the ConvNeXt's 1/16, 1/8 and 1/4 stages, so each
     map is added to what has been fused at its size or a coarser one. Gradients flow through the ConvNeXt, when it is trainable, and not
-    through the ViT."""
-    stages = encode_stages(net, x)
+    through the ViT.
+
+    With `convnext_px` (v1.1-d), the ConvNeXt sees the image enlarged to that many px (the ViT still sees it as it is): its stages come at `convnext_px` / 32, / 16, / 8 and / 4 px, and its
+    1/4 stage, which is then finer than the decoder's 1/4 trunk, is averaged down to the size of the 1/4 stage of the image itself."""
+    enlarged = bool(convnext_px) and convnext_px != x.shape[-1]
+    stages = encode_stages(net, F.interpolate(x, size=(convnext_px, convnext_px), mode="bilinear", align_corners=False) if enlarged else x)
+    if enlarged:
+        stages[-1] = F.avg_pool2d(stages[-1], convnext_px // x.shape[-1])
     return [stages[0], *encode(vit, x, grid, taps, dim).to(torch.bfloat16).unbind(1), *stages[1:]]
 
 
@@ -260,5 +266,5 @@ class Networks:
         size = (cfg.img_size, cfg.img_size)
         with torch.autocast(self.device.type, torch.bfloat16):
             xs = x if cfg.vit_px == cfg.img_size else F.interpolate(x, size=(cfg.vit_px, cfg.vit_px), mode="bilinear", align_corners=False)
-            features = encode_both(self._vit, self._convnext, xs, cfg.grid, ENCODER_TAPS, ENCODER_DIM)
+            features = encode_both(self._vit, self._convnext, xs, cfg.grid, ENCODER_TAPS, ENCODER_DIM, recipe.CONVNEXT_PX)
             return self._decoder(features, size, x)

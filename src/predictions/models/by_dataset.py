@@ -127,7 +127,8 @@ class ByDataset(PredictionModel):
             if self.card.get("finetuned_encoder") == net.FINETUNED:  # the ConvNeXt was trained: the decoder needs its weights
                 convnet.load_state_dict(torch.load(encoder_file(self.weights), map_location=self.device))
             # the maps of both, in the order the decoder fuses them
-            self.encode = lambda xs: net.encode_both(vit, convnet, xs, self.vit_size // 16, vit_spec.taps, vit_spec.dim)
+            convnext_px = _int(self.card, "convnext_px")  # v1.1-d: the ConvNeXt sees the image enlarged to this many px
+            self.encode = lambda xs: net.encode_both(vit, convnet, xs, self.vit_size // 16, vit_spec.taps, vit_spec.dim, convnext_px)
         elif spec.convolutional:
             convnet = net.load_convnext(self.device, spec.repo)
             # the four stages, the deepest first

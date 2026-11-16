@@ -1,9 +1,12 @@
-"""The training recipe: the numbers of a run that are not flags. v1.1-c goes on from the decoder of v1.1-b and trains the ConvNeXt with it (the rest as before).
+"""The training recipe: the numbers of a run that are not flags. v1.1-d is v1.1-c with the ConvNeXt-T on the tile enlarged to 512 px; its stage 2 goes on from the decoder of its stage 1 and trains the ConvNeXt with it.
 
 Change one here to train with another. The worker reads them as `recipe.NAME` when it needs them (not copied into its own
 names), so a test can set one. The published models do not depend on these: `Decoder.from_state` reads a model's widths from its
 weights, and the run that made it recorded the rest in its config.json.
 """
+
+# the encoders: the ViT-L sees the image as it is (256 px), the ConvNeXt-T the image enlarged to CONVNEXT_PX px (its 1/4 stage is averaged down to the decoder's 1/4 trunk, model.encode_both); 0 = as it is
+CONVNEXT_PX = 512
 
 # the decoder (model.Decoder)
 DECODER_HIDDEN = 128  # channels of the trunk where the encoder's maps are fused: a multiple of 32 (GroupNorm's groups)
@@ -17,15 +20,14 @@ LAMBDA_INTERIOR = 1.0
 LAMBDA_VECTOR = 4.0
 
 # where the run starts: the decoder of a published model (<org>/<repo>/<path in the repo>), or None for a new one. The ConvNeXt always starts from the pretrained DINOv3.
-INIT_DECODER: str | None = "LundAISociety/hot-models/v1.1-b/decoder.pt"
+INIT_DECODER: str | None = "LundAISociety/hot-models/v1.1-d/stage1/decoder.pt"
 
 # the watershed settings that the validation scores the panoptic quality with, and so picks the best epoch with: in px of the 256 px maps, those the sweep over
-# single tiles found for the decoder the run starts from (`panoptic_tuned_weighted` in v1.1-b's metrics.json, tuned on training tiles). The defaults are far from where
-# a sweep ends (interior 0.83 against 0.43): v1.1-b's decoder scores PQ 0.580 on the validation split at the defaults and 0.625 at these. They were tuned for that
-# decoder, not for the ones this run makes, so the run's own sweep at the end may find others.
+# single tiles found for the decoder the run starts from (`panoptic_tuned_weighted` in the metrics.json of v1.1-d's stage 1, `stage1/metrics.json`, tuned on training tiles).
+# They were tuned for that decoder, not for the ones this run makes, so the run's own sweep at the end may find others.
 VALIDATION_SETTINGS: dict[str, float] = {
-    "footprint_interior": 0.43, "flow_steps": 65, "flow_min_px": 3, "min_instance_area": 6,
-    "keep_max_area": 150, "keep_bias": -9.5195, "keep_ring": -0.8569, "keep_max": 3.4206, "keep_mean": 4.7497, "keep_vector": 4.024, "keep_perimeter": 0.0,
+    "footprint_interior": 0.48, "flow_steps": 65, "flow_min_px": 6, "min_instance_area": 6,
+    "keep_max_area": 150, "keep_bias": -8.5046, "keep_ring": -2.417, "keep_max": 3.6537, "keep_mean": 4.8219, "keep_vector": 2.7602, "keep_perimeter": 0.0,
 }  # fmt: skip
 
 # the optimizer (AdamW)
