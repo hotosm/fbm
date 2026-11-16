@@ -1,7 +1,7 @@
 """`finetune-benchmark`: fine-tune a published model on N labelled buildings of each project it has not seen, and score it on the rest of the project.
 
     uv run finetune-benchmark --weights hub:LundAISociety/hot-models/v1.1/decoder.pt \\
-        --dataset hub:LundAISociety/hot-building-segmentation@v1.1 --polygons 50 100 200
+        --dataset hub:LundAISociety/hot-building-segmentation@v1.1 --polygons 50 100 200 400 600 800
 
 For each project of `recipe.SPLIT` and each N: the decoder is fine-tuned on the shortest start of the project's pool with N labels, the step chosen by the loss on the
 rest of the pool (`split`, `train`), predicts

@@ -46,3 +46,11 @@ def test_a_fine_tune_takes_the_shortest_start_of_the_pool_with_enough_labels() -
     assert project.labels_in(3) == 35
     with pytest.raises(SystemExit):
         project.take(236)
+
+
+def test_larger_budgets_take_nested_whole_tiles() -> None:
+    project = Project(1, Path("unused"), [((i, 0), 30) for i in range(27)])
+    taken = [project.take(budget) for budget in (400, 600, 800)]
+    assert [project.labels_in(len(tiles)) for tiles in taken] == [420, 600, 810]
+    assert taken[0] == taken[1][: len(taken[0])]
+    assert taken[1] == taken[2][: len(taken[1])]
