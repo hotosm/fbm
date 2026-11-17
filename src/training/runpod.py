@@ -9,17 +9,23 @@ import shlex
 import subprocess
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, TypedDict, overload
 
-from training.js import JSON, num, string
+from training.js import JSON, dig, num, string
 
-REST = "https://rest.runpod.io/v1"
+REST = "https://api.runpod.io/v2"  # v1 (rest.runpod.io/v1) was retired on 2026-11-15
 GRAPHQL = "https://api.runpod.io/graphql"
 PREFIX = "trn-"  # of the name of every pod a run rents
+GONE = (
+    "EXITED",
+    "ERROR",
+    "TERMINATED",
+)  # the statuses of a pod that will not run again; a new one is PROVISIONING, then STARTING, then RUNNING
 RETRIES = 8  # tries of a request when the connection fails: about 5 minutes
 POD_ENV = (  # ssh sessions on a pod do not inherit the container's environment: this puts its pod id and API key back
     "eval \"$(tr '\\0' '\\n' </proc/1/environ | grep -E '^RUNPOD_(POD_ID|API_KEY)=' | sed \"s/^\\([^=]*\\)=\\(.*\\)$/export \\1='\\2'/\")\"; "
@@ -41,31 +47,45 @@ class Pod(TypedDict):
 
     id: str
     name: str
-    desiredStatus: str | None
-    costPerHr: float | None
-    vcpuCount: float | None
-    memoryInGb: float | None
-    publicIp: str
-    portMappings: dict[str, int]  # container port -> public port
+    status: str | None
+    cost: float | None  # $ per hour
+    vcpus: float | None
+    ram_gb: float | None
+    ssh_host: str  # empty until the pod's sshd is reachable
+    ssh_port: int | None
+
+
+def ssh_endpoint(raw: dict[str, JSON]) -> tuple[str, int | None]:
+    """(host, port) of the pod's own sshd: `ssh.direct`, else the public mapping of its port 22 in `runtime.ports`; ("", None) while it has neither.
+    Not `ssh.proxy`: it carries an interactive shell only, no scp."""
+    host, port = string(dig(raw, "ssh", "direct", "host")), num(dig(raw, "ssh", "direct", "port"))
+    if host and port is not None:
+        return host, int(port)
+    ports = dig(raw, "runtime", "ports")
+    for mapping in ports if isinstance(ports, list) else []:
+        ip, public = string(dig(mapping, "ip")), num(dig(mapping, "public"))
+        if num(dig(mapping, "private")) == 22 and string(dig(mapping, "type")) == "tcp" and ip and public is not None:
+            return ip, int(public)
+    return "", None
 
 
 def pod_of(raw: JSON) -> Pod:
     """A pod from RunPod's answer. A missing id or name is an error: an empty one would make a teardown `DELETE /pods/`."""
     if not isinstance(raw, dict):
         raise TypeError(f"RunPod: a pod came back as {raw!r}")
-    ports = raw.get("portMappings")
     identity, name = raw.get("id"), raw.get("name")
     if not isinstance(identity, str) or not isinstance(name, str):
         raise TypeError(f"RunPod: a pod without a text id and name: {raw!r}")
+    host, port = ssh_endpoint(raw)
     return {
         "id": identity,
         "name": name,
-        "desiredStatus": string(raw.get("desiredStatus")),
-        "costPerHr": num(raw.get("costPerHr")),
-        "vcpuCount": num(raw.get("vcpuCount")),
-        "memoryInGb": num(raw.get("memoryInGb")),
-        "publicIp": string(raw.get("publicIp")) or "",
-        "portMappings": {k: v for k, v in ports.items() if isinstance(v, int)} if isinstance(ports, dict) else {},
+        "status": string(raw.get("status")),
+        "cost": num(raw.get("cost")),
+        "vcpus": num(dig(raw, "gpu", "vcpuCount")),
+        "ram_gb": num(dig(raw, "gpu", "memory")),
+        "ssh_host": host,
+        "ssh_port": port,
     }
 
 
@@ -120,15 +140,23 @@ class RunPod:
             return json.loads(reply.read())["data"]
 
     def pods(self) -> list[Pod]:
-        code, pods = self.request("GET", "/pods")
-        if code != 200 or not isinstance(pods, list):
-            raise RuntimeError(f"RunPod: listing pods failed ({code}): {pods}")
-        return [pod_of(p) for p in pods]
+        """All pods of the account, page by page."""
+        found: list[Pod] = []
+        cursor: str | None = None
+        while True:
+            code, page = self.request("GET", "/pods" + (f"?cursor={urllib.parse.quote(cursor)}" if cursor else ""))
+            pods = dig(page, "pods")
+            if code != 200 or not isinstance(pods, list):
+                raise RuntimeError(f"RunPod: listing pods failed ({code}): {page}")
+            found += [pod_of(p) for p in pods]
+            cursor = string(dig(page, "pagination", "nextCursor"))
+            if dig(page, "pagination", "hasNextPage") is not True or not cursor:
+                return found
 
     def pod(self, pod_id: str) -> Pod | None:
         """The pod, or None when RunPod says it is gone; an API hiccup raises."""
         code, pod = self.request("GET", f"/pods/{pod_id}")
-        if code == 404 or (isinstance(pod, dict) and pod.get("desiredStatus") not in (None, "RUNNING")):
+        if code == 404 or (isinstance(pod, dict) and pod.get("status") in GONE):
             return None
         if not isinstance(pod, dict):
             raise TypeError(f"RunPod: pod {pod_id} came back as {pod!r} ({code})")
@@ -311,7 +339,7 @@ def reap(runpod: RunPod) -> None:
         return
     for pod in pods:
         print(
-            f"  {pod['name']}  {pod.get('costPerHr')}$/h  {pod.get('desiredStatus')}",
+            f"  {pod['name']}  {pod['cost']}$/h  {pod['status']}",
             "  ->",
             "deleted" if runpod.teardown(pod["name"]) else "STILL THERE",
         )

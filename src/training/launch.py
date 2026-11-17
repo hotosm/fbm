@@ -300,7 +300,11 @@ def main() -> None:
     if not re.fullmatch(r"[\w.-]+", args.name):
         die(f"{args.name!r} is not a folder name: letters, digits, . _ -")
     if args.dry_run:
-        log("dry run: " + json.dumps(spec().body(run, "<per-run key>")))
+        pods = spec()
+        log(
+            "dry run, the first try (then each GPU type in order, with fewer vCPUs, in the next cloud): "
+            + json.dumps(pods.body(run, "<per-run key>", pods.clouds[0], pods.gpus[0], pods.min_vcpus[0]))
+        )
         log("script:\n" + job.render(stages(worker_args(dataset, run, extra, MAX_HOURS), args.name, "<commit>")))
         return
     pinned = Pinned(
