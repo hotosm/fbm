@@ -2,7 +2,7 @@
 
 # the split of the projects (split.py)
 SPLIT = "test"  # the projects that no model is trained on
-POOL_POLYGONS = 800  # labels the pool of a project holds at least: the most a fine-tune can use
+POOL_POLYGONS = 450  # labels the pool of a project holds at least: the most a fine-tune can use
 SEED = 0  # of the seed tile the pool grows from
 
 # the fine-tune (train.py): only the decoder's output head is trained

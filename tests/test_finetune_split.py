@@ -1,5 +1,6 @@
 """The pool of the fine-tuning benchmark: it grows from a labelled tile to the nearest ones, stops once it holds POOL_POLYGONS labels, and a fine-tune takes the shortest start of it."""
 
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -50,7 +51,6 @@ def test_a_fine_tune_takes_the_shortest_start_of_the_pool_with_enough_labels() -
 
 def test_larger_budgets_take_nested_whole_tiles() -> None:
     project = Project(1, Path("unused"), [((i, 0), 30) for i in range(27)])
-    taken = [project.take(budget) for budget in (400, 600, 800)]
-    assert [project.labels_in(len(tiles)) for tiles in taken] == [420, 600, 810]
-    assert taken[0] == taken[1][: len(taken[0])]
-    assert taken[1] == taken[2][: len(taken[1])]
+    taken = [project.take(budget) for budget in (50, 100, 200, 300, 450)]
+    assert [project.labels_in(len(tiles)) for tiles in taken] == [60, 120, 210, 300, 450]
+    assert all(a == b[: len(a)] for a, b in pairwise(taken))
