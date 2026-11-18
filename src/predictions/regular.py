@@ -11,6 +11,14 @@ stay round. OpenCV, rasterio and Shapely; the same code as fAIr-models' lundai_d
    diagonal corners that are short (`chamfer`) or straight cuts (`corner`) are squared, and the corners re-intersected. A
    snap that moves a corner more than `max_move` px, changes the area by > 15 % or the shape by > 30 % is not taken.
 4. Overlaps are removed, round huts first, then larger first.
+5. Corner fill: where two perpendicular walls would meet at a right corner if continued but the outline dents in between
+   (a tree, a shadow), the corner is completed. Steps 1-4 run once to find the outlines left alone (round huts and
+   outlines of `round_n` or more vertices); each other building's pixel outline (Douglas-Peucker `fill_simplify`) is
+   squared with and without the fill and the difference burnt into the background of the label map; steps 1-4 run again
+   on that map; the final outlines are filled once more (`refill_share`, `refill_area`), clipped by the other buildings;
+   and the vertices on the straight line between their neighbours dropped. A fill drops a run of at most FILL_RUN lines
+   between the two walls, only adds area, misses at most `fill_share` of each wall and adds at most `fill_area` of the
+   building; a clean two-wall step (an L shape) is kept.
 
 Lengths are px of a 512 px tile's maps (about 0.15 m at z19) and `outlines` scales them to the label map's grid.
 Coordinates are pixels, x right, y down.
@@ -25,7 +33,7 @@ import numpy as np
 import shapely
 from affine import Affine
 from numpy.typing import NDArray
-from rasterio.features import shapes
+from rasterio.features import rasterize, shapes
 from shapely.geometry import MultiPolygon, Polygon, shape
 from shapely.geometry.base import BaseGeometry
 
@@ -37,6 +45,10 @@ Labels = NDArray[np.integer]
 Wall = tuple[Literal["H"], float] | tuple[Literal["V"], float]
 Free = tuple[Literal["F"], Floats, Floats]
 Line = Wall | Free
+Fill = tuple[float, float]  # (share, area): the corner fill's limits
+FILL_RUN = 6  # lines between the two walls of a corner fill
+FILL_TOL = 0.75  # px a corner fill's run may reach past the walls
+COLLINEAR = 0.5  # px: a vertex this close to the line between its neighbours is dropped after the fill
 
 
 @dataclass(frozen=True)
@@ -56,6 +68,12 @@ class Settings:
     round_aspect: float = 0.8  # and a circle when its minor / major axis is at least this
     round_n: int = 16  # vertices of an ellipse
     min_area: float = 4.0  # px²: smaller pieces are dropped
+    fill_share: float = 0.8  # corner fill: each completed wall misses at most this share of it (0: no corner fill)
+    fill_area: float = 0.05  # and the completed corner adds at most this share of the building
+    refill_share: float = 0.4  # the same on the final outlines
+    refill_area: float = 0.05
+    fill_simplify: float = 1.5  # Douglas-Peucker of the pixel outlines that the fill is burnt from
+    fill_min_area: float = 40.0  # px²: smaller buildings get no fill
 
     def scaled(self, grid: int) -> "Settings":
         """The lengths (px of a 512 px tile's maps) scaled to a grid x grid label map."""
@@ -67,6 +85,8 @@ class Settings:
             chamfer=self.chamfer * f,
             max_move=self.max_move * f,
             min_area=self.min_area * f * f,
+            fill_simplify=self.fill_simplify * f,
+            fill_min_area=self.fill_min_area * f * f,
         )
 
     def describe(self) -> dict[str, float]:
@@ -90,14 +110,27 @@ def regular_outlines(labels: Labels, s: Settings) -> list[Outline]:
     2. Round instances become an ellipse or a circle.
     3. The rest is simplified as one coverage, then each piece is squared to its axis (`snap`).
     4. Overlaps are removed, round huts first, then larger first.
+    5. Dented corners are completed (`fill_share` > 0): see the module.
     """
+    found, rounds = squared_outlines(labels, s)
+    if s.fill_share <= 0:
+        return found
+    keep = rounds | {k for k, g in found if vertices(g) >= s.round_n}
+    found, _ = squared_outlines(burn_fills(labels, s, keep), s)
+    found = refill(found, s, keep)
+    return [(k, g if k in keep or vertices(g) >= s.round_n else without_collinear(g)) for k, g in found]
+
+
+def squared_outlines(labels: Labels, s: Settings) -> tuple[list[Outline], set[int]]:
+    """Steps 1-4 of `regular_outlines`, and the ids of the instances that are one round piece."""
     pieces: dict[int, list[Polygon]] = {}
     for k, p in cover(labels, s):
         pieces.setdefault(k, []).append(p)
+    rounds = {k for k, ps in pieces.items() if len(ps) == 1 and is_round(ps[0], s)}
     ids = sorted(pieces, key=lambda k: (-sum(p.area for p in pieces[k]), k))
     huts: list[tuple[int, BaseGeometry]] = []
     for k in ids:
-        if len(pieces[k]) == 1 and is_round(pieces[k][0], s) and (e := ellipse(pieces[k][0], s)) is not None:
+        if k in rounds and (e := ellipse(pieces[k][0], s)) is not None:
             huts.append((k, e))
     round_ids = {k for k, _ in huts}
     rest = [(k, p) for k in ids if k not in round_ids for p in pieces[k]]
@@ -117,7 +150,105 @@ def regular_outlines(labels: Labels, s: Settings) -> list[Outline]:
         if parts:
             placed.append(MultiPolygon(parts))
             out.append((k, placed[-1]))
+    return out, rounds
+
+
+def burn_fills(labels: Labels, s: Settings, keep: set[int]) -> Labels:
+    """The label map with each building's corner fill (but those of `keep`) burnt into its background."""
+    out = labels.copy()
+    for k, g in pixel_outlines(labels, s.fill_simplify):
+        if k in keep:
+            continue
+        for p in polygons(g):
+            if p.area < s.fill_min_area:
+                continue
+            axis = wall_axis(p)
+            filled, plain = squared(p, axis, s, (s.fill_share, s.fill_area)), squared(p, axis, s, None)
+            if filled is None or plain is None:
+                continue
+            add = filled.difference(plain)
+            if add.area < 1:
+                continue
+            burn = rasterize([add], (labels.shape[0], labels.shape[1]), dtype="uint8") > 0
+            out[burn & (out == 0)] = k
     return out
+
+
+def refill(found: list[Outline], s: Settings, keep: set[int]) -> list[Outline]:
+    """The outlines (but those of `keep` and round ones) re-squared with the corner fill, each fill clipped by the
+    other buildings and the earlier fills."""
+    geoms = [g for _, g in found]
+    tree = shapely.STRtree(geoms)
+    grown: list[BaseGeometry] = []
+    out: list[Outline] = []
+    for i, (k, g) in enumerate(found):
+        if k in keep:
+            out.append((k, g))
+            continue
+        parts: list[BaseGeometry] = []
+        for p in polygons(g):
+            fill = len(p.exterior.coords) - 1 < s.round_n and p.area >= s.fill_min_area and not p.interiors
+            q = squared(p, wall_axis(p), s, (s.refill_share, s.refill_area)) if fill else None
+            if q is None or q.area <= p.area + 0.5:
+                parts.append(p)
+                continue
+            add: BaseGeometry = q.difference(p)
+            near: list[int] = tree.query(add).tolist()
+            for j in near:
+                if j != i:
+                    add = add.difference(geoms[j])
+            for a in grown:
+                if add.intersects(a):
+                    add = add.difference(a)
+            grown.append(add)
+            parts.append(shapely.make_valid(p.union(add)))
+        out.append((k, shapely.union_all(parts)))
+    return out
+
+
+def squared(p: Polygon, axis: float, s: Settings, fill: Fill | None) -> Polygon | None:
+    """The piece's outer ring squared to `axis`, with the corner fill when `fill` is given; its largest part."""
+    ring = snap_ring(np.asarray(p.exterior.coords)[:-1], axis, s, fill=fill)
+    if ring is None:
+        return None
+    parts = polygons(shapely.make_valid(Polygon(ring)))
+    return max(parts, key=lambda q: q.area) if parts else None
+
+
+def wall_axis(p: Polygon) -> float:
+    e = edge_axis(p)
+    return e if e is not None else main_axis(p)
+
+
+def vertices(g: BaseGeometry) -> int:
+    """The most vertices of a piece's outer ring."""
+    return max((len(p.exterior.coords) - 1 for p in polygons(g)), default=0)
+
+
+def without_collinear(g: BaseGeometry) -> BaseGeometry:
+    """The outline without the vertices on the straight line between their neighbours (within COLLINEAR px)."""
+    out: list[Polygon] = []
+    for p in polygons(g):
+        rings = [straight_ring(np.asarray(r.coords)[:-1]) for r in (p.exterior, *p.interiors)]
+        q = Polygon(rings[0], [r for r in rings[1:] if len(r) >= 3]) if len(rings[0]) >= 3 else p
+        out.append(q if q.is_valid and abs(q.area - p.area) < 0.02 * p.area + 1 else p)
+    return out[0] if len(out) == 1 else shapely.union_all(out)
+
+
+def straight_ring(c: Floats) -> Floats:
+    """An open ring without the vertices that lie on the segment between their neighbours."""
+    i = 0
+    while i < len(c) and len(c) > 3:
+        a, b, o = c[i - 1], c[(i + 1) % len(c)], c[i]
+        d = b - a
+        n = math.hypot(float(d[0]), float(d[1]))
+        t = float((o - a) @ d) / (n * n) if n > 0 else -1.0
+        if 0 <= t <= 1 and abs(float(d[0] * (o[1] - a[1]) - d[1] * (o[0] - a[0]))) / n <= COLLINEAR:
+            c = np.delete(c, i, axis=0)
+            i = 0
+        else:
+            i += 1
+    return c
 
 
 def cover(labels: Labels, s: Settings) -> list[tuple[int, Polygon]]:
@@ -260,9 +391,9 @@ def snap_to(p: Polygon, axis: float, s: Settings) -> tuple[Polygon, float] | Non
     return q, x
 
 
-def snap_ring(c: Floats, axis: float, s: Settings, jog: float = 1.5) -> Floats | None:
+def snap_ring(c: Floats, axis: float, s: Settings, jog: float = 1.5, fill: Fill | None = None) -> Floats | None:
     """An open ring (n, 2) with its near-axis edges made axis-parallel (H, V) and the rest left free (F), the corners
-    re-intersected; None if it can't be done."""
+    re-intersected, the dented corners completed with `fill`; None if it can't be done."""
     ca, sa = math.cos(axis), math.sin(axis)
     rot = np.array([[ca, sa], [-sa, ca]])  # into the axis' frame
     p = c @ rot.T
@@ -291,6 +422,8 @@ def snap_ring(c: Floats, axis: float, s: Settings, jog: float = 1.5) -> Floats |
     origin = [p[g[0]] for g in groups]
     if s.chamfer > 0:
         lines, origin = drop_chamfers(lines, origin, s.chamfer, s.corner, jog)
+    if fill is not None:
+        lines, origin = fill_corners(lines, origin, fill)
     if len(lines) < 3:
         return None
     out: list[Floats] = []
@@ -350,6 +483,64 @@ def drop_chamfers(lines: list[Line], origin: list[Floats], chamfer: float, corne
             lines, origin = [lines[t] for t in keep], [origin[t] for t in keep]
             changed = True
             break
+    return lines, origin
+
+
+def fill_corners(lines: list[Line], origin: list[Floats], fill: Fill) -> tuple[list[Line], list[Floats]]:
+    """Drop the run between an H / V wall and a later perpendicular one when continuing both closes a convex corner
+    that only adds area (every point of the run inside both walls), each wall missing at most `share` of it and the
+    corner adding at most `area` of the ring; the largest such corner first, until there is none."""
+    share, area = fill
+    origin = list(origin)
+    while len(lines) > 4:
+        m = len(lines)
+        pts = np.asarray(origin)
+        signed = 0.5 * float(np.sum(pts[:, 0] * np.roll(pts[:, 1], -1) - np.roll(pts[:, 0], -1) * pts[:, 1]))
+        if signed == 0:
+            break
+        best: tuple[float, list[int], int, Floats] | None = None
+        for j in range(m):
+            a = lines[j]
+            if a[0] == "F":
+                continue
+            a0, a1 = origin[j], origin[(j + 1) % m]
+            along = 0 if a[0] == "H" else 1  # the coordinate `a` runs along
+            da = np.zeros(2)
+            da[along] = np.sign(float(a1[along] - a0[along]))
+            if da[along] == 0:
+                continue
+            for r in range(1, min(FILL_RUN, m - 4) + 1):
+                k = (j + r + 1) % m
+                b = lines[k]
+                run = [(j + 1 + t) % m for t in range(r)]
+                if b[0] == "F" or b[0] == a[0] or (r == 2 and all(lines[t][0] != "F" for t in run)):
+                    continue  # no corner, or a clean step (an L shape)
+                b0, b1 = origin[k], origin[(k + 1) % m]
+                db = np.zeros(2)
+                db[1 - along] = np.sign(float(b1[1 - along] - b0[1 - along]))
+                if db[1 - along] == 0 or np.sign(float(da[0] * db[1] - da[1] * db[0])) != np.sign(signed):
+                    continue  # a concave corner: continuing the walls would cut the building
+                q = intersect(a, b)
+                if q is None:
+                    continue
+                ext_a, ext_b = float((q - a1) @ da), float((b0 - q) @ db)
+                len_a, len_b = float((a1 - a0) @ da), float((b1 - b0) @ db)
+                if min(ext_a, ext_b) < -FILL_TOL or len_a <= 0 or len_b <= 0:
+                    continue
+                if max(ext_a, 0) > share * (len_a + max(ext_a, 0)) or max(ext_b, 0) > share * (len_b + max(ext_b, 0)):
+                    continue
+                inner = [origin[t] for t in [*run, k]]
+                if any(float((p - q) @ db) < -FILL_TOL or float((q - p) @ da) < -FILL_TOL for p in inner):
+                    continue  # the run reaches outside the corner: replacing it would also cut
+                added = Polygon([q, a1, *inner]).area
+                if added <= area * abs(signed) and (best is None or added > best[0]):
+                    best = (added, run, k, q)
+        if best is None:
+            break
+        _, run, k, q = best
+        origin[k] = q  # the corner's origin, so max_move keeps it
+        lines = [line for t, line in enumerate(lines) if t not in run]
+        origin = [o for t, o in enumerate(origin) if t not in run]
     return lines, origin
 
 
