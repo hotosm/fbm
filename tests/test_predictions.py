@@ -108,6 +108,21 @@ def test_regular_outlines_are_valid_square_and_do_not_overlap():
     assert len(shapely.get_coordinates(outline)) == 5 and outline.area == pytest.approx(40 * 40, rel=0.05)  # a square box
 
 
+def test_a_regular_outline_is_the_same_with_the_neighbours_margin_around_the_tile():
+    from predictions import regular
+
+    labels = np.zeros((SIZE, SIZE), np.int32)
+    labels[60:110, 60:130] = 1
+    labels[110:118, 60:100] = 1  # a step, which settings scaled to the padded map would cut off
+    labels[60:66, 130:134] = 1
+    margin = SIZE // 4
+    padded = np.pad(labels, margin)
+    alone = vectorise(labels, np.ones(labels.shape, np.float32), X, Y, 1.0, regularise=regular.DEFAULT).instances
+    framed = vectorise(padded, np.ones(padded.shape, np.float32), X, Y, 1.0, regularise=regular.DEFAULT, margin=margin).instances
+    a, b = shapely.from_wkb(alone[0][1]), shapely.from_wkb(framed[0][1])
+    assert len(shapely.get_coordinates(a)) == len(shapely.get_coordinates(b)) and a.symmetric_difference(b).area < 1e-6 * a.area
+
+
 class Squares(PredictionModel):
     """Finds the white squares of a tile; for the tests."""
 
