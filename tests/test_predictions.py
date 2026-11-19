@@ -140,6 +140,15 @@ def test_a_dented_corner_is_completed_but_an_l_shape_and_a_hut_are_kept():
     assert filled[2].symmetric_difference(plain[2]).area < 1 and filled[3].symmetric_difference(plain[3]).area < 1e-6
 
 
+def test_dropping_collinear_vertices_does_not_push_a_shared_wall_into_the_neighbour():
+    from predictions import regular
+
+    rows = ["aabbbbbbb", "aaaabbbbb", "aaaaabbbb", ".aaaaabbb", "..aaaaaaa", "....aaaaa", ".......aa"]  # from a v1.1 validation tile
+    labels = np.array([[".ab".index(c) for c in row] for row in rows], np.int32)
+    found = dict(regular.regular_outlines(labels, regular.DEFAULT))
+    assert sorted(found) == [1, 2] and found[1].intersection(found[2]).area < 1e-9
+
+
 class Squares(PredictionModel):
     """Finds the white squares of a tile; for the tests."""
 

@@ -118,7 +118,22 @@ def regular_outlines(labels: Labels, s: Settings) -> list[Outline]:
     keep = rounds | {k for k, g in found if vertices(g) >= s.round_n}
     found, _ = squared_outlines(burn_fills(labels, s, keep), s)
     found = refill(found, s, keep)
-    return [(k, g if k in keep or vertices(g) >= s.round_n else without_collinear(g)) for k, g in found]
+    return straightened(found, s, keep)
+
+
+def straightened(found: list[Outline], s: Settings, keep: set[int]) -> list[Outline]:
+    """The outlines (but those of `keep` and many-walled ones) without their collinear vertices, where that does not
+    overlap another building's final outline: dropping a vertex moves a shared wall by up to COLLINEAR px."""
+    final = [g for _, g in found]
+    tree = shapely.STRtree(final)
+    for i, (k, g) in enumerate(found):
+        if k in keep or vertices(g) >= s.round_n:
+            continue
+        q = without_collinear(g)
+        near: list[int] = tree.query(q.buffer(2 * COLLINEAR)).tolist()  # a neighbour's final outline is within COLLINEAR of its first
+        if all(q.intersection(final[j]).area <= 1e-9 for j in near if j != i):
+            final[i] = q
+    return [(k, g) for (k, _), g in zip(found, final, strict=True)]
 
 
 def squared_outlines(labels: Labels, s: Settings) -> tuple[list[Outline], set[int]]:
