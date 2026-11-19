@@ -29,6 +29,8 @@ Cleans label errors in the HOT VHR building dataset, trains one fixed model on e
 
 - Training is done through runpod: about 70 min of training for 15 epochs, then about 1.5 h for the sweeps, the predictions and the scores (about $1.5 on a secure 3090). Community pods are tried first, then the secure cloud, with a 4090, 3090, A40 or A6000 (`training/const.py`). The launcher refuses a working tree with changes (the model records the commit), and needs `--revision`, `--name` and `--description`.
 - Do not train on your own initiative, but offer to monitor the training run and periodically report the metrics to the user.
+- Fine-tuning is a separate benchmark (`src/finetune`, described in `finetuning.md`). Its 450-label pool leaves the remaining project tiles for evaluation; only the final output head is trained, with L2 regularization toward the published head. Validation checks include steps 0, 1, 2, 5, 10 and every 25 steps; at the full 450-label budget there is no validation and the last step is kept.
+- `finetune-on-pod` runs the benchmark on RunPod with an 8-hour and $10 limit, collects snapshots locally, and does not publish to the Hub. A new launch does not import previous local results. The pod workflow has not yet been tested end to end.
 - The best epoch is the one with the lowest loss on the validation split, and a run stops after `recipe.PATIENCE` epochs without a new lowest. The test split is scored once, at the end.
 - After the training the pod sweeps the watershed settings on the strided maps, predicts every tile of the dataset version strided, scores it on all of its tiles, and uploads the predictions.
 - Predictions are strided (`predictions.strided`): windows 170 px apart, blended into the tiles, stored per tile. The polygons are made from the stored channels (4 bit, 256 px) only, so
@@ -80,7 +82,11 @@ uv run --with torch --with transformers generate-predictions \
     --benchmark <clone of hot-metrics>/benchmarks/vX.Y \
     --id <name> --label "<name>" --trained-on vX.Y   # scoring needs a clean git tree: the results name the commit
 
-# 5. fine-tuning benchmark, local: fine-tune the decoder on N labels of each test project (recipe in src/finetune/recipe.py), score the rest of the project; N = 0 is the zero-shot comparison (outputs/finetune/<revision>/)
+# 5. fine-tuning benchmark, local: fine-tune the output head on N labels per test project, score the eval tiles; N = 0 is run automatically
 uv run finetune-benchmark --weights hub:LundAISociety/hot-models/<name>/decoder.pt \
-    --dataset hub:LundAISociety/hot-building-segmentation@vX.Y --polygons 0 50 150   # clean git tree, as for scoring
+    --dataset hub:LundAISociety/hot-building-segmentation@vX.Y --polygons 50 100 200 300 450   # clean git tree, as for scoring
+
+# 6. the same benchmark on RunPod (outputs/finetune-runpod/<run>/benchmark/); add --dry-run to print the plan without renting
+uv run finetune-on-pod --weights hub:LundAISociety/hot-models/<name>/decoder.pt \
+    --dataset hub:LundAISociety/hot-building-segmentation@vX.Y --polygons 50 100 200 300 450
 ```
