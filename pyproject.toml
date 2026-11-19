@@ -20,6 +20,7 @@ dependencies = [
 build-context = "training.context:main"
 generate-predictions = "predictions.cli:main"
 finetune-benchmark = "finetune.cli:main"
+finetune-on-pod = "finetune.pod:main"
 generate-dataset = "pipeline.run:main"
 upload-dataset = "pipeline.upload:main"
 compile-dataset = "pipeline.review.compile:main"

@@ -19,6 +19,7 @@ A project, or a whole N, that is already scored is not run again. The watershed 
 import argparse
 import gc
 import json
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 
@@ -67,7 +68,7 @@ def _counts(benchmarks: dict[int, Benchmark], root: Path, run_id: str) -> np.nda
     return np.concatenate([tile_counts(b, root / "models" / run_id / "tile_scores" / f"{b.id}.parquet") for b in benchmarks.values()])
 
 
-def main(argv: list[str] | None = None) -> None:
+def main(argv: list[str] | None = None, *, scorer: str | None = None, checkpoint: Callable[[], None] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="finetune-benchmark", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--weights", required=True, help="the published decoder: a file, or hub:<org>/<repo>/<path>[@revision]")
     parser.add_argument("--dataset", required=True, help="the dataset version whose projects are used: hub:<repo>@<revision> or a folder")
@@ -86,7 +87,9 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if any(not 0 <= n <= recipe.POOL_POLYGONS for n in args.polygons):
         parser.error(f"--polygons has to be between 0 and {recipe.POOL_POLYGONS}")
-    scorer = scorer_commit(Path(__file__).resolve())  # before the long part: an unclean tree is refused at once
+    scorer = (
+        scorer if scorer is not None else scorer_commit(Path(__file__).resolve())
+    )  # the launcher verifies the commit before shipping code
     base = ByDataset(fetch(args.weights), args.threshold)
     name = base.weights.subfolder or base.weights.path.parent.name
     print(f"{name}: watershed settings {base.watershed.settings()}")
@@ -135,6 +138,8 @@ def main(argv: list[str] | None = None) -> None:
                     model, stream, root / "runs" / run_id, str(project.id), str(project.folder), args.batch, args.workers, args.device, pool
                 )
                 score_set(report.channels_file.parent, Labels(Dataset(root=project.folder)), benchmarks[project.id], run_id, args.workers)
+                if checkpoint is not None:
+                    checkpoint()
             everything = _benchmark(root, ALL, [k for b in benchmarks.values() for k in b.tiles])
             content = results(
                 everything,
@@ -167,6 +172,8 @@ def main(argv: list[str] | None = None) -> None:
             }
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(json.dumps(content, indent=1) + "\n")
+            if checkpoint is not None:
+                checkpoint()
             _report(content, run_id)
             print(f"results in {out}")
 
