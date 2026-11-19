@@ -1,6 +1,7 @@
 import importlib
 import io
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -106,6 +107,46 @@ def test_regular_outlines_are_valid_square_and_do_not_overlap():
     assert all(g.is_valid for g in shapes) and shapes[0].intersection(shapes[1]).area < 1e-6 * shapes[0].area
     outline = dict(regular.outlines(labels))[1]
     assert len(shapely.get_coordinates(outline)) == 5 and outline.area == pytest.approx(40 * 40, rel=0.05)  # a square box
+
+
+def test_a_regular_outline_is_the_same_with_the_neighbours_margin_around_the_tile():
+    from predictions import regular
+
+    labels = np.zeros((SIZE, SIZE), np.int32)
+    labels[60:110, 60:130] = 1
+    labels[110:118, 60:100] = 1  # a step, which settings scaled to the padded map would cut off
+    labels[60:66, 130:134] = 1
+    margin = SIZE // 4
+    padded = np.pad(labels, margin)
+    alone = vectorise(labels, np.ones(labels.shape, np.float32), X, Y, 1.0, regularise=regular.DEFAULT).instances
+    framed = vectorise(padded, np.ones(padded.shape, np.float32), X, Y, 1.0, regularise=regular.DEFAULT, margin=margin).instances
+    a, b = shapely.from_wkb(alone[0][1]), shapely.from_wkb(framed[0][1])
+    assert len(shapely.get_coordinates(a)) == len(shapely.get_coordinates(b)) and a.symmetric_difference(b).area < 1e-6 * a.area
+
+
+def test_a_dented_corner_is_completed_but_an_l_shape_and_a_hut_are_kept():
+    from predictions import regular
+
+    labels = np.zeros((512, 512), np.int32)
+    yy, xx = np.mgrid[:512, :512]
+    labels[100:180, 100:200] = 1
+    labels[(yy - 100) ** 2 + (xx - 100) ** 2 < 18**2] = 0  # a tree's bite out of a corner
+    labels[300:400, 100:200] = 2
+    labels[350:400, 150:200] = 0  # an L shape
+    labels[(yy - 300) ** 2 + (xx - 350) ** 2 < 25**2] = 3  # a round hut
+    filled = dict(regular.outlines(labels))
+    plain = dict(regular.outlines(labels, replace(regular.DEFAULT, fill_share=0.0)))
+    assert len(shapely.get_coordinates(filled[1])) == 5 and filled[1].area == pytest.approx(80 * 100, rel=0.01)  # the full box
+    assert filled[2].symmetric_difference(plain[2]).area < 1 and filled[3].symmetric_difference(plain[3]).area < 1e-6
+
+
+def test_dropping_collinear_vertices_does_not_push_a_shared_wall_into_the_neighbour():
+    from predictions import regular
+
+    rows = ["aabbbbbbb", "aaaabbbbb", "aaaaabbbb", ".aaaaabbb", "..aaaaaaa", "....aaaaa", ".......aa"]  # from a v1.1 validation tile
+    labels = np.array([[".ab".index(c) for c in row] for row in rows], np.int32)
+    found = dict(regular.regular_outlines(labels, regular.DEFAULT))
+    assert sorted(found) == [1, 2] and found[1].intersection(found[2]).area < 1e-9
 
 
 class Squares(PredictionModel):
