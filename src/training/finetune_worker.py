@@ -66,7 +66,9 @@ def share(variant: Path) -> None:
     for part in SHARED:
         link = variant / REVISION / part
         link.parent.mkdir(parents=True, exist_ok=True)
-        if not link.exists():
+        if part == "match":  # base does not choose matched tiles: the variants write them, through the link, to base's folder
+            (base / REVISION / part).mkdir(parents=True, exist_ok=True)
+        if not link.is_symlink():
             link.symlink_to(base / REVISION / part)
     if not (variant / "work").exists():
         (variant / "work").symlink_to(base / "work")
