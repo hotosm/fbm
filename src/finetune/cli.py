@@ -13,6 +13,9 @@ published model as it is, is run first: the others are compared with it. Everyth
     models/<model>-p<N>/tile_scores/<project>.parquet  the counts of the eval tiles
     results/<model>-p<N>.json              the metrics of each project (`project=<id>`) and of all of them, with the interval of the difference to N = 0
 
+With `recipe.MATCHED_TILES`, a fine-tune also trains on tiles of the dataset's training split that look like the project (`match`), chosen from the
+predictions of N = 0 on all its tiles, and the run is `<model>-p<N>-matched<tiles>`; `match/` keeps what was chosen.
+
 A project, or a whole N, that is already scored is not run again. The watershed settings are the model's published ones (its postprocess.json), or `--threshold`.
 """
 
@@ -25,6 +28,7 @@ from pathlib import Path
 import numpy as np
 
 from finetune import recipe
+from finetune.match import matched_rows, matched_samples, project_features, references, train_features
 from finetune.split import EVAL, Project, projects
 from finetune.train import finetune
 from pipeline.layout import Dataset, open_dataset
@@ -36,6 +40,8 @@ from predictions.models.by_dataset import ByDataset
 from predictions.run import run, worker_pool
 from predictions.score import Benchmark, Json, Labels, load_schema, polygon_settings, results, score_set, scorer_commit, tile_counts
 from predictions.strided import StridedStream
+from training.hot_worker.config import Config
+from training.hot_worker.data import Tiles, load_split
 
 ALL = "eval"  # the id of the benchmark of the eval tiles of every project together
 
@@ -65,6 +71,32 @@ def _eval_keys(project: Project) -> list[tuple[int, int, int]]:
 def _counts(benchmarks: dict[int, Benchmark], root: Path, run_id: str) -> np.ndarray[tuple[int, int], np.dtype[np.float64]]:
     """The tile counts of a run on the eval tiles of every project, in the order of the projects."""
     return np.concatenate([tile_counts(b, root / "models" / run_id / "tile_scores" / f"{b.id}.parquet") for b in benchmarks.values()])
+
+
+def _training_split(dataset: Dataset, source: str, work: Path) -> Tiles:
+    """The training split of the dataset, read as training reads it."""
+    if dataset.repo is not None:
+        return load_split(Config(dataset=dataset.repo, revision=dataset.revision, work=work, procs=1), "train")
+    return load_split(Config(dataset=source, work=work, procs=1), "train")
+
+
+def _matched(
+    root: Path, name: str, project: Project, train: Tiles
+) -> tuple[np.ndarray[tuple[int], np.dtype[np.intp]], np.ndarray[tuple[int, int, int], np.dtype[np.float64]]]:
+    """The rows of the training split that look like the project and the colours of its reference tiles, kept in `root/match/<project>/`."""
+    folder = root / "match" / str(project.id)
+    rows_file, colours_file = folder / f"rows-{recipe.MATCHED_TILES}.npy", folder / f"colours-{recipe.REFERENCES}.npy"
+    if not rows_file.exists():
+        _, wanted = project_features(root / "runs" / f"{name}-p0" / "predictions" / str(project.id) / "polygons.parquet")
+        have = train_features(train, root / "match" / "train_features.npy")
+        rows = matched_rows(wanted, have, recipe.MATCHED_TILES, recipe.SEED * 1_000_003 + project.id)
+        folder.mkdir(parents=True, exist_ok=True)
+        np.save(rows_file, rows)
+        np.save(folder / "project_features.npy", wanted)
+    if not colours_file.exists():
+        folder.mkdir(parents=True, exist_ok=True)
+        np.save(colours_file, references(Dataset(root=project.folder)))
+    return np.load(rows_file), np.load(colours_file)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -99,8 +131,9 @@ def main(argv: list[str] | None = None) -> None:
         benchmarks = {p.id: _benchmark(root, str(p.id), _eval_keys(p)) for p in found}
         for p in found:
             print(f"project {p.id}: pool of {len(p.pool)} tiles with {p.labels} labels, {len(benchmarks[p.id].tiles)} eval tiles")
+        train = _training_split(dataset, args.dataset, args.out / "work") if recipe.MATCHED_TILES else None
         for polygons in sorted({0, *args.polygons}):
-            run_id = f"{name}-p{polygons}"
+            run_id = f"{name}-p{polygons}" + (f"-matched{recipe.MATCHED_TILES}" if polygons and train is not None else "")
             out = root / "results" / f"{run_id}.json"
             if out.exists():
                 print(f"{run_id}: already scored, {out}")
@@ -123,7 +156,11 @@ def main(argv: list[str] | None = None) -> None:
                     trainee = ByDataset(base.weights, args.threshold)
                     trainee.load(args.device)
                     decoders = root / "runs" / run_id / "decoders" / str(project.id)
-                    trained, step = finetune(trainee, project, tiles, val, decoders, args.out / "work")
+                    matched = None
+                    if train is not None:
+                        rows, colours = _matched(root, name, project, train)
+                        matched = matched_samples(train, rows, colours, trainee.out_size)
+                    trained, step = finetune(trainee, project, tiles, val, decoders, args.out / "work", matched)
                     print(f"{run_id}, project {project.id}: the decoder of step {step}")
                     del trainee
                     gc.collect()
@@ -163,6 +200,9 @@ def main(argv: list[str] | None = None) -> None:
                     "early_val_steps": list(recipe.EARLY_VAL_STEPS),
                     "val_every": recipe.VAL_EVERY,
                     "patience": recipe.PATIENCE,
+                    "matched_tiles": recipe.MATCHED_TILES,
+                    "matched_share": recipe.MATCHED_SHARE,
+                    "references": recipe.REFERENCES,
                 },
             }
             out.parent.mkdir(parents=True, exist_ok=True)

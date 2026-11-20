@@ -7,6 +7,8 @@ and its loss includes a penalty for moving away from its published weights.
 The rest of the pool is the validation: its tiles as stored, without augmentation, before training, at early steps and every `recipe.VAL_EVERY` steps.
 The decoder with the lowest validation loss is kept, and the fine-tune stops after `recipe.PATIENCE` regular validations without a new lowest or after
 `recipe.STEPS` steps. A fine-tune on the whole pool has no validation left: it keeps the last step. The eval part is never seen here.
+
+With `matched` (match.py), `recipe.MATCHED_SHARE` of each batch is windows of training tiles that look like the project, recoloured to it and not colour-augmented.
 """
 
 import json
@@ -23,6 +25,7 @@ from torch import Tensor
 from torch.utils.data import DataLoader, RandomSampler
 
 from finetune import recipe
+from finetune.match import Recoloured
 from finetune.split import POOL, Project, TileXY
 from predictions.models.by_dataset import ByDataset, sidecar
 from training.hot_worker import recipe as training
@@ -56,6 +59,12 @@ def _windows(project: Project, tiles: list[TileXY], cfg: Config) -> WindowedTile
     if sorted((x, y) for _, x, y in windows.keys) != sorted(tiles) or len(windows.keys) != len(tiles):
         raise SystemExit(f"{project.folder}: the rows of the pool are not the tiles of pool.json in key order")
     return windows
+
+
+def _batches[T](samples: torch.utils.data.Dataset[T], size: int, seed: int) -> DataLoader[T]:
+    """`recipe.STEPS` batches of `size` samples drawn with replacement, in this process: the windows of a small pool are quick to make."""
+    sampler = RandomSampler(samples, replacement=True, num_samples=recipe.STEPS * size, generator=torch.Generator().manual_seed(seed))  # pyright: ignore[reportArgumentType]  # a map-style dataset has a length
+    return DataLoader(samples, batch_size=size, sampler=sampler)
 
 
 def _logits(model: ByDataset, decoder: Decoder, x: Tensor) -> Tensor:
@@ -128,7 +137,9 @@ def _validate(model: ByDataset, decoder: Decoder, loader: DataLoader[tuple[Tenso
     return total / count
 
 
-def finetune(model: ByDataset, project: Project, tiles: list[TileXY], val: list[TileXY], out: Path, work: Path) -> tuple[Path, int]:
+def finetune(
+    model: ByDataset, project: Project, tiles: list[TileXY], val: list[TileXY], out: Path, work: Path, matched: Recoloured | None = None
+) -> tuple[Path, int]:
     """Train the output head of `model` (loaded) on `tiles` of the project's pool, choosing the step by the loss on `val` (the rest of the pool), and write it to
     `out/decoder.pt` with the model card and the watershed settings of the published model next to it, so that `ByDataset` reads them as for the published
     one. The losses go to `out/losses.json`. Returns the decoder's file and the step it is from (0: the published decoder)."""
@@ -137,12 +148,9 @@ def finetune(model: ByDataset, project: Project, tiles: list[TileXY], val: list[
     cfg = Config(dataset=str(project.folder), work=work, out=out, img_size=size, context=None, device=str(device), procs=1)
     _seed(recipe.SEED)
     windows = _windows(project, tiles, cfg)
-    sampler = RandomSampler(
-        windows, replacement=True, num_samples=recipe.STEPS * recipe.BATCH_SIZE, generator=torch.Generator().manual_seed(recipe.SEED)
-    )
-    loader = DataLoader(
-        windows, batch_size=recipe.BATCH_SIZE, sampler=sampler
-    )  # in this process: the windows of a small pool are quick to make
+    others = 0 if matched is None else round(recipe.BATCH_SIZE * recipe.MATCHED_SHARE)
+    loader = _batches(windows, recipe.BATCH_SIZE - others, recipe.SEED)
+    extra = iter(_batches(matched, others, recipe.SEED + 1)) if matched is not None else None
     val_loader = DataLoader(Tiles(windows.ds, _rows(project, val), cfg), batch_size=VAL_BATCH) if val else None
     loss = Loss(training.LAMBDA_INTERIOR, training.LAMBDA_BORDER, training.LAMBDA_VECTOR).to(device)
     augment = Augment(device, compiled=False)
@@ -159,6 +167,10 @@ def finetune(model: ByDataset, project: Project, tiles: list[TileXY], val: list[
     started = time.time()
     for step, (images, targets, valid, _) in enumerate(loader, 1):
         x = augment(upsample(images.to(device), size))
+        if extra is not None:
+            more, more_targets, more_valid, _ = next(extra)
+            x = torch.cat([x, upsample(more.to(device), size)])
+            targets, valid = torch.cat([targets, more_targets]), torch.cat([valid, more_valid])
         value = loss(_logits(model, decoder, x), targets.to(device).float() / 255, None, valid.to(device))
         value = value + recipe.L2_TO_BASE * distance_to_base(parameters, base)
         for group in optimizer.param_groups:
@@ -190,6 +202,7 @@ def finetune(model: ByDataset, project: Project, tiles: list[TileXY], val: list[
     record = {
         "tiles": len(tiles),
         "val_tiles": len(val),
+        "matched_tiles": 0 if matched is None else len(matched),
         "chosen_step": chosen,
         "loss": [round(v, 5) for v in losses],
         "val_loss": [[s, round(v, 5)] for s, v in checkpoints.validations],

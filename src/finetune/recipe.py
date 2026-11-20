@@ -16,3 +16,8 @@ L2_TO_BASE = 1e-4  # multiplier of the sum of squared changes to the head's weig
 EARLY_VAL_STEPS = (1, 2, 5, 10)  # additional checkpoint checks before the regular schedule
 VAL_EVERY = 25  # steps between regular validations on the rest of the pool
 PATIENCE = 4  # regular validations without a new lowest loss after which the fine-tune stops
+
+# tiles of the training split that look like the project (match.py), trained on next to the pool; 0 = the pool alone
+MATCHED_TILES = 400  # chosen per project by the buildings the published model predicts on all its tiles
+MATCHED_SHARE = 0.5  # of each batch; these windows are recoloured to the project and get no colour augmentation
+REFERENCES = 16  # tiles spread over the project whose colours the matched windows take
