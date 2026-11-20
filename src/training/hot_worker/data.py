@@ -94,7 +94,7 @@ def _load(cfg: Config, source: str, split: str, revision: str | None) -> HFDatas
     return ds.cast_column("image", Image(decode=False))  # pyright: ignore[reportUnknownMemberType]  # datasets' feature union is partly untyped
 
 
-def _keys(ds: HFDataset, rows: Iterable[int]) -> list[Key]:
+def keys_of(ds: HFDataset, rows: Iterable[int]) -> list[Key]:
     """(project_id, tile_x, tile_y) of the rows."""
     columns = _key_columns(ds, rows)
     return list(zip(columns["project_id"], columns["tile_x"], columns["tile_y"], strict=True))
@@ -132,7 +132,7 @@ class Context:
 
     def __init__(self, ds: HFDataset) -> None:
         self.ds = ds
-        self.rows = {key: row for row, key in enumerate(_keys(ds, range(len(ds))))}
+        self.rows = {key: row for row, key in enumerate(keys_of(ds, range(len(ds))))}
 
     def image(self, key: Key) -> NDArray[np.uint8] | None:
         """The sharp image of a tile, or None when the project's imagery is no sharper than the tile."""
@@ -168,7 +168,7 @@ class WindowedTiles(Dataset[tuple[Tensor, Tensor, Tensor, Tensor]]):
         self.ranges = ranges
         self.weights = weights
         self.context = context
-        self.keys = _keys(ds, indices)
+        self.keys = keys_of(ds, indices)
         self.row_of = {key: int(row) for key, row in zip(self.keys, indices, strict=True)}  # the tiles a window may look at: this split's
         self._rng: np.random.Generator | None = None
         self._rng_pid = -1

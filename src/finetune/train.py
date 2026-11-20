@@ -47,7 +47,7 @@ def _seed(seed: int) -> None:
     torch.manual_seed(seed)  # pyright: ignore[reportUnknownMemberType]  # torch's stub leaves the Generator's type unknown
 
 
-def _rows(project: Project, tiles: list[TileXY]) -> np.ndarray[tuple[int], np.dtype[np.intp]]:
+def pool_rows(project: Project, tiles: list[TileXY]) -> np.ndarray[tuple[int], np.dtype[np.intp]]:
     """The rows of `tiles` in the pool's split of the project's folder, which holds the pool in key order."""
     row = {tile: i for i, tile in enumerate(sorted(tile for tile, _ in project.pool))}
     return np.array(sorted(row[t] for t in tiles), np.intp)
@@ -56,7 +56,7 @@ def _rows(project: Project, tiles: list[TileXY]) -> np.ndarray[tuple[int], np.dt
 def _windows(project: Project, tiles: list[TileXY], cfg: Config) -> WindowedTiles:
     """The training samples: windows around `tiles`, which see no other tile."""
     ranges = Ranges(shift=cfg.shift, min_side=cfg.min_side, max_side=cfg.max_side, max_angle=cfg.max_angle, mirror=cfg.mirror)
-    windows = WindowedTiles(load_split(cfg, POOL).ds, _rows(project, tiles), cfg, ranges, {}, None)
+    windows = WindowedTiles(load_split(cfg, POOL).ds, pool_rows(project, tiles), cfg, ranges, {}, None)
     if sorted((x, y) for _, x, y in windows.keys) != sorted(tiles) or len(windows.keys) != len(tiles):
         raise SystemExit(f"{project.folder}: the rows of the pool are not the tiles of pool.json in key order")
     return windows
@@ -152,7 +152,7 @@ def finetune(
     others = 0 if matched is None else round(recipe.BATCH_SIZE * recipe.MATCHED_SHARE)
     loader = _batches(windows, recipe.BATCH_SIZE - others, recipe.SEED)
     extra = iter(_batches(matched, others, recipe.SEED + 1)) if matched is not None else None
-    val_loader = DataLoader(Tiles(windows.ds, _rows(project, val), cfg), batch_size=VAL_BATCH) if val else None
+    val_loader = DataLoader(Tiles(windows.ds, pool_rows(project, val), cfg), batch_size=VAL_BATCH) if val else None
     loss = Loss(training.LAMBDA_INTERIOR, training.LAMBDA_BORDER, training.LAMBDA_VECTOR).to(device)
     augment = Augment(device, compiled=False)
     decoder = model.decoder

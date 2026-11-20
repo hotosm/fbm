@@ -24,3 +24,10 @@ MATCHED_SHARE = 0.5  # of each batch
 RECOLOUR_MATCHED = True  # the matched windows take the colours of one of the project's reference tiles
 AUGMENT_MATCHED = False  # the matched windows get the training's colour augmentation too (after the recolouring)
 REFERENCES = 16  # tiles spread over the project whose colours the matched windows take
+
+# the watershed settings retuned on what the user has (retune.py): each run is scored again with them as `<run>-ws<source>`
+RETUNE_SOURCES = (
+    "pool",
+    "both",
+)  # pool: the N labels' tiles; both: those and the matched tiles, the pool counting as much as the matched together
+RETUNE_ROUNDS = 6  # of the sweep, as the training's

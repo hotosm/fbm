@@ -2,7 +2,7 @@
 
     uv run finetune-on-pod [--variants a,b] [--dry-run]
 
-Nothing is uploaded: each variant's results, tile scores and losses come back as `outputs/runpod/<run>/out/<variant>.tar` and are unpacked into
+Nothing is uploaded: each variant's results, tile scores, retuned settings and fine-tuned decoders come back as `outputs/runpod/<run>/out/<variant>.tar` and are unpacked into
 `outputs/runpod/<run>/finetune/`. The pod is deleted when the job ends or the cap (FINETUNE_BUDGET dollars, FINETUNE_MAX_HOURS) is reached.
 The code has to be committed: the results name the commit.
 """
@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 from training import job
-from training.finetune_worker import BASE, VARIANTS
+from training.finetune_worker import BASE, BASE_RETUNE, VARIANTS
 from training.launch import OUTPUTS, bundle, code_commit, rent, spec
 from training.orchestrate import Attempt, Budget
 from training.preflight import hf_token
@@ -49,11 +49,11 @@ def files() -> dict[str, Path]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--variants", help=f"comma separated; default all: {', '.join(VARIANTS)}")
+    parser.add_argument("--variants", help=f"comma separated, of {BASE_RETUNE} and {', '.join(VARIANTS)}; default all")
     parser.add_argument("--dry-run", action="store_true", help="print the plan, rent nothing")
     args = parser.parse_args()
-    variants = args.variants.split(",") if args.variants else list(VARIANTS)
-    if unknown := [v for v in variants if v not in VARIANTS]:
+    variants = args.variants.split(",") if args.variants else [BASE_RETUNE, *VARIANTS]
+    if unknown := [v for v in variants if v != BASE_RETUNE and v not in VARIANTS]:
         sys.exit(f"no variant {unknown}: {', '.join(VARIANTS)}")
     if args.dry_run:
         log("script:\n" + job.render(stages(variants, "<commit>", 8)))
@@ -81,7 +81,7 @@ def main() -> None:
     found = job.statuses(outdir / "out")
     for name in [BASE, *variants]:
         packed = outdir / "out" / f"{name}.tar"
-        if found.get(name) == 0 and packed.exists():
+        if packed.exists():  # a failed stage packs what it finished too
             with tarfile.open(packed) as tar:
                 tar.extractall(outdir / "finetune", filter="data")
     log(f"finished: {', '.join(n for n in variants if found.get(n) == 0) or 'none'}; results in {outdir / 'finetune'}")

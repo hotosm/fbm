@@ -17,7 +17,9 @@
     HOT_SCORER=<commit> HOT_PROCS=<n> uv run finetune_worker.py <variant>
 
 `base` runs N = 0 only, the published model, which every variant is compared with; each variant then links its projects, its N = 0 run, the matched tiles and the
-downloaded dataset from it, so they are made once. The results, the tile scores and the fine-tunes' losses go to `out/<variant>.tar`, which the launcher copies off the pod.
+downloaded dataset from it, so they are made once. `base-retune` scores N = 0 again with the watershed settings retuned for each N (`finetune.retune`), each variant
+its fine-tunes. The results, the tile scores, the retuned settings and the fine-tuned decoders (the step validation chose) with their losses go to
+`out/<variant>.tar`, also when the stage fails part way, which the launcher copies off the pod.
 """
 
 import os
@@ -33,6 +35,7 @@ DATASET = "hub:LundAISociety/hot-building-segmentation@v1.1"
 REVISION = "v1.1"
 POLYGONS = ("100", "200")
 BASE = "base"
+BASE_RETUNE = "base-retune"  # N = 0 with the settings retuned on what each N has, once for all variants
 ROOT = Path("finetune")
 SHARED = ("projects", "match", "runs/v1.1-p0", "models/v1.1-p0", "results/v1.1-p0.json")  # of BASE's revision folder
 
@@ -70,7 +73,7 @@ def share(variant: Path) -> None:
 
 
 def pack(name: str, folder: Path) -> None:
-    """The small files of a variant's run into out/<name>.tar: results, tile scores and the losses of the fine-tunes, no predictions or decoders."""
+    """What a variant's run made, but the predictions, into out/<name>.tar: results, tile scores, retuned settings, and the fine-tuned decoders with their losses."""
     Path("out").mkdir(exist_ok=True)
     revision = folder / REVISION
     with tarfile.open(Path("out") / f"{name}.tar", "w") as tar:
@@ -78,7 +81,9 @@ def pack(name: str, folder: Path) -> None:
             [
                 *revision.glob("results/*.json"),
                 *revision.glob("models/*/tile_scores/*.parquet"),
-                *revision.glob("runs/*/decoders/*/losses.json"),
+                *revision.glob("runs/*/decoders/*/*.json"),
+                *revision.glob("runs/*/decoders/*/decoder.pt"),
+                *revision.glob("runs/*/retune/*.json"),
             ]
         ):
             tar.add(path, arcname=f"{name}/{path.relative_to(revision)}")
@@ -88,7 +93,10 @@ def main() -> None:
     name = sys.argv[1]
     folder = ROOT / name
     polygons: tuple[str, ...] = ("0",)
-    if name != BASE:
+    if name == BASE_RETUNE:
+        share(folder)
+        polygons = POLYGONS
+    elif name != BASE:
         if name not in VARIANTS:
             sys.exit(f"no variant {name}: {', '.join(VARIANTS)}")
         v = VARIANTS[name]
@@ -110,8 +118,10 @@ def main() -> None:
         "--workers",
         os.environ["HOT_PROCS"],
     ]
-    cli.main(args, os.environ["HOT_SCORER"])
-    pack(name, folder)
+    try:
+        cli.main(args, os.environ["HOT_SCORER"], finetunes=name in VARIANTS, retune_base=name == BASE_RETUNE)
+    finally:
+        pack(name, folder)
 
 
 if __name__ == "__main__":

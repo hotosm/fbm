@@ -22,6 +22,7 @@ A project, or a whole N, that is already scored is not run again. The watershed 
 import argparse
 import gc
 import json
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 
@@ -29,8 +30,9 @@ import numpy as np
 
 from finetune import recipe
 from finetune.match import matched_rows, matched_samples, project_features, references, train_features
-from finetune.split import EVAL, Project, projects
-from finetune.train import finetune
+from finetune.retune import BOTH, part, retune, weighted_like, write_again
+from finetune.split import EVAL, POOL, Project, projects
+from finetune.train import finetune, pool_rows
 from pipeline.layout import Dataset, open_dataset
 from pipeline.tile import tile_id
 from predictions.format import SCHEMA_FILE
@@ -42,6 +44,7 @@ from predictions.score import Benchmark, Json, Labels, load_schema, polygon_sett
 from predictions.strided import StridedStream
 from training.hot_worker.config import Config
 from training.hot_worker.data import Tiles, load_split
+from training.hot_worker.runlog import RunLog
 
 ALL = "eval"  # the id of the benchmark of the eval tiles of every project together
 
@@ -99,8 +102,42 @@ def _matched(
     return np.load(rows_file), np.load(colours_file)
 
 
-def main(argv: list[str] | None = None, scorer: str | None = None) -> None:
-    """`scorer` is the commit of the code, for a checkout without git (a pod); by default that of the clean checkout around this file."""
+def _used(project: Project, polygons: int) -> dict[str, Json]:
+    """The pool tiles and labels a fine-tune with N = `polygons` trains on, and the rest of the pool that chooses its step."""
+    tiles = project.take(polygons)
+    val = len(project.pool) - len(tiles) if tiles else 0
+    return {
+        "tiles": len(tiles),
+        "labels": project.labels_in(len(tiles)),
+        "val_tiles": val,
+        "val_labels": project.labels - project.labels_in(len(tiles)) if val else 0,
+    }
+
+
+def _recipe() -> dict[str, Json]:
+    return {
+        "pool_polygons": recipe.POOL_POLYGONS,
+        "seed": recipe.SEED,
+        "steps": recipe.STEPS,
+        "batch_size": recipe.BATCH_SIZE,
+        "learning_rate": recipe.LEARNING_RATE,
+        "weight_decay": recipe.WEIGHT_DECAY,
+        "l2_to_base": recipe.L2_TO_BASE,
+        "whole_decoder": recipe.WHOLE_DECODER,
+        "early_val_steps": list(recipe.EARLY_VAL_STEPS),
+        "val_every": recipe.VAL_EVERY,
+        "patience": recipe.PATIENCE,
+        "matched_tiles": recipe.MATCHED_TILES,
+        "matched_share": recipe.MATCHED_SHARE,
+        "recolour_matched": recipe.RECOLOUR_MATCHED,
+        "augment_matched": recipe.AUGMENT_MATCHED,
+        "references": recipe.REFERENCES,
+    }
+
+
+def main(argv: list[str] | None = None, scorer: str | None = None, finetunes: bool = True, retune_base: bool = True) -> None:
+    """`scorer` is the commit of the code, for a checkout without git (a pod); by default that of the clean checkout around this file. Without `finetunes` only N = 0
+    and its retunes are run, without `retune_base` N = 0 is not retuned (a pod runs them in stages of their own)."""
     parser = argparse.ArgumentParser(prog="finetune-benchmark", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--weights", required=True, help="the published decoder: a file, or hub:<org>/<repo>/<path>[@revision]")
     parser.add_argument("--dataset", required=True, help="the dataset version whose projects are used: hub:<repo>@<revision> or a folder")
@@ -133,25 +170,87 @@ def main(argv: list[str] | None = None, scorer: str | None = None) -> None:
         for p in found:
             print(f"project {p.id}: pool of {len(p.pool)} tiles with {p.labels} labels, {len(benchmarks[p.id].tiles)} eval tiles")
         train = _training_split(dataset, args.dataset, args.out / "work") if recipe.MATCHED_TILES else None
-        for polygons in sorted({0, *args.polygons}):
-            run_id = f"{name}-p{polygons}" + (f"-matched{recipe.MATCHED_TILES}" if polygons and train is not None else "")
+        work = args.out / "work"
+
+        def write_results(run_id: str, polygons: int, settings: dict[str, float] | None, extra: dict[str, Json]) -> None:
+            everything = _benchmark(root, ALL, [k for b in benchmarks.values() for k in b.tiles])
+            content = results(
+                everything,
+                load_schema(SCHEMA_FILE),
+                _counts(benchmarks, root, run_id),
+                None if run_id == f"{name}-p0" else _counts(benchmarks, root, f"{name}-p0"),
+                scorer=scorer,
+                scored_at=date.today().isoformat(),
+                settings=settings,
+            )
+            method = content["method"]
+            assert isinstance(method, dict)
+            method["baseline"] = f"{name}-p0, the model before the fine-tune, with its published watershed settings"
+            content["finetune"] = {
+                "model": args.weights,
+                "dataset": args.dataset,
+                "polygons": polygons,
+                "per_project": {str(p.id): _used(p, polygons) for p in found},
+                "recipe": _recipe(),
+            }
+            content |= extra
             out = root / "results" / f"{run_id}.json"
-            if out.exists():
-                print(f"{run_id}: already scored, {out}")
-                continue
-            used: dict[str, Json] = {}
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(json.dumps(content, indent=1) + "\n")
+            _report(content, run_id)
+            print(f"results in {out}")
+
+        def retuned(run_id: str, polygons: int, source: str, weights_of: Callable[[Project], Weights]) -> None:
+            """`run_id` scored again with the watershed settings retuned on `source` (retune.py) for the N = `polygons` labels of each project."""
+            again_id = f"{run_id}-ws{source}" + ("" if polygons == 0 or run_id != f"{name}-p0" else str(polygons))
+            if (root / "results" / f"{again_id}.json").exists():
+                print(f"{again_id}: already scored")
+                return
+            per_project: dict[str, Json] = {}
             for project in found:
-                tiles = project.take(polygons)
-                val = [tile for tile, _ in project.pool[len(tiles) :]] if tiles else []
-                used[str(project.id)] = {
-                    "tiles": len(tiles),
-                    "labels": project.labels_in(len(tiles)),
-                    "val_tiles": len(val),
-                    "val_labels": project.labels - project.labels_in(len(tiles)) if val else 0,
-                }
+                record = root / "runs" / again_id / "retune" / f"{project.id}.json"
+                if not record.exists():
+                    model = ByDataset(weights_of(project), args.threshold)
+                    model.load(args.device)
+                    cfg = Config(dataset=str(project.folder), work=work, procs=1)
+                    tiles = Tiles(load_split(cfg, POOL).ds, pool_rows(project, project.take(polygons)), cfg)
+                    parts = [part(StridedStream(Dataset(root=project.folder), model), tiles)]
+                    if source == BOTH:
+                        assert train is not None
+                        rows, _ = _matched(root, name, project, train)
+                        parts = weighted_like(parts[0], part(StridedStream(dataset, model), Tiles(train.ds, rows, train.cfg)))
+                    print(f"{again_id}, project {project.id}: retuning on {sum(len(p.keys) for p in parts)} tiles")
+                    found_settings = retune(model, parts, args.workers, RunLog(root))
+                    print(
+                        f"{again_id}, project {project.id}: PQ {found_settings.published_pq:.4f} -> {found_settings.tuned_pq:.4f}, {found_settings.settings}"
+                    )
+                    del model
+                    gc.collect()
+                    again = ByDataset(weights_of(project), [*args.threshold, *(f"{k}={v}" for k, v in found_settings.settings.items())])
+                    folder = root / "runs" / again_id / "predictions" / str(project.id)
+                    write_again(again, root / "runs" / run_id / "predictions" / str(project.id), folder, args.workers)
+                    score_set(folder, Labels(Dataset(root=project.folder)), benchmarks[project.id], again_id, args.workers)
+                    record.parent.mkdir(parents=True, exist_ok=True)
+                    record.write_text(json.dumps(found_settings._asdict(), indent=1) + "\n")  # last: a project with a record is done
+                per_project[str(project.id)] = json.loads(record.read_text())
+            write_results(
+                again_id,
+                polygons,
+                None,
+                {"retune": {"source": source, "of": run_id, "rounds": recipe.RETUNE_ROUNDS, "per_project": per_project}},
+            )
+
+        def scored(run_id: str, polygons: int) -> None:
+            """N = `polygons`: the fine-tunes (none for 0), their predictions and scores with the published settings."""
+            if (root / "results" / f"{run_id}.json").exists():
+                print(f"{run_id}: already scored")
+                return
+            for project in found:
                 if (root / "models" / run_id / "tile_scores" / f"{project.id}.parquet").exists():
                     continue
-                print(f"{run_id}, project {project.id}: {used[str(project.id)]}")
+                tiles = project.take(polygons)
+                val = [tile for tile, _ in project.pool[len(tiles) :]] if tiles else []
+                print(f"{run_id}, project {project.id}: {_used(project, polygons)}")
                 model = base
                 if tiles:
                     trainee = ByDataset(base.weights, args.threshold)
@@ -161,7 +260,7 @@ def main(argv: list[str] | None = None, scorer: str | None = None) -> None:
                     if train is not None:
                         rows, colours = _matched(root, name, project, train)
                         matched = matched_samples(train, rows, colours, trainee.out_size)
-                    trained, step = finetune(trainee, project, tiles, val, decoders, args.out / "work", matched)
+                    trained, step = finetune(trainee, project, tiles, val, decoders, work, matched)
                     print(f"{run_id}, project {project.id}: the decoder of step {step}")
                     del trainee
                     gc.collect()
@@ -173,47 +272,29 @@ def main(argv: list[str] | None = None, scorer: str | None = None) -> None:
                     model, stream, root / "runs" / run_id, str(project.id), str(project.folder), args.batch, args.workers, args.device, pool
                 )
                 score_set(report.channels_file.parent, Labels(Dataset(root=project.folder)), benchmarks[project.id], run_id, args.workers)
-            everything = _benchmark(root, ALL, [k for b in benchmarks.values() for k in b.tiles])
-            content = results(
-                everything,
-                load_schema(SCHEMA_FILE),
-                _counts(benchmarks, root, run_id),
-                None if polygons == 0 else _counts(benchmarks, root, f"{name}-p0"),
-                scorer=scorer,
-                scored_at=date.today().isoformat(),
-                settings=polygon_settings(root / "runs" / run_id / "predictions" / str(found[0].id)),
-            )
-            method = content["method"]
-            assert isinstance(method, dict)
-            method["baseline"] = f"{name}-p0, the model before the fine-tune"
-            content["finetune"] = {
-                "model": args.weights,
-                "dataset": args.dataset,
-                "polygons": polygons,
-                "per_project": used,
-                "recipe": {
-                    "pool_polygons": recipe.POOL_POLYGONS,
-                    "seed": recipe.SEED,
-                    "steps": recipe.STEPS,
-                    "batch_size": recipe.BATCH_SIZE,
-                    "learning_rate": recipe.LEARNING_RATE,
-                    "weight_decay": recipe.WEIGHT_DECAY,
-                    "l2_to_base": recipe.L2_TO_BASE,
-                    "whole_decoder": recipe.WHOLE_DECODER,
-                    "early_val_steps": list(recipe.EARLY_VAL_STEPS),
-                    "val_every": recipe.VAL_EVERY,
-                    "patience": recipe.PATIENCE,
-                    "matched_tiles": recipe.MATCHED_TILES,
-                    "matched_share": recipe.MATCHED_SHARE,
-                    "recolour_matched": recipe.RECOLOUR_MATCHED,
-                    "augment_matched": recipe.AUGMENT_MATCHED,
-                    "references": recipe.REFERENCES,
-                },
-            }
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(json.dumps(content, indent=1) + "\n")
-            _report(content, run_id)
-            print(f"results in {out}")
+            write_results(run_id, polygons, polygon_settings(root / "runs" / run_id / "predictions" / str(found[0].id)), {})
+
+        def published(_: Project) -> Weights:
+            return base.weights
+
+        for polygons in sorted({0, *args.polygons}):
+            run_id = f"{name}-p{polygons}" + (f"-matched{recipe.MATCHED_TILES}" if polygons and train is not None else "")
+            if polygons == 0 or finetunes:
+                scored(run_id, polygons)
+            if polygons == 0:
+                continue
+            for source in recipe.RETUNE_SOURCES:
+                if source == BOTH and train is None:
+                    continue
+                if retune_base:
+                    retuned(f"{name}-p0", polygons, source, published)
+                if finetunes:
+                    retuned(
+                        run_id,
+                        polygons,
+                        source,
+                        lambda p, r=run_id: Weights(root / "runs" / r / "decoders" / str(p.id) / "decoder.pt", "unpublished", "local"),
+                    )
 
 
 def _report(content: dict[str, Json], run_id: str) -> None:
