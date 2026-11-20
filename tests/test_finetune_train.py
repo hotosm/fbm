@@ -1,13 +1,13 @@
 import torch
 
-from finetune.train import Checkpoints, distance_to_base, head_parameters, validation_due
+from finetune.train import Checkpoints, distance_to_base, trained_parameters, validation_due
 from training.hot_worker.model import Decoder
 
 
 def test_only_head_changes_and_penalty_pulls_it_toward_the_original() -> None:
     decoder = Decoder(dim=32, hidden=32, fine=1, normalise=True)
     before = {name: value.clone() for name, value in decoder.state_dict().items()}
-    parameters, base = head_parameters(decoder)
+    parameters, base = trained_parameters(decoder)
     assert all(parameter.requires_grad == name.startswith("head.") for name, parameter in decoder.named_parameters())
     assert distance_to_base(parameters, base).item() == 0
 

@@ -99,7 +99,8 @@ def _matched(
     return np.load(rows_file), np.load(colours_file)
 
 
-def main(argv: list[str] | None = None) -> None:
+def main(argv: list[str] | None = None, scorer: str | None = None) -> None:
+    """`scorer` is the commit of the code, for a checkout without git (a pod); by default that of the clean checkout around this file."""
     parser = argparse.ArgumentParser(prog="finetune-benchmark", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--weights", required=True, help="the published decoder: a file, or hub:<org>/<repo>/<path>[@revision]")
     parser.add_argument("--dataset", required=True, help="the dataset version whose projects are used: hub:<repo>@<revision> or a folder")
@@ -118,7 +119,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if any(not 0 <= n <= recipe.POOL_POLYGONS for n in args.polygons):
         parser.error(f"--polygons has to be between 0 and {recipe.POOL_POLYGONS}")
-    scorer = scorer_commit(Path(__file__).resolve())  # before the long part: an unclean tree is refused at once
+    scorer = scorer or scorer_commit(Path(__file__).resolve())  # before the long part: an unclean tree is refused at once
     base = ByDataset(fetch(args.weights), args.threshold)
     name = base.weights.subfolder or base.weights.path.parent.name
     print(f"{name}: watershed settings {base.watershed.settings()}")
@@ -197,11 +198,15 @@ def main(argv: list[str] | None = None) -> None:
                     "batch_size": recipe.BATCH_SIZE,
                     "learning_rate": recipe.LEARNING_RATE,
                     "weight_decay": recipe.WEIGHT_DECAY,
+                    "l2_to_base": recipe.L2_TO_BASE,
+                    "whole_decoder": recipe.WHOLE_DECODER,
                     "early_val_steps": list(recipe.EARLY_VAL_STEPS),
                     "val_every": recipe.VAL_EVERY,
                     "patience": recipe.PATIENCE,
                     "matched_tiles": recipe.MATCHED_TILES,
                     "matched_share": recipe.MATCHED_SHARE,
+                    "recolour_matched": recipe.RECOLOUR_MATCHED,
+                    "augment_matched": recipe.AUGMENT_MATCHED,
                     "references": recipe.REFERENCES,
                 },
             }

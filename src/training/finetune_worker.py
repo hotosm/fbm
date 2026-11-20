@@ -1,0 +1,118 @@
+# /// script
+# requires-python = ">=3.12,<3.13"
+# dependencies = ["torch>=2.8", "torchvision", "transformers==5.19.0", "datasets>=4.0", "huggingface_hub", "numpy", "opencv-python-headless", "shapely", "geopandas", "polymetrics>=0.2.2", "pillow", "rasterio", "affine", "pyarrow", "scipy", "scikit-image", "segmentation-models-pytorch==0.3.4", "efficientnet-pytorch", "timm", "pretrainedmodels"]
+#
+# [[tool.uv.index]]
+# name = "pytorch-cu128"
+# url = "https://download.pytorch.org/whl/cu128"
+# explicit = true
+#
+# [tool.uv.sources]
+# torch = [{ index = "pytorch-cu128", marker = "sys_platform == 'linux'" }]
+# torchvision = [{ index = "pytorch-cu128", marker = "sys_platform == 'linux'" }]
+# ///
+# runs ON the GPU pod, one stage for each variant, started by finetune_pod.py, which ships it with finetune/ and the pipeline modules that uses.
+"""One variant of the fine-tuning benchmark (`finetune.cli`) on the pod: the recipe of `finetune.recipe` with the changes of the variant, on every project of the split.
+
+    HOT_SCORER=<commit> HOT_PROCS=<n> uv run finetune_worker.py <variant>
+
+`base` runs N = 0 only, the published model, which every variant is compared with; each variant then links its projects, its N = 0 run, the matched tiles and the
+downloaded dataset from it, so they are made once. The results, the tile scores and the fine-tunes' losses go to `out/<variant>.tar`, which the launcher copies off the pod.
+"""
+
+import os
+import sys
+import tarfile
+from pathlib import Path
+from typing import NamedTuple
+
+from finetune import cli, recipe
+
+WEIGHTS = "hub:LundAISociety/hot-models/v1.1/decoder.pt"
+DATASET = "hub:LundAISociety/hot-building-segmentation@v1.1"
+REVISION = "v1.1"
+POLYGONS = ("100", "200")
+BASE = "base"
+ROOT = Path("finetune")
+SHARED = ("projects", "match", "runs/v1.1-p0", "models/v1.1-p0", "results/v1.1-p0.json")  # of BASE's revision folder
+
+
+class Variant(NamedTuple):
+    learning_rate: float
+    l2_to_base: float
+    whole_decoder: bool
+    recolour_matched: bool
+    augment_matched: bool
+
+
+VARIANTS = {
+    "plain-head": Variant(
+        1e-4, 1e-4, False, False, False
+    ),  # matched tiles with their own colours, the head at a little more than the recipe's lr
+    "plain-decoder": Variant(
+        3e-4, 0.0, True, False, False
+    ),  # the same, the whole decoder at 3e-4 without the pull to the published weights
+    "recolour-aug-head": Variant(1e-4, 1e-4, False, True, True),  # matched tiles recoloured to the project and colour-augmented
+    "recolour-aug-decoder": Variant(3e-4, 0.0, True, True, True),
+}
+
+
+def share(variant: Path) -> None:
+    """Link what BASE made into the variant's folder."""
+    base = (ROOT / BASE).resolve()
+    for part in SHARED:
+        link = variant / REVISION / part
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if not link.exists():
+            link.symlink_to(base / REVISION / part)
+    if not (variant / "work").exists():
+        (variant / "work").symlink_to(base / "work")
+
+
+def pack(name: str, folder: Path) -> None:
+    """The small files of a variant's run into out/<name>.tar: results, tile scores and the losses of the fine-tunes, no predictions or decoders."""
+    Path("out").mkdir(exist_ok=True)
+    revision = folder / REVISION
+    with tarfile.open(Path("out") / f"{name}.tar", "w") as tar:
+        for path in sorted(
+            [
+                *revision.glob("results/*.json"),
+                *revision.glob("models/*/tile_scores/*.parquet"),
+                *revision.glob("runs/*/decoders/*/losses.json"),
+            ]
+        ):
+            tar.add(path, arcname=f"{name}/{path.relative_to(revision)}")
+
+
+def main() -> None:
+    name = sys.argv[1]
+    folder = ROOT / name
+    polygons: tuple[str, ...] = ("0",)
+    if name != BASE:
+        if name not in VARIANTS:
+            sys.exit(f"no variant {name}: {', '.join(VARIANTS)}")
+        v = VARIANTS[name]
+        recipe.LEARNING_RATE, recipe.L2_TO_BASE, recipe.WHOLE_DECODER = v.learning_rate, v.l2_to_base, v.whole_decoder
+        recipe.RECOLOUR_MATCHED, recipe.AUGMENT_MATCHED = v.recolour_matched, v.augment_matched
+        share(folder)
+        polygons = POLYGONS
+    args = [
+        "--weights",
+        WEIGHTS,
+        "--dataset",
+        DATASET,
+        "--polygons",
+        *polygons,
+        "--out",
+        str(folder),
+        "--device",
+        "cuda",
+        "--workers",
+        os.environ["HOT_PROCS"],
+    ]
+    cli.main(args, os.environ["HOT_SCORER"])
+    pack(name, folder)
+
+
+if __name__ == "__main__":
+    main()

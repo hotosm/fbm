@@ -1,14 +1,15 @@
-"""Fine-tune the output head of a published model on the start of a project's pool, and choose the step with the rest of the pool.
+"""Fine-tune the output head (or with `recipe.WHOLE_DECODER` the whole decoder) of a published model on the start of a project's pool, and choose the step with the rest of the pool.
 
 The samples are made as in training (`hot_worker.data.WindowedTiles`: windows shifted, zoomed and turned around a tile, seeing only the tiles that are
-trained on, so no label of the rest of the pool or of the eval part), with the training's colour augmentation and loss. Only the head is trainable,
-and its loss includes a penalty for moving away from its published weights.
+trained on, so no label of the rest of the pool or of the eval part), with the training's colour augmentation and loss. The loss includes a penalty
+for moving the trained weights away from their published values.
 
 The rest of the pool is the validation: its tiles as stored, without augmentation, before training, at early steps and every `recipe.VAL_EVERY` steps.
 The decoder with the lowest validation loss is kept, and the fine-tune stops after `recipe.PATIENCE` regular validations without a new lowest or after
 `recipe.STEPS` steps. A fine-tune on the whole pool has no validation left: it keeps the last step. The eval part is never seen here.
 
-With `matched` (match.py), `recipe.MATCHED_SHARE` of each batch is windows of training tiles that look like the project, recoloured to it and not colour-augmented.
+With `matched` (match.py), `recipe.MATCHED_SHARE` of each batch is windows of training tiles that look like the project, recoloured to it with
+`recipe.RECOLOUR_MATCHED` and colour-augmented with `recipe.AUGMENT_MATCHED`.
 """
 
 import json
@@ -89,16 +90,16 @@ def _train_mode(decoder: Decoder) -> None:
     decoder.input_norms.eval()  # the normalisation of a ConvNeXt's maps keeps the statistics it was trained with
 
 
-def head_parameters(decoder: Decoder) -> tuple[list[torch.nn.Parameter], list[Tensor]]:
-    """Freeze the decoder except its head and retain the original head weights and bias."""
-    decoder.requires_grad_(False)
+def trained_parameters(decoder: Decoder) -> tuple[list[torch.nn.Parameter], list[Tensor]]:
+    """Freeze the decoder except its head (or nothing, with `recipe.WHOLE_DECODER`) and retain the original values of what is trained."""
+    decoder.requires_grad_(recipe.WHOLE_DECODER)
     decoder.head.requires_grad_(True)
-    parameters = list(decoder.head.parameters())
+    parameters = [parameter for parameter in decoder.parameters() if parameter.requires_grad]
     return parameters, [parameter.detach().clone() for parameter in parameters]
 
 
 def distance_to_base(parameters: Sequence[Tensor], base: Sequence[Tensor]) -> Tensor:
-    """Sum of squared differences from the published head, including its bias."""
+    """Sum of squared differences from the published weights and biases."""
     return torch.stack([(parameter - original).square().sum() for parameter, original in zip(parameters, base, strict=True)]).sum()
 
 
@@ -140,7 +141,7 @@ def _validate(model: ByDataset, decoder: Decoder, loader: DataLoader[tuple[Tenso
 def finetune(
     model: ByDataset, project: Project, tiles: list[TileXY], val: list[TileXY], out: Path, work: Path, matched: Recoloured | None = None
 ) -> tuple[Path, int]:
-    """Train the output head of `model` (loaded) on `tiles` of the project's pool, choosing the step by the loss on `val` (the rest of the pool), and write it to
+    """Train the output head (or the whole decoder) of `model` (loaded) on `tiles` of the project's pool, choosing the step by the loss on `val` (the rest of the pool), and write it to
     `out/decoder.pt` with the model card and the watershed settings of the published model next to it, so that `ByDataset` reads them as for the published
     one. The losses go to `out/losses.json`. Returns the decoder's file and the step it is from (0: the published decoder)."""
     device = model.device
@@ -155,7 +156,7 @@ def finetune(
     loss = Loss(training.LAMBDA_INTERIOR, training.LAMBDA_BORDER, training.LAMBDA_VECTOR).to(device)
     augment = Augment(device, compiled=False)
     decoder = model.decoder
-    parameters, base = head_parameters(decoder)
+    parameters, base = trained_parameters(decoder)
     _train_mode(decoder)
     optimizer = torch.optim.AdamW(parameters, lr=recipe.LEARNING_RATE, weight_decay=recipe.WEIGHT_DECAY)
     losses: list[float] = []
@@ -169,7 +170,8 @@ def finetune(
         x = augment(upsample(images.to(device), size))
         if extra is not None:
             more, more_targets, more_valid, _ = next(extra)
-            x = torch.cat([x, upsample(more.to(device), size)])
+            more = upsample(more.to(device), size)
+            x = torch.cat([x, augment(more) if recipe.AUGMENT_MATCHED else more])
             targets, valid = torch.cat([targets, more_targets]), torch.cat([valid, more_valid])
         value = loss(_logits(model, decoder, x), targets.to(device).float() / 255, None, valid.to(device))
         value = value + recipe.L2_TO_BASE * distance_to_base(parameters, base)

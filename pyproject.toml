@@ -28,6 +28,7 @@ train-model = "training.launch:main"
 upload-model = "training.publish:main"
 ship-predictions = "training.ship:main"
 ship-on-pod = "training.ship_pod:main"
+finetune-on-pod = "training.finetune_pod:main"
 
 [build-system]
 requires = ["uv_build>=0.11.0,<0.12.0"]

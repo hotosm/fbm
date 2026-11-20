@@ -157,7 +157,8 @@ def recolour(image: NDArray[np.uint8], seen: NDArray[np.bool_], reference: NDArr
 
 
 class Recoloured(Dataset[tuple[Tensor, Tensor, Tensor, Tensor]]):
-    """The samples of `windows`, each recoloured to a reference drawn at random; the padding of a training tile is left as it is."""
+    """The samples of `windows`, each recoloured to a reference drawn at random (as they are without `recipe.RECOLOUR_MATCHED`); the padding of a training tile
+    is left as it is."""
 
     def __init__(self, windows: WindowedTiles, colours: Lab) -> None:
         self.windows, self.colours = windows, colours
@@ -168,7 +169,10 @@ class Recoloured(Dataset[tuple[Tensor, Tensor, Tensor, Tensor]]):
     def __getitem__(self, i: int) -> tuple[Tensor, Tensor, Tensor, Tensor]:
         rng = self.windows.rng()
         sample = self.windows.sample(i, rng)
-        image = recolour(sample.image, (sample.valid[0] > 0) & ~padding(sample.image), self.colours[int(rng.integers(len(self.colours)))])
+        reference = self.colours[int(rng.integers(len(self.colours)))]
+        image = (
+            recolour(sample.image, (sample.valid[0] > 0) & ~padding(sample.image), reference) if recipe.RECOLOUR_MATCHED else sample.image
+        )
         return (
             torch.from_numpy(image),  # pyright: ignore[reportUnknownMemberType]  # torch's stub leaves from_numpy partly unknown
             torch.from_numpy(sample.targets),  # pyright: ignore[reportUnknownMemberType]  # torch's stub leaves from_numpy partly unknown
