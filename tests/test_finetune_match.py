@@ -2,7 +2,7 @@ import cv2
 import numpy as np
 import shapely
 
-from finetune.match import FEATURES, features, matched_rows, recolour, spread_tiles
+from finetune.match import FEATURES, features, matched_rows, recolour, spread_tiles, tile_colours
 from training.hot_worker.preprocess import tile_lat, tile_lon
 
 TILE = (300_000, 250_000)
@@ -50,3 +50,11 @@ def test_recolour_moves_the_mean_and_leaves_unseen_pixels() -> None:
     assert (out[~seen] == image[~seen]).all()
     lab = cv2.cvtColor(out, cv2.COLOR_RGB2LAB).astype(np.float64)[seen]
     assert abs(lab[:, 0].mean() - 180) < 3
+
+
+def test_tile_colours_leave_out_white_padding() -> None:
+    rng = np.random.default_rng(0)
+    image = rng.integers(60, 120, (256, 256, 3), dtype=np.uint8)
+    padded = image.copy()
+    padded[:, 192:] = 255  # a quarter of the tile has no imagery, padded white
+    assert np.allclose(tile_colours(padded), tile_colours(image[:, :192]), atol=0.5)

@@ -27,6 +27,7 @@ from torch.utils.data import Dataset
 
 from finetune import recipe
 from pipeline.layout import Dataset as LayoutDataset
+from pipeline.steps.nodata import padding
 from training.hot_worker.data import STORE, Tiles, WindowedTiles
 from training.hot_worker.preprocess import Label, TileXY, pixel_polygons, tile_lat
 from training.hot_worker.windows import Ranges
@@ -34,7 +35,6 @@ from training.hot_worker.windows import Ranges
 FEATURES = ("log_count", "coverage", "log_area", "rectangularity")
 EARTH = 40_075_016.686  # m, the equator
 CHUNK = 2000  # training tiles read at once
-BLACK = 0  # a pixel with every channel at this has no imagery
 
 type Features = NDArray[np.float64]  # (tiles, len(FEATURES))
 type Lab = NDArray[np.float64]  # (references, 2, 3): the mean and the standard deviation of L, a and b
@@ -117,6 +117,11 @@ def _lab_stats(image: NDArray[np.uint8], seen: NDArray[np.bool_]) -> NDArray[np.
     return np.stack([lab.mean(0), np.maximum(lab.std(0), 1.0)])
 
 
+def tile_colours(image: NDArray[np.uint8]) -> NDArray[np.float64]:
+    """The Lab mean and spread of a tile without its black or white no-data padding, (2, 3)."""
+    return _lab_stats(image, ~padding(image))
+
+
 def spread_tiles(tiles: Sequence[TileXY], count: int) -> list[int]:
     """`count` of `tiles` spread over the map: the one nearest the middle, then each time the one farthest from those taken."""
     xy = np.array(tiles, np.float64)
@@ -129,11 +134,11 @@ def spread_tiles(tiles: Sequence[TileXY], count: int) -> list[int]:
 
 
 def references(project: LayoutDataset) -> Lab:
-    """The colours of `recipe.REFERENCES` tiles spread over every tile of the project, (references, 2, 3)."""
+    """The colours of `recipe.REFERENCES` tiles spread over every tile of the project, (references, 2, 3), without their black or white no-data padding."""
     keys = project.keys
     tiles: list[TileXY] = list(zip(keys["tile_x"].to_pylist(), keys["tile_y"].to_pylist(), strict=True))
     rows = sorted(spread_tiles(tiles, recipe.REFERENCES))
-    stats = [_lab_stats(tile.image, tile.image.max(2) > BLACK) for tile in project.tiles(rows)]
+    stats = [tile_colours(tile.image) for tile in project.tiles(rows)]
     return np.stack(stats)
 
 
@@ -152,7 +157,7 @@ def recolour(image: NDArray[np.uint8], seen: NDArray[np.bool_], reference: NDArr
 
 
 class Recoloured(Dataset[tuple[Tensor, Tensor, Tensor, Tensor]]):
-    """The samples of `windows`, each recoloured to a reference drawn at random."""
+    """The samples of `windows`, each recoloured to a reference drawn at random; the padding of a training tile is left as it is."""
 
     def __init__(self, windows: WindowedTiles, colours: Lab) -> None:
         self.windows, self.colours = windows, colours
@@ -163,7 +168,7 @@ class Recoloured(Dataset[tuple[Tensor, Tensor, Tensor, Tensor]]):
     def __getitem__(self, i: int) -> tuple[Tensor, Tensor, Tensor, Tensor]:
         rng = self.windows.rng()
         sample = self.windows.sample(i, rng)
-        image = recolour(sample.image, sample.valid[0] > 0, self.colours[int(rng.integers(len(self.colours)))])
+        image = recolour(sample.image, (sample.valid[0] > 0) & ~padding(sample.image), self.colours[int(rng.integers(len(self.colours)))])
         return (
             torch.from_numpy(image),  # pyright: ignore[reportUnknownMemberType]  # torch's stub leaves from_numpy partly unknown
             torch.from_numpy(sample.targets),  # pyright: ignore[reportUnknownMemberType]  # torch's stub leaves from_numpy partly unknown
