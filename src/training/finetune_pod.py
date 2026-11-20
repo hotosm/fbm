@@ -82,8 +82,11 @@ def main() -> None:
     for name in [BASE, *variants]:
         packed = outdir / "out" / f"{name}.tar"
         if packed.exists():  # a failed stage packs what it finished too
-            with tarfile.open(packed) as tar:
-                tar.extractall(outdir / "finetune", filter="data")
+            try:
+                with tarfile.open(packed) as tar:
+                    tar.extractall(outdir / "finetune", filter="data")
+            except tarfile.TarError as error:  # the tar stays in out/ to be unpacked by hand
+                log(f"{packed}: not unpacked ({error})")
     log(f"finished: {', '.join(n for n in variants if found.get(n) == 0) or 'none'}; results in {outdir / 'finetune'}")
     sys.exit(result.code)
 

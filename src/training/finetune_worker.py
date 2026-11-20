@@ -88,7 +88,10 @@ def pack(name: str, folder: Path) -> None:
                 *revision.glob("runs/*/retune/*.json"),
             ]
         ):
-            tar.add(path, arcname=f"{name}/{path.relative_to(revision)}")
+            relative = path.relative_to(revision)
+            if any((revision / Path(*relative.parts[: i + 1])).is_symlink() for i in range(len(relative.parts))):
+                continue  # what is linked from base is in base's tar
+            tar.add(path, arcname=f"{name}/{relative}")
 
 
 def main() -> None:
