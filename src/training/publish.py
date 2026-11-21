@@ -278,7 +278,7 @@ def unwritable(who: Mapping[str, Json], repos: Sequence[tuple[str, str]] = WRITE
     ]
 
 
-def check_write_access(token: str) -> None:
+def check_write_access(token: str, repos: Sequence[tuple[str, str]] = WRITES) -> None:
     """Stop before anything is billed when the token is bad, may not write to the repos a run writes to, or when one of them is not there."""
     from huggingface_hub import HfApi
     from huggingface_hub.errors import HfHubHTTPError
@@ -288,9 +288,9 @@ def check_write_access(token: str) -> None:
         who: dict[str, Json] = api.whoami(token=token)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # the hub's answer is a bare dict
     except HfHubHTTPError as error:
         raise SystemExit(f"the HF token is rejected by the hub: {error}") from error
-    if no := unwritable(who):
+    if no := unwritable(who, repos):
         raise SystemExit(f"the HF token ({who.get('name')}) may not write to: {', '.join(no)}")
-    for kind, repo in WRITES:
+    for kind, repo in repos:
         try:
             api.repo_info(repo, repo_type=kind)
         except HfHubHTTPError as error:

@@ -46,17 +46,42 @@ class Variant(NamedTuple):
     whole_decoder: bool
     recolour_matched: bool
     augment_matched: bool
+    description: str  # the change's description in the metrics repo
 
 
 VARIANTS = {
     "plain-head": Variant(
-        1e-4, 1e-4, False, False, False
-    ),  # matched tiles with their own colours, the head at a little more than the recipe's lr
+        1e-4,
+        1e-4,
+        False,
+        False,
+        False,
+        "fine-tune of the output head on N labels of each unseen test project plus 400 matched tiles of the training split with their own colours (lr 1e-4, L2 to the published head 1e-4)",
+    ),
     "plain-decoder": Variant(
-        3e-4, 0.0, True, False, False
-    ),  # the same, the whole decoder at 3e-4 without the pull to the published weights
-    "recolour-aug-head": Variant(1e-4, 1e-4, False, True, True),  # matched tiles recoloured to the project and colour-augmented
-    "recolour-aug-decoder": Variant(3e-4, 0.0, True, True, True),
+        3e-4,
+        0.0,
+        True,
+        False,
+        False,
+        "the same, the whole decoder at 3e-4 without the pull to the published weights",
+    ),
+    "recolour-aug-head": Variant(
+        1e-4,
+        1e-4,
+        False,
+        True,
+        True,
+        "fine-tune of the output head on N labels of each unseen test project plus 400 matched tiles of the training split, recoloured to the project and colour-augmented (lr 1e-4, L2 to the published head 1e-4)",
+    ),
+    "recolour-aug-decoder": Variant(
+        3e-4,
+        0.0,
+        True,
+        True,
+        True,
+        "the whole decoder at 3e-4 without the pull to the published weights, on N labels plus 400 matched tiles recoloured to the project and colour-augmented",
+    ),
 }
 
 
@@ -81,6 +106,7 @@ def pack(name: str, folder: Path) -> None:
     with tarfile.open(Path("out") / f"{name}.tar", "w") as tar:
         for path in sorted(
             [
+                *revision.glob("projects/*/pool.json"),  # the split, which the change is checked against the metrics repo's benchmark with
                 *revision.glob("results/*.json"),
                 *revision.glob("models/*/tile_scores/*.parquet"),
                 *revision.glob("runs/*/decoders/*/*.json"),

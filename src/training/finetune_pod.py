@@ -2,9 +2,11 @@
 
     uv run finetune-on-pod [--variants a,b] [--dry-run]
 
-Nothing is uploaded: each variant's results, tile scores, retuned settings and fine-tuned decoders come back as `outputs/runpod/<run>/out/<variant>.tar` and are unpacked into
-`outputs/runpod/<run>/finetune/`. The pod is deleted when the job ends or the cap (FINETUNE_BUDGET dollars, FINETUNE_MAX_HOURS) is reached.
-The code has to be committed: the results name the commit.
+Each variant's results, tile scores, retuned settings, split and fine-tuned decoders come back as `outputs/runpod/<run>/out/<variant>.tar` and are unpacked into
+`outputs/runpod/<run>/finetune/`. The best variant that finished is packed as a change of the fine-tuning benchmark (named after the variant) and added to the metrics repo
+(`training.finetune_publish`): starting the run is the permission; only the best variant of a run (its best PQ over all tiles) is added. Before anything is billed the token has to be able to write to the metrics repo, and `finetune.recipe`
+has to cut the pool as the repo's benchmark does; the change is refused again when the runs' split is not the repo's. A change the repo has is not overwritten.
+The pod is deleted when the job ends or the cap (FINETUNE_BUDGET dollars, FINETUNE_MAX_HOURS) is reached. The code has to be committed: the results name the commit.
 """
 
 import argparse
@@ -15,11 +17,13 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from training import job
+from finetune import pack
+from training import finetune_publish, job
 from training.finetune_worker import BASE, BASE_RETUNE, VARIANTS
 from training.launch import OUTPUTS, bundle, code_commit, rent, spec
 from training.orchestrate import Attempt, Budget
 from training.preflight import hf_token
+from training.publish import check_write_access
 from training.runpod import PREFIX, log
 
 FINETUNE_BUDGET = 10.0  # dollars the pod may cost at most
@@ -61,6 +65,8 @@ def main() -> None:
         return
     scorer = code_commit()
     token = hf_token()
+    check_write_access(token, finetune_publish.WRITES)
+    finetune_publish.check_split()
     run = f"{PREFIX}finetune-{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)[:3]}"
     outdir = OUTPUTS / run
 
@@ -87,7 +93,15 @@ def main() -> None:
                     tar.extractall(outdir / "finetune", filter="data")
             except tarfile.TarError as error:  # the tar stays in out/ to be unpacked by hand
                 log(f"{packed}: not unpacked ({error})")
-    log(f"finished: {', '.join(n for n in variants if found.get(n) == 0) or 'none'}; results in {outdir / 'finetune'}")
+    finished = [n for n in variants if found.get(n) == 0]
+    log(f"finished: {', '.join(finished) or 'none'}; results in {outdir / 'finetune'}")
+    if found.get(BASE) == 0:
+        trained = [n for n in finished if n in VARIANTS]
+        if trained:  # only the best variant of the run goes to the repo: by its best PQ over all tiles with the published settings
+            name = max(trained, key=lambda n: pack.best_pq(outdir / "finetune" / n, finetune_publish.MODEL))
+            roots = [outdir / "finetune" / n for n in (BASE, BASE_RETUNE, name) if (outdir / "finetune" / n).is_dir()]
+            log(f"publishing {name}, the best of {', '.join(trained)}")
+            finetune_publish.publish(roots, name, VARIANTS[name].description, outdir / "hub")
     sys.exit(result.code)
 
 
