@@ -121,10 +121,12 @@ def pack(roots: Sequence[Path], model: str, change: str, description: str, out: 
         for r in sorted((r for r in found if r.source == source and r.finetuned), key=lambda r: r.n):
             retuned = [b for b in found if b.source == source and not b.finetuned and b.again == r.n]
             if len(retuned) != 1:
-                raise SystemExit(f"{r.id}: no N = 0 retuned for N = {r.n} with the same source to compare it with")
+                print(f"{r.id}: left out, no N = 0 retuned for N = {r.n} with the same source to compare it with")
+                continue
             by_n[str(r.n)] = {FINETUNED: results[r.id], BASELINE: results[retuned[0].id]}
             tiles += [_tiles(r, source, FINETUNED), _tiles(retuned[0], source, BASELINE)]
-        tables[source] = by_n
+        if by_n:
+            tables[source] = by_n
     scores = pa.concat_tables(tiles)
 
     content = _benchmark(roots, model, first["dataset"], _tiles(base[0], PUBLISHED, BASELINE))
