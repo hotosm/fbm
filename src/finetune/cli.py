@@ -135,9 +135,15 @@ def _recipe() -> dict[str, Json]:
     }
 
 
-def main(argv: list[str] | None = None, scorer: str | None = None, finetunes: bool = True, retune_base: bool = True) -> None:
+def main(
+    argv: list[str] | None = None,
+    scorer: str | None = None,
+    finetunes: bool = True,
+    retune_base: bool = True,
+    checkpoint: Callable[[], None] | None = None,
+) -> None:
     """`scorer` is the commit of the code, for a checkout without git (a pod); by default that of the clean checkout around this file. Without `finetunes` only N = 0
-    and its retunes are run, without `retune_base` N = 0 is not retuned (a pod runs them in stages of their own)."""
+    and its retunes are run, without `retune_base` N = 0 is not retuned (a pod runs them in stages of their own). `checkpoint` is called after each project and each result is scored (a pod snapshots what is done)."""
     parser = argparse.ArgumentParser(prog="finetune-benchmark", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--weights", required=True, help="the published decoder: a file, or hub:<org>/<repo>/<path>[@revision]")
     parser.add_argument("--dataset", required=True, help="the dataset version whose projects are used: hub:<repo>@<revision> or a folder")
@@ -197,6 +203,8 @@ def main(argv: list[str] | None = None, scorer: str | None = None, finetunes: bo
             out = root / "results" / f"{run_id}.json"
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(json.dumps(content, indent=1) + "\n")
+            if checkpoint is not None:
+                checkpoint()
             _report(content, run_id)
             print(f"results in {out}")
 
@@ -272,6 +280,8 @@ def main(argv: list[str] | None = None, scorer: str | None = None, finetunes: bo
                     model, stream, root / "runs" / run_id, str(project.id), str(project.folder), args.batch, args.workers, args.device, pool
                 )
                 score_set(report.channels_file.parent, Labels(Dataset(root=project.folder)), benchmarks[project.id], run_id, args.workers)
+                if checkpoint is not None:
+                    checkpoint()
             write_results(run_id, polygons, polygon_settings(root / "runs" / run_id / "predictions" / str(found[0].id)), {})
 
         def published(_: Project) -> Weights:

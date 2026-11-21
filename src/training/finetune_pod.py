@@ -1,6 +1,6 @@
-"""`finetune-on-pod`: the variants of the fine-tuning benchmark of `finetune_worker.py` on a rented pod, one stage each, after a stage for N = 0.
+"""`finetune-publish-on-pod`: the variants of the fine-tuning benchmark of `finetune_worker.py` on a rented pod, one stage each, after a stage for N = 0.
 
-    uv run finetune-on-pod [--variants a,b] [--dry-run]
+    uv run finetune-publish-on-pod [--variants a,b] [--dry-run]
 
 Each variant's results, tile scores, retuned settings, split and fine-tuned decoders come back as `outputs/runpod/<run>/out/<variant>.tar` and are unpacked into
 `outputs/runpod/<run>/finetune/`. The best variant that finished is packed as a change of the fine-tuning benchmark (named after the variant) and added to the metrics repo

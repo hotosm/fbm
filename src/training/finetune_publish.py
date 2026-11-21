@@ -1,4 +1,4 @@
-"""What `finetune-on-pod` does with a variant's results: check that the runs are on the split of the fine-tuning benchmark of the metrics repo, pack them as a change of it
+"""What `finetune-publish-on-pod` does with a variant's results: check that the runs are on the split of the fine-tuning benchmark of the metrics repo, pack them as a change of it
 (`finetune.pack`) and add the change to the repo, in one commit. A change that is in the repo is never overwritten."""
 
 import json

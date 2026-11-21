@@ -20,6 +20,7 @@ dependencies = [
 build-context = "training.context:main"
 generate-predictions = "predictions.cli:main"
 finetune-benchmark = "finetune.cli:main"
+finetune-on-pod = "finetune.pod:main"
 generate-dataset = "pipeline.run:main"
 upload-dataset = "pipeline.upload:main"
 compile-dataset = "pipeline.review.compile:main"
@@ -28,7 +29,7 @@ train-model = "training.launch:main"
 upload-model = "training.publish:main"
 ship-predictions = "training.ship:main"
 ship-on-pod = "training.ship_pod:main"
-finetune-on-pod = "training.finetune_pod:main"
+finetune-publish-on-pod = "training.finetune_pod:main"
 
 [build-system]
 requires = ["uv_build>=0.11.0,<0.12.0"]
