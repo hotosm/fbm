@@ -25,7 +25,7 @@ Coordinates are pixels, x right, y down.
 """
 
 import math
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from typing import Literal, cast
 
 import cv2
@@ -96,6 +96,16 @@ class Settings:
 DEFAULT = Settings()
 
 
+@dataclass
+class Memo:
+    """What the second pass of `regular_outlines` can take from the first: the corner fill burns into few instances, so most
+    pieces are traced from the same sub-pixels and simplified to the same polygon again. Keyed by the input itself, so a hit
+    is the result the work would give."""
+
+    traced: dict[bytes, list[Polygon]] = field(default_factory=dict[bytes, list[Polygon]])  # the window's sub-pixels -> its pieces
+    snapped: dict[bytes, BaseGeometry] = field(default_factory=dict[bytes, BaseGeometry])  # a simplified piece's WKB -> `snap`
+
+
 def outlines(labels: Labels, settings: Settings = DEFAULT) -> list[Outline]:
     """Instance ids (grid, grid) -> regular outlines in pixels, the settings scaled to the grid (`regular_outlines` for
     unscaled ones)."""
@@ -112,11 +122,12 @@ def regular_outlines(labels: Labels, s: Settings) -> list[Outline]:
     4. Overlaps are removed, round huts first, then larger first.
     5. Dented corners are completed (`fill_share` > 0): see the module.
     """
-    found, rounds = squared_outlines(labels, s)
+    memo = Memo()
+    found, rounds = squared_outlines(labels, s, memo)
     if s.fill_share <= 0:
         return found
     keep = rounds | {k for k, g in found if vertices(g) >= s.round_n}
-    found, _ = squared_outlines(burn_fills(labels, s, keep), s)
+    found, _ = squared_outlines(burn_fills(labels, s, keep), s, memo)
     found = refill(found, s, keep)
     return straightened(found, s, keep)
 
@@ -136,10 +147,10 @@ def straightened(found: list[Outline], s: Settings, keep: set[int]) -> list[Outl
     return [(k, g) for (k, _), g in zip(found, final, strict=True)]
 
 
-def squared_outlines(labels: Labels, s: Settings) -> tuple[list[Outline], set[int]]:
+def squared_outlines(labels: Labels, s: Settings, memo: Memo) -> tuple[list[Outline], set[int]]:
     """Steps 1-4 of `regular_outlines`, and the ids of the instances that are one round piece."""
     pieces: dict[int, list[Polygon]] = {}
-    for k, p in cover(labels, s):
+    for k, p in cover(labels, s, memo):
         pieces.setdefault(k, []).append(p)
     rounds = {k for k, ps in pieces.items() if len(ps) == 1 and is_round(ps[0], s)}
     ids = sorted(pieces, key=lambda k: (-sum(p.area for p in pieces[k]), k))
@@ -152,7 +163,10 @@ def squared_outlines(labels: Labels, s: Settings) -> tuple[list[Outline], set[in
     simple = cast(list[Polygon], list(shapely.coverage_simplify([p for _, p in rest], s.tolerance))) if rest else []
     snapped: dict[int, list[BaseGeometry]] = {}
     for (k, _), p in zip(rest, simple, strict=True):
-        snapped.setdefault(k, []).append(snap(p, s))
+        key = shapely.to_wkb(p)
+        if key not in memo.snapped:
+            memo.snapped[key] = snap(p, s)
+        snapped.setdefault(k, []).append(memo.snapped[key])
     squared = sorted(((k, shapely.union_all(gs)) for k, gs in snapped.items()), key=lambda kg: (-kg[1].area, kg[0]))
     out: list[Outline] = []
     placed: list[BaseGeometry] = []
@@ -266,7 +280,7 @@ def straight_ring(c: Floats) -> Floats:
     return c
 
 
-def cover(labels: Labels, s: Settings) -> list[tuple[int, Polygon]]:
+def cover(labels: Labels, s: Settings, memo: Memo) -> list[tuple[int, Polygon]]:
     """The sub-pixel coverage: (id, piece) per 4-connected piece of at least max(2 / up, min_area) px²."""
     h, w = labels.shape
     up = max(s.up, 1)
@@ -298,12 +312,20 @@ def cover(labels: Labels, s: Settings) -> list[tuple[int, Polygon]]:
         win = v > b
         b[win] = v[win]
         a[win] = k
-    pieces = [  # traced in each instance's window (it can't win outside it): much less raster than the whole tile
-        (k, shape(g))
-        for k, r0, c0, a in boxes
-        for g, _ in shapes(a, mask=a == k, connectivity=4, transform=Affine(1 / up, 0, c0, 0, 1 / up, r0))
-    ]
-    return [(k, p) for k, p in pieces if isinstance(p, Polygon) and p.area >= max(2 / up, s.min_area)]
+    pieces: list[tuple[int, Polygon]] = []
+    for k, r0, c0, a in boxes:  # traced where the instance won in its window (it can't win outside it), not in the whole tile
+        me = a == k
+        rows, cols = np.flatnonzero(me.any(axis=1)), np.flatnonzero(me.any(axis=0))
+        if not len(rows):
+            continue
+        me = me[rows[0] : rows[-1] + 1, cols[0] : cols[-1] + 1]
+        key = np.array([r0 * up + rows[0], c0 * up + cols[0], *me.shape]).tobytes() + me.tobytes()
+        if key not in memo.traced:
+            at = Affine(1 / up, 0, c0 + cols[0] / up, 0, 1 / up, r0 + rows[0] / up)
+            traced = [shape(g) for g, _ in shapes(me.view(np.uint8), mask=me, connectivity=4, transform=at)]
+            memo.traced[key] = [p for p in traced if isinstance(p, Polygon) and p.area >= max(2 / up, s.min_area)]
+        pieces += [(k, p) for p in memo.traced[key]]
+    return pieces
 
 
 def polygons(g: BaseGeometry) -> list[Polygon]:
