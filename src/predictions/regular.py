@@ -321,11 +321,47 @@ def cover(labels: Labels, s: Settings, memo: Memo) -> list[tuple[int, Polygon]]:
         me = me[rows[0] : rows[-1] + 1, cols[0] : cols[-1] + 1]
         key = np.array([r0 * up + rows[0], c0 * up + cols[0], *me.shape]).tobytes() + me.tobytes()
         if key not in memo.traced:
-            at = Affine(1 / up, 0, c0 + cols[0] / up, 0, 1 / up, r0 + rows[0] / up)
-            traced = [shape(g) for g, _ in shapes(me.view(np.uint8), mask=me, connectivity=4, transform=at)]
+            x0, y0 = c0 + cols[0] / up, r0 + rows[0] / up
+            ring = outer_ring(me)
+            if ring is not None:
+                traced = [Polygon(np.column_stack([x0 + ring[:, 0] * (1 / up), y0 + ring[:, 1] * (1 / up)]))]
+            else:
+                at = Affine(1 / up, 0, x0, 0, 1 / up, y0)
+                traced = [shape(g) for g, _ in shapes(me.view(np.uint8), mask=me, connectivity=4, transform=at)]
             memo.traced[key] = [p for p in traced if isinstance(p, Polygon) and p.area >= max(2 / up, s.min_area)]
         pieces += [(k, p) for p in memo.traced[key]]
     return pieces
+
+
+def outer_ring(me: NDArray[np.bool_]) -> NDArray[np.intp] | None:
+    """The pixel-edge outline of a mask that is one 4-connected piece without holes, as `rasterio.features.shapes` traces it
+    (closed, (n, 2) x, y of pixel corners, from the top-left corner downwards, only the corners); None for any other mask,
+    which `shapes` traces instead. OpenCV's border following on the mask enlarged twice runs half a pixel inside the outline
+    and cuts its inner corners, which are put back."""
+    h, w = me.shape
+    u = cv2.resize(me.view(np.uint8), (2 * w, 2 * h), interpolation=cv2.INTER_NEAREST)
+    found, _ = cv2.findContours(cv2.copyMakeBorder(u, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    if len(found) != 1:  # more pieces or a hole
+        return None
+    p = np.asarray(found[0], np.intp).reshape(-1, 2) - 1  # x, y of pixels of u along the outline, where it turns
+    q = np.roll(p, -1, axis=0)
+    cut = np.flatnonzero((p[:, 0] != q[:, 0]) & (p[:, 1] != q[:, 1]))  # diagonal steps across inner corners
+    if (np.abs(q[cut] - p[cut]) != 1).any():  # never seen: a diagonal of more than one step
+        return None
+    if len(cut):
+        a, b = np.column_stack([q[cut, 0], p[cut, 1]]), np.column_stack([p[cut, 0], q[cut, 1]])  # the pixels beside a step
+        in_a, in_b = u[a[:, 1], a[:, 0]] > 0, u[b[:, 1], b[:, 0]] > 0
+        if (in_a == in_b).any():  # both outside: two corners of the piece touch there, which are two pieces with 4-connectivity
+            return None
+        p = np.insert(p, cut + 1, np.where(in_a[:, None], a, b), axis=0)
+    v = (p + 1) // 2  # the outline's corner at each of those pixels' centres (the even coordinate of u within half a pixel)
+    v = v[np.any(v != np.roll(v, 1, axis=0), axis=1)]
+    before, after = np.roll(v, 1, axis=0), np.roll(v, -1, axis=0)
+    v = v[~(((before[:, 0] == v[:, 0]) & (v[:, 0] == after[:, 0])) | ((before[:, 1] == v[:, 1]) & (v[:, 1] == after[:, 1])))]  # the corners
+    v = np.roll(v, -int(np.lexsort((v[:, 0], v[:, 1]))[0]), axis=0)
+    if v[1, 0] != v[0, 0]:  # shapes leaves the top-left corner downwards
+        v = np.concatenate([v[:1], v[:0:-1]])
+    return np.concatenate([v, v[:1]])
 
 
 def polygons(g: BaseGeometry) -> list[Polygon]:
