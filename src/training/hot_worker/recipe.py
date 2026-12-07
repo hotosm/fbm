@@ -7,6 +7,8 @@ weights, and the run that made it recorded the rest in its config.json.
 
 # the encoders: the ViT-L sees the image as it is (256 px), the ConvNeXt-T the image enlarged to CONVNEXT_PX px (its 1/4 stage is averaged down to the decoder's 1/4 trunk, model.encode_both); 0 = as it is
 CONVNEXT_PX = 512
+# v1.1-d+: the ViT-L sees the image enlarged to this many px as well (32 x 32 tokens at 512 instead of 16 x 16); 0 = as it is (v1.1-d)
+VIT_INPUT_PX = 512
 
 # the decoder (model.Decoder)
 DECODER_HIDDEN = 128  # channels of the trunk where the encoder's maps are fused: a multiple of 32 (GroupNorm's groups)

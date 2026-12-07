@@ -28,6 +28,11 @@ EXPECTED_FILES = {
 }  # fmt: skip
 
 
+@pytest.fixture(autouse=True)
+def _the_fake_vit_sees_the_tile_as_it_is(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(recipe, "VIT_INPUT_PX", 0)  # FakeVit makes cfg.grid tokens a side; the recipe's 512 would give it four times as many
+
+
 def splits(cfg: Config) -> tuple[WindowedTiles, Tiles, Tiles]:
     return load_windowed(cfg, recipe.TRAIN_SPLIT), load_split(cfg, recipe.VAL_SPLIT), load_split(cfg, recipe.TEST_SPLIT)
 

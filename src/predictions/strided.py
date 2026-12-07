@@ -30,7 +30,7 @@ from predictions.format import SIZE, to_levels
 from predictions.model import Prediction, PredictionModel
 from predictions.tiles import Batch, TileStream
 
-STRIDE = 170  # px between windows of SIZE: two thirds, as in dinov3-hot
+STRIDE = 224  # px between windows of SIZE: 49 windows for 25 tiles (5 x 5) instead of 100 at 170 (two thirds, as in dinov3-hot and in v1.1-d and before): 0.003-0.005 PQ less, half the time; `--stride 170` is the old layout
 MARGIN = 64  # px (of SIZE) around a tile whose maps are blended too, for the buildings that cross its edge
 SIGMA = 0.125  # of the window: the Gaussian that weights a window's pixels
 WINDOW_BATCH = 16  # windows per model call

@@ -163,6 +163,14 @@ def test_both_encoders_give_the_maps_the_decoder_fuses_in_order() -> None:
         assert again(maps, (size, size), image).shape == (2, OUTPUTS, size, size)
 
 
+def test_the_vit_can_see_the_image_enlarged() -> None:
+    size = 64
+    image = torch.randn(2, 3, size, size)
+    maps = [m.float() for m in encode_both(FakeVit(2 * size // 16), FakeConvNet(), image, size // 16, ENCODER_TAPS, ENCODER_DIM, vit_input_px=2 * size)]
+    assert [m.shape[-1] for m in maps[1 : 1 + len(ENCODER_TAPS)]] == [2 * size // 16] * len(ENCODER_TAPS)  # 1/8 of the tile: twice the tokens a side
+    assert maps[0].shape[-1] == size // 32 and maps[-1].shape[-1] == size // 4  # the ConvNeXt's maps are the same
+
+
 def test_gradients_reach_the_convnext_and_not_the_vit() -> None:
     size = 64
     image = torch.randn(2, 3, size, size)

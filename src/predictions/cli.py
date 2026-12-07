@@ -24,6 +24,7 @@ from predictions.manifest import DatasetEntry, add_prediction
 from predictions.model import REGISTRY, PredictionModel
 from predictions.run import run, worker_pool
 from predictions.score import score_into, scorer_commit
+from predictions import strided
 from predictions.strided import StridedStream
 from predictions.tta import TRANSFORMS
 from predictions.verify import verify
@@ -64,6 +65,12 @@ def _parser(model_class: type[PredictionModel]) -> argparse.ArgumentParser:
         "--regularise",
         action="store_true",
         help="regular polygons: sub-pixel walls snapped square to each building's axis, round huts kept round, no overlaps (predictions.regular); without it the outlines are the simplified pixel outlines",
+    )
+    common.add_argument(
+        "--stride",
+        type=int,
+        default=strided.STRIDE,
+        help=f"px between the windows (default {strided.STRIDE}: 49 windows for 25 tiles); 170 is the layout of the models up to v1.1-d (twice the windows, about 0.004 PQ more)",
     )
     common.add_argument(
         "--tta",
@@ -129,6 +136,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.regularise:
         model.regularise = regular.DEFAULT
     model.tta = args.tta
+    strided.STRIDE = StridedStream.stride = args.stride
     with worker_pool(model, args.workers) as pool:  # before the dataset is opened: reading parquet starts threads
         dataset = open_dataset(args.dataset)
         stream = StridedStream(dataset, model, args.sample)

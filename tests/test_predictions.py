@@ -417,7 +417,7 @@ def test_the_polygons_made_again_from_the_channels_file_are_the_ones_of_the_run(
 def test_the_windows_over_a_tile_cover_it_and_start_a_stride_apart() -> None:
     tiles = np.array([[10, 20], [11, 20], [12, 21]], np.int64)
     found = corners(tiles, 11, 20)
-    assert len(found) in (9, 16) and all(abs(a[0] - b[0]) in (0, STRIDE, 2 * STRIDE, 3 * STRIDE) for a in found for b in found)
+    assert len(found) in (4, 6, 9) and all(abs(a[0] - b[0]) in (0, STRIDE, 2 * STRIDE, 3 * STRIDE) for a in found for b in found)
     covered = np.zeros(SIZE, int)
     for cx, _ in {(c[0], 0) for c in found}:
         lo, hi = max(cx - 11 * SIZE, 0), min(cx + SIZE - 11 * SIZE, SIZE)

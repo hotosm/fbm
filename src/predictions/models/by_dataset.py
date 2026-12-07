@@ -128,7 +128,8 @@ class ByDataset(PredictionModel):
                 convnet.load_state_dict(torch.load(encoder_file(self.weights), map_location=self.device))
             # the maps of both, in the order the decoder fuses them
             convnext_px = _int(self.card, "convnext_px")  # v1.1-d: the ConvNeXt sees the image enlarged to this many px
-            self.encode = lambda xs: net.encode_both(vit, convnet, xs, self.vit_size // 16, vit_spec.taps, vit_spec.dim, convnext_px)
+            vit_input_px = _int(self.card, "vit_input_px")  # v1.1-d+: the ViT sees the image enlarged to this many px as well
+            self.encode = lambda xs: net.encode_both(vit, convnet, xs, self.vit_size // 16, vit_spec.taps, vit_spec.dim, convnext_px, vit_input_px)
         elif spec.convolutional:
             convnet = net.load_convnext(self.device, spec.repo)
             # the four stages, the deepest first
