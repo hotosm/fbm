@@ -145,6 +145,7 @@ def main(argv: list[str] | None = None) -> None:
     StridedStream.stride = args.stride  # type: ignore[assignment]  # as given: "224" or "224x250"
     if args.aligned:
         strided.ALIGNED, strided.MARGIN = True, 0
+        StridedStream.stride = "aligned"  # type: ignore[assignment]  # the windows sit on the tiles, no stride
     with worker_pool(model, args.workers) as pool:  # before the dataset is opened: reading parquet starts threads
         dataset = open_dataset(args.dataset)
         stream = StridedStream(dataset, model, args.sample)
