@@ -68,9 +68,13 @@ def _parser(model_class: type[PredictionModel]) -> argparse.ArgumentParser:
     )
     common.add_argument(
         "--stride",
-        type=int,
-        default=strided.STRIDE,
-        help=f"px between the windows (default {strided.STRIDE}: 49 windows for 25 tiles); 170 is the layout of the models up to v1.1-d (twice the windows, about 0.004 PQ more)",
+        default=str(strided.STRIDE),
+        help=f"px between the windows, across or across x down (default {strided.STRIDE}: 49 windows for 25 tiles, 2:1 windows to tiles); 224x250 is 42 windows (7 x 6, 1.68:1); 170 is the layout of the models up to v1.1-d (twice the windows, about 0.004 PQ more)",
+    )
+    common.add_argument(
+        "--aligned",
+        action="store_true",
+        help="one window per tile, on the tile and without margin (25 windows for 25 tiles, about a third of the time on a CPU); buildings across a tile edge are cut there, to be joined with scripts/seam_eval.py",
     )
     common.add_argument(
         "--tta",
@@ -136,7 +140,11 @@ def main(argv: list[str] | None = None) -> None:
     if args.regularise:
         model.regularise = regular.DEFAULT
     model.tta = args.tta
-    strided.STRIDE = StridedStream.stride = args.stride
+    across, _, down = args.stride.partition("x")
+    strided.STRIDE, strided.STRIDE_Y = int(across), int(down or across)
+    StridedStream.stride = args.stride  # type: ignore[assignment]  # as given: "224" or "224x250"
+    if args.aligned:
+        strided.ALIGNED, strided.MARGIN = True, 0
     with worker_pool(model, args.workers) as pool:  # before the dataset is opened: reading parquet starts threads
         dataset = open_dataset(args.dataset)
         stream = StridedStream(dataset, model, args.sample)

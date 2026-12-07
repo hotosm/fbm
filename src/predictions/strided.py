@@ -31,6 +31,8 @@ from predictions.model import Prediction, PredictionModel
 from predictions.tiles import Batch, TileStream
 
 STRIDE = 224  # px between windows of SIZE: 49 windows for 25 tiles (5 x 5) instead of 100 at 170 (two thirds, as in dinov3-hot and in v1.1-d and before): 0.003-0.005 PQ less, half the time; `--stride 170` is the old layout
+STRIDE_Y = STRIDE  # px between the windows down the picture, when `--stride 224x250` sets another: 42 windows for 25 tiles (7 x 6), 0.007-0.010 PQ less than 100 on all buildings
+ALIGNED = False  # one window per tile, on the tile and no margin (`generate-predictions --aligned`): a quarter of the windows, buildings across a tile edge are joined later (scripts/seam_eval.py)
 MARGIN = 64  # px (of SIZE) around a tile whose maps are blended too, for the buildings that cross its edge
 SIGMA = 0.125  # of the window: the Gaussian that weights a window's pixels
 WINDOW_BATCH = 16  # windows per model call
@@ -47,13 +49,15 @@ def kernel(size: int = SIZE, sigma: float = SIGMA) -> NDArray[np.float32]:
 
 def corners(project_tiles: NDArray[np.int64], x: int, y: int, margin: int = 0) -> list[Corner]:
     """The windows that touch tile (x, y) of a project and `margin` px around it, as steps of `STRIDE` from the project's first tile column and row, less half a window."""
+    if ALIGNED:
+        return [(x * SIZE, y * SIZE)]
     origin = (int(project_tiles[:, 0].min()) * SIZE - SIZE // 2, int(project_tiles[:, 1].min()) * SIZE - SIZE // 2)
     out: list[Corner] = []
     spans: list[list[int]] = []
-    for tile, start in zip((x, y), origin, strict=True):
-        low = -((start - (tile * SIZE - margin - SIZE + 1)) // STRIDE)  # ceil: the first window with a pixel in the tile
-        high = (tile * SIZE + SIZE + margin - 1 - start) // STRIDE  # floor: the last
-        spans.append([start + k * STRIDE for k in range(low, high + 1)])
+    for tile, start, step in zip((x, y), origin, (STRIDE, STRIDE_Y), strict=True):
+        low = -((start - (tile * SIZE - margin - SIZE + 1)) // step)  # ceil: the first window with a pixel in the tile
+        high = (tile * SIZE + SIZE + margin - 1 - start) // step  # floor: the last
+        spans.append([start + k * step for k in range(low, high + 1)])
     for cx in spans[0]:
         for cy in spans[1]:
             out.append((cx, cy))

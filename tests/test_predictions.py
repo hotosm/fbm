@@ -38,6 +38,7 @@ from predictions.models.by_dataset import ByDataset, encoder_file
 from predictions.repolygon import polygons_again
 from predictions.run import run
 from predictions.score import TILE_COUNTS, Benchmark, Labels, load_benchmark, polis, score_set
+from predictions import strided
 from predictions.strided import STRIDE, StridedStream, corners, fill, kernel
 from predictions.tiles import TileStream
 from predictions.verify import verify
@@ -423,6 +424,19 @@ def test_the_windows_over_a_tile_cover_it_and_start_a_stride_apart() -> None:
         lo, hi = max(cx - 11 * SIZE, 0), min(cx + SIZE - 11 * SIZE, SIZE)
         covered[lo:hi] += 1
     assert covered.min() >= 1  # every pixel column of the tile is in a window
+
+
+def test_an_aligned_run_has_one_window_on_each_tile(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(strided, "ALIGNED", True)
+    tiles = np.array([[10, 20], [11, 20], [12, 21]], np.int64)
+    assert corners(tiles, 11, 20) == [(11 * SIZE, 20 * SIZE)]
+
+
+def test_windows_can_be_further_apart_down_than_across(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(strided, "STRIDE_Y", 250)
+    tiles = np.array([[x, y] for x in range(5) for y in range(5)], np.int64)
+    found = {c for x in range(5) for y in range(5) for c in corners(tiles, x, y)}
+    assert len({c[0] for c in found}) == 7 and len({c[1] for c in found}) == 6  # 7 x 6 windows for 5 x 5 tiles
 
 
 def test_a_window_weighs_most_in_the_middle_and_missing_pixels_are_copied_from_the_nearest_ones() -> None:
