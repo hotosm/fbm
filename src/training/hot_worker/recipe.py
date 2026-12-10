@@ -6,7 +6,7 @@ weights, and the run that made it recorded the rest in its config.json.
 """
 
 # the conv encoder, trained with the decoder (the ViT-L is frozen): a DINOv3 ConvNeXt (`facebook/dinov3-convnext-...`) or a timm HRNet (`timm/<name>`, its four branch outputs at 1/4 .. 1/32: `config.CONV_DIMS` has the channels)
-CONV_ENCODER: str = "timm/hrnet_w48_ssld.paddle_in1k"
+CONV_ENCODER: str = "facebook/dinov3-convnext-tiny-pretrain-lvd1689m"
 # the encoders: the ConvNeXt-T sees the image enlarged to CONVNEXT_PX px (its 1/4 stage is averaged down to the decoder's 1/4 trunk, model.encode_both); 0 = as it is. The ViT-L sees the image as it is (VIT_INPUT_PX)
 CONVNEXT_PX = 0
 # v1.1-d+: the ViT-L sees the image enlarged to this many px as well (32 x 32 tokens at 512 instead of 16 x 16); 0 = as it is (v1.1-d, v1.1-e)

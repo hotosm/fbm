@@ -9,7 +9,7 @@ import torch
 from . import recipe
 from .augment import Augment
 from .checkpoint import load_published_decoder, write_json
-from .config import CONVNEXT_ENCODER, ENCODER, Config, parse_args
+from .config import ENCODER, Config, parse_args
 from .data import Tiles, WindowedTiles, load_split, load_windowed
 from .hardware import system_info
 from .loss import Loss
@@ -35,7 +35,7 @@ def run(cfg: Config, log: RunLog) -> None:
     val_tiles, test_tiles = load_split(cfg, recipe.VAL_SPLIT), load_split(cfg, recipe.TEST_SPLIT)  # also before the encoder
     nets = Networks.load(cfg, device)
     if recipe.INIT_DECODER:
-        load_published_decoder(nets.decoder, recipe.INIT_DECODER, device, CONV_MAPS if recipe.CONV_ENCODER != CONVNEXT_ENCODER else ())  # the published decoders were trained with the ConvNeXt-T
+        load_published_decoder(nets.decoder, recipe.INIT_DECODER, device, CONV_MAPS)  # not the projections of the conv maps: v1.1-d's saw the ConvNeXt-T at 512 px, and v1.1-e's HRNet started them new
         log(f"the decoder starts from {recipe.INIT_DECODER}")
     train(cfg, log, nets, train_tiles, val_tiles, test_tiles)
 
