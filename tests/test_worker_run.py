@@ -7,7 +7,7 @@ import pytest
 import torch
 from hot_worker import recipe
 from hot_worker.cli import train
-from hot_worker.config import Config
+from hot_worker.config import ENCODER_DIM, ENCODER_TAPS, Config
 from hot_worker.data import SHARP, Tiles, WindowedTiles, load_split, load_windowed
 from hot_worker.model import FUSED_DIMS, Decoder, Networks
 from hot_worker.runlog import RunLog
@@ -223,6 +223,27 @@ def test_a_run_starts_from_the_decoder_it_is_given(tmp_path: Path, monkeypatch: 
     checkpoint.load_published_decoder(new, "LundAISociety/hot-models/v1.1-b/decoder.pt", torch.device("cpu"))
     assert asked == [("LundAISociety/hot-models", "v1.1-b/decoder.pt")]
     assert all(torch.equal(v, published.state_dict()[k]) for k, v in new.state_dict().items())
+
+
+def test_a_run_with_another_conv_encoder_keeps_the_projections_of_its_maps_new(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from hot_worker import checkpoint
+    from hot_worker.model import CONV_MAPS
+
+    others = (5, 7, 11, 3)  # the channels of another encoder's four maps
+    published = Decoder(dim=(others[0], *(ENCODER_DIM,) * len(ENCODER_TAPS), *others[1:]), normalise=True)
+    torch.save(published.state_dict(), tmp_path / "decoder.pt")
+
+    def download(repo: str, name: str) -> str:
+        return str(tmp_path / "decoder.pt")
+
+    monkeypatch.setattr(checkpoint, "hf_hub_download", download)
+    new = Decoder(dim=FUSED_DIMS, normalise=True)
+    before = {k: v.clone() for k, v in new.state_dict().items()}
+    checkpoint.load_published_decoder(new, "LundAISociety/hot-models/v1.1-d/stage1/decoder.pt", torch.device("cpu"), CONV_MAPS)
+    for key, value in new.state_dict().items():
+        part, index = key.split(".")[0], key.split(".")[1]
+        own = part in ("projections", "input_norms") and index.isdigit() and int(index) in CONV_MAPS
+        assert torch.equal(value, before[key] if own else published.state_dict()[key]), key  # the conv maps' own, the rest the published one's
 
 
 def test_the_trainer_reports_its_loss_as_a_float(setup: tuple[MakeRun, Path]) -> None:

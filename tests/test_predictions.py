@@ -275,6 +275,54 @@ def test_the_card_the_training_writes_names_both_encoders_and_the_watershed_with
     assert spec.dim == STAGE_DIMS[0]  # the first map the decoder takes, which ByDataset checks against the weights
 
 
+def test_a_vector_model_finds_its_buildings_on_its_own_maps_and_takes_its_settings_as_they_are(tmp_path: Path) -> None:
+    def model(img_size: int) -> ByDataset:
+        folder = tmp_path / str(img_size)
+        folder.mkdir()
+        (folder / "config.json").write_text(json.dumps({"img_size": img_size, "surround": 32, "encoder": ENCODER, "output": OUTPUT, "finetuned_encoder": FINETUNED}))
+        (folder / "postprocess.json").write_text(json.dumps({"settings_used": {"FLOW_STEPS": 109, "FLOW_MIN_PX": 2, "MIN_INSTANCE_AREA": 6}}))
+        return ByDataset(Weights(folder / "decoder.pt", "unpublished", "local"))
+
+    small, large = model(256), model(512)
+    assert (small.grid, large.grid) == (256, 512)  # not enlarged to 512 px first
+    assert (small.watershed.settings()["flow_steps"], small.watershed.settings()["flow_min_px"]) == (109, 2)  # in px of its own maps, as the sweep gives them
+    assert (small.simplify_px, large.simplify_px) == (0.5, 1.0)  # the same distance on the ground
+    assert (small.surround, large.surround) == (32, 32)  # the card says how much of the map around the tile the network takes
+
+
+def test_a_model_with_surroundings_gets_the_map_around_each_tile_and_merges_the_windows_of_its_neighbours(dataset_folder: Path) -> None:
+    class Around(Squares):
+        surround = 32
+
+        def __init__(self) -> None:
+            self.seen: list[NDArray[np.uint8]] = []
+
+        def predict(self, tiles: NDArray[np.uint8]) -> Prediction:
+            self.seen.append(tiles)
+            return super().predict(tiles)  # maps for the whole window, the surroundings too
+
+    model = Around()
+    stream = StridedStream(open_dataset(str(dataset_folder)), model)
+    maps: dict[tuple[int, int, int], NDArray[np.float32]] = {}
+    for batch in stream.batches(stream.parts(), 8):
+        assert batch.prediction is not None
+        for i, row in enumerate(stream.order[batch.rows]):
+            maps[(int(stream.project[row]), int(stream.x[row]), int(stream.y[row]))] = batch.prediction.channels["mask"][i]
+    windows = np.concatenate(model.seen)
+    assert windows.shape == (7, SIZE + 64, SIZE + 64, 3)  # a window for each of the seven tiles, none twice
+    first, right = stream.decode(squares_jpeg(1)), stream.decode(squares_jpeg(3))  # tile (X, Y) of project 100 and the one to its right
+    found = [w for w in windows if np.array_equal(w[32:-32, 32:-32], first)]
+    assert len(found) == 1
+    assert np.array_equal(found[0][32:-32, -32:], right[:, :32]) and right[:, :32].any()  # the first columns of the right tile, which are not black
+    assert not found[0][:32].any() and not found[0][:, :32].any()  # nothing above or to the left: black, not copied from the tile
+    blended = maps[(100, X, Y)]  # the tile and MARGIN px around it
+    assert blended.shape == (SIZE + 2 * strided.MARGIN,) * 2
+    margin = strided.MARGIN
+    np.testing.assert_allclose(blended[margin:-margin, margin:-margin], first.mean(axis=2) / 255, atol=1e-4)
+    np.testing.assert_allclose(blended[margin:-margin, -margin:], right[:, :margin].mean(axis=2) / 255, atol=1e-4)  # from the neighbour's window, which has the same picture there
+    assert not blended[:margin].any() and not blended[:, :margin].any()  # no tile there: nothing to merge
+
+
 # ---------------------------------------------------------------- scores
 
 

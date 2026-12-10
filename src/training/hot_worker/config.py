@@ -16,6 +16,8 @@ from dataclasses import MISSING, dataclass, field, fields
 from pathlib import Path
 from typing import TYPE_CHECKING, get_args, get_type_hints
 
+from . import recipe
+
 if TYPE_CHECKING:
     import torch
 
@@ -25,8 +27,12 @@ VIT_ENCODER = "facebook/dinov3-vitl16-pretrain-lvd1689m"
 ENCODER_TAPS = (5, 11, 17, 23)  # the blocks of the ViT-L whose output goes to the decoder
 ENCODER_DIM = 1024  # channels of the ViT-L
 CONVNEXT_ENCODER = "facebook/dinov3-convnext-tiny-pretrain-lvd1689m"
-STAGE_DIMS = (768, 384, 192, 96)  # channels of the ConvNeXt-T's four stages at 1/32, 1/16, 1/8 and 1/4 of the image, the deepest first
-ENCODERS = (VIT_ENCODER, CONVNEXT_ENCODER)  # the frozen encoders of a run; gated: the HF token must have accepted the licence of each
+HRNET_ENCODER = "timm/hrnet_w48_ssld.paddle_in1k"
+# channels of the four maps of each conv encoder at 1/32, 1/16, 1/8 and 1/4 of the image, the deepest first (the ConvNeXt-T's stages; the HRNet's branches: its width, 2x, 4x, 8x)
+CONV_DIMS = {CONVNEXT_ENCODER: (768, 384, 192, 96), HRNET_ENCODER: (384, 192, 96, 48)}
+CONV_ENCODER = recipe.CONV_ENCODER
+STAGE_DIMS = CONV_DIMS[CONV_ENCODER]
+ENCODERS = (VIT_ENCODER, CONV_ENCODER)  # the encoders of a run (the ViT frozen); the DINOv3 ones are gated: the HF token must have accepted the licence of each
 ENCODER = "+".join(ENCODERS)  # their name in config.json, where the prediction code reads it (predictions.encoders)
 # the ViT-S/16 of the models before v1.0, which the web export still loads
 VIT = "facebook/dinov3-vits16-pretrain-lvd1689m"
@@ -89,13 +95,18 @@ class Config:
 
     @property
     def vit_px(self) -> int:
-        """px the encoders see."""
-        return self.vit_size or self.img_size
+        """px the encoders see: the image of `input_px` px, resized as `vit_size` is to `img_size`."""
+        return (self.vit_size or self.img_size) * self.input_px // self.img_size
 
     @property
     def grid(self) -> int:
         """Tokens per side of the ViT's output."""
         return self.vit_px // PATCH
+
+    @property
+    def input_px(self) -> int:
+        """px a side of the images the networks take: the tile and the map around it (`recipe.SURROUND` px on every side), which the networks predict maps for."""
+        return self.img_size + 2 * recipe.SURROUND
 
 
 def _or_none(kind: Callable[[str], object]) -> Callable[[str], object]:

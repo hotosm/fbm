@@ -29,6 +29,7 @@ class Encoder:
 
 VITL = Encoder("facebook/dinov3-vitl16-pretrain-lvd1689m", (5, 11, 17, 23), 1024)
 CONVNEXT_T = Encoder("facebook/dinov3-convnext-tiny-pretrain-lvd1689m", (), 768, convolutional=True)
+HRNET_W48 = Encoder("timm/hrnet_w48_ssld.paddle_in1k", (), 384, convolutional=True)  # v1.1-e: the branch outputs of a timm HRNet (`hot_worker.model.HrNet`)
 
 ENCODERS = (
     Encoder("facebook/dinov3-vits16-pretrain-lvd1689m", (2, 5, 8, 11), 384),
@@ -38,6 +39,8 @@ ENCODERS = (
     Encoder("facebook/dinov3-convnext-large-pretrain-lvd1689m", (), 1536, convolutional=True),
     CONVNEXT_T,
     Encoder(f"{VITL.repo}+{CONVNEXT_T.repo}", (), CONVNEXT_T.dim, pair=(VITL, CONVNEXT_T)),  # its first map: the ConvNeXt's deepest stage
+    HRNET_W48,
+    Encoder(f"{VITL.repo}+{HRNET_W48.repo}", (), HRNET_W48.dim, pair=(VITL, HRNET_W48)),  # the same, the HRNet's deepest branch
 )
 
 

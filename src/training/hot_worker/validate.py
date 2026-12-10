@@ -158,13 +158,14 @@ class Validator:
             self._cached_bytes += size
 
     def logits(self, images: Tensor) -> Tensor:
-        """Float32 logits of a batch. A short last batch is padded with copies of its first tile and cut again, so the
+        """Float32 logits of the tile of each image of a batch (without the maps around it). A short last batch is padded with copies of its first tile and cut again, so the
         compiled graphs see one shape and do not recompile."""
         count, batch = len(images), self.cfg.batch_size
         if count < batch:
             images = torch.cat([images, images[:1].expand(batch - count, *images.shape[1:])])
-        x = normalise(upsample(images.to(self.nets.device), self.cfg.img_size))
-        return self.nets.logits(x)[:count].float()
+        x = normalise(upsample(images.to(self.nets.device), self.cfg.input_px))
+        edge = recipe.SURROUND
+        return self.nets.logits(x)[:count, :, edge : x.shape[-1] - edge, edge : x.shape[-1] - edge].float()  # the tile: the maps around it have no labels at the edge of a project
 
     @torch.no_grad()
     def run(self, tiles: Tiles) -> tuple[float, Metrics]:

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Self
 import numpy as np
 from numpy.typing import NDArray
 
+from inference.postprocess_vector import REFERENCE_GRID
 from predictions.encoders import Json, encoder_of, output_text
 from predictions.format import SIZE
 from predictions.model import Instances, Maps, Prediction, PredictionModel, add_threshold_argument, register, thresholds_of
@@ -75,22 +76,23 @@ class ByDataset(PredictionModel):
     """The by-dataset models: a frozen DINOv3 ViT with a decoder trained on one dataset version."""
 
     key = "by-dataset"
-    grid = 512  # the maps are reduced to SIZE for the file, and enlarged to this to find the buildings
+    grid = 512  # px of the maps the buildings are found on: the model's own for a vector model (set in __init__), 512 for the older kinds, whose maps are enlarged to it
 
     def __init__(self, weights: Weights, pairs: Sequence[str] = ()) -> None:
         self.weights = weights
         self.card = sidecar(weights, "config.json")
         default = WATERSHEDS[kind_of(output_text(self.card))].from_pairs([])
         size = _int(self.card, "img_size") or self.grid
-        if isinstance(default, Vector) and size != self.grid:
-            default = type(default)(default.flow.scaled(size))  # the defaults, as for the model's own maps
+        if isinstance(default, Vector):
+            # the vector watershed finds the buildings on the model's own maps: enlarged to 512 px first it took 12x the time (49 ms against 4 ms a tile) for the same panoptic quality
+            self.grid = size
+            default = default.at_size(size)  # the defaults, as for the model's own maps
         given = thresholds_of(pairs)
         published = {k: v for k, v in published_settings(weights).items() if k in default.settings()}
         # in px of the model's own maps, as the training's sweep gives them
         self.watershed: Watershed = default.with_settings({**published, **given})
-        # the maps are enlarged to self.grid below, and so are the lengths and areas
-        if isinstance(self.watershed, Vector) and size != self.grid:
-            self.watershed = type(self.watershed)(self.watershed.flow.scaled(self.grid, size))
+        self.simplify_px = PredictionModel.simplify_px * self.grid / REFERENCE_GRID  # the same distance on the ground as 1 px of a 512 px map: at 1 px of a 256 px map the outlines lose 0.007 PQ
+        self.surround = _int(self.card, "surround")  # v1.1-e: the network takes the tile with this many px of the map around it on every side, and predicts maps for all of it
         self.channels = self.watershed.channels  # every map of the decoder is stored: the buildings can be found again from the files
         self.channel_names = self.watershed.channel_names
         self.vector_channels = self.watershed.vector
@@ -129,7 +131,7 @@ class ByDataset(PredictionModel):
             # the maps of both, in the order the decoder fuses them
             convnext_px = _int(self.card, "convnext_px")  # v1.1-d: the ConvNeXt sees the image enlarged to this many px
             vit_input_px = _int(self.card, "vit_input_px")  # v1.1-d+: the ViT sees the image enlarged to this many px as well
-            self.encode = lambda xs: net.encode_both(vit, convnet, xs, self.vit_size // 16, vit_spec.taps, vit_spec.dim, convnext_px, vit_input_px)
+            self.encode = lambda xs: net.encode_both(vit, convnet, xs, xs.shape[-1] // 16, vit_spec.taps, vit_spec.dim, convnext_px, vit_input_px)
         elif spec.convolutional:
             convnet = net.load_convnext(self.device, spec.repo)
             # the four stages, the deepest first
@@ -152,17 +154,20 @@ class ByDataset(PredictionModel):
         import torch
 
         F = torch.nn.functional
-        size = self.out_size
+        size, surround = self.out_size, self.surround
+        side = size + 2 * surround  # the tile and its surroundings
+        assert tiles.shape[1] == SIZE + 2 * surround, f"the model takes tiles with {surround} px of the map around them: {tiles.shape[1]} px a side, not {SIZE + 2 * surround}"
+        vit_px = self.vit_size * side // size
         with torch.no_grad(), torch.autocast(self.device.type, torch.bfloat16):
             x = torch.from_numpy(tiles).to(self.device).permute(0, 3, 1, 2).float() / 255  # pyright: ignore[reportUnknownMemberType]  # torch leaves the ndarray unannotated
-            xn = (F.interpolate(x, size=(size, size), mode="bilinear", align_corners=False) - self.mean) / self.std
+            xn = (F.interpolate(x, size=(side, side), mode="bilinear", align_corners=False) - self.mean) / self.std
             # as in training (Networks.logits): the encoder sees the image at img_size resized to vit_size
-            xs = xn if self.vit_size == size else F.interpolate(xn, size=(self.vit_size,) * 2, mode="bilinear", align_corners=False)
-            p = torch.sigmoid(self.decoder(self.encode(xs), (size, size), xn).float())
+            xs = xn if vit_px == side else F.interpolate(xn, size=(vit_px,) * 2, mode="bilinear", align_corners=False)
+            p = torch.sigmoid(self.decoder(self.encode(xs), (side, side), xn).float())
         if size != self.grid:  # a model trained with --img-size 256: the watershed and the file expect self.grid (512) px maps
-            p = F.interpolate(p, size=(self.grid, self.grid), mode="bilinear", align_corners=False)
-        stored = self.watershed.stored(p.cpu().numpy())
-        assert stored.shape[-1] == SIZE
+            p = F.interpolate(p, size=(side * self.grid // size,) * 2, mode="bilinear", align_corners=False)
+        stored = self.watershed.stored(p.cpu().numpy(), side * SIZE // size)
+        assert stored.shape[-1] == side * SIZE // size
         return Prediction({c: stored[:, i] for i, c in enumerate(self.channels)})
 
     def instances(self, maps: Maps) -> Instances:

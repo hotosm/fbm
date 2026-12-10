@@ -9,11 +9,11 @@ import torch
 from . import recipe
 from .augment import Augment
 from .checkpoint import load_published_decoder, write_json
-from .config import ENCODER, Config, parse_args
+from .config import CONVNEXT_ENCODER, ENCODER, Config, parse_args
 from .data import Tiles, WindowedTiles, load_split, load_windowed
 from .hardware import system_info
 from .loss import Loss
-from .model import FINETUNED, OUTPUT, Networks
+from .model import CONV_MAPS, FINETUNED, OUTPUT, Networks
 from .runlog import RunLog
 from .trainer import EXIT_SLOW_HOST, SlowHost, Trainer, seed_everything
 from .validate import Validator
@@ -29,13 +29,13 @@ def run(cfg: Config, log: RunLog) -> None:
     torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = True
     torch.backends.cudnn.benchmark = True
     seed_everything(cfg.seed)  # before the decoder is created: its initial weights, and the augmentation draws on the GPU
-    write_json(cfg.out / "config.json", {**asdict(cfg), "encoder": ENCODER, "output": OUTPUT, "finetuned_encoder": FINETUNED, "convnext_px": recipe.CONVNEXT_PX, "vit_input_px": recipe.VIT_INPUT_PX})  # the prediction code reads these from it
+    write_json(cfg.out / "config.json", {**asdict(cfg), "encoder": ENCODER, "output": OUTPUT, "finetuned_encoder": FINETUNED, "convnext_px": recipe.CONVNEXT_PX, "vit_input_px": recipe.VIT_INPUT_PX, "surround": recipe.SURROUND})  # the prediction code reads these from it
     write_json(cfg.out / "system.json", system_info(cfg, device))
     train_tiles = load_windowed(cfg, recipe.TRAIN_SPLIT)  # before the encoder: a wrong dataset fails at once
     val_tiles, test_tiles = load_split(cfg, recipe.VAL_SPLIT), load_split(cfg, recipe.TEST_SPLIT)  # also before the encoder
     nets = Networks.load(cfg, device)
     if recipe.INIT_DECODER:
-        load_published_decoder(nets.decoder, recipe.INIT_DECODER, device)
+        load_published_decoder(nets.decoder, recipe.INIT_DECODER, device, CONV_MAPS if recipe.CONV_ENCODER != CONVNEXT_ENCODER else ())  # the published decoders were trained with the ConvNeXt-T
         log(f"the decoder starts from {recipe.INIT_DECODER}")
     train(cfg, log, nets, train_tiles, val_tiles, test_tiles)
 
@@ -49,7 +49,7 @@ def train(cfg: Config, log: RunLog, nets: Networks, train_tiles: WindowedTiles, 
     decoder, convnext = (sum(p.numel() for p in module.parameters()) for module in (nets.decoder, nets.convnext))
     log(
         f"training: {len(train_tiles)} tiles, validating on {len(val_tiles)} tiles, testing on {len(test_tiles)}, "
-        f"params {decoder / 1e6:.2f}M (decoder) + {convnext / 1e6:.2f}M (ConvNeXt, at {recipe.ENCODER_LR_SCALE:g} x the learning rate)"
+        f"params {decoder / 1e6:.2f}M (decoder) + {convnext / 1e6:.2f}M (conv encoder, at {recipe.ENCODER_LR_SCALE:g} x the learning rate)"
     )
     log_inputs(cfg, log, train_tiles)
     trainer.fit()

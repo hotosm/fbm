@@ -1,10 +1,11 @@
-"""The frozen DINOv3 ViT-L and ConvNeXt-T, the decoder that is trained on the features of both, and the compiled forward pass. The
+"""The frozen DINOv3 ViT-L and the conv encoder (a DINOv3 ConvNeXt-T, or a timm HRNet), the decoder that is trained on the features of both, and the compiled forward pass. The
 prediction code loads the models of the other encoders with the same parts.
 
 The names of the decoder's parts are the keys of the checkpoints on the hub, so they must not change.
 """
 
 from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Protocol, Self
 
 import torch
@@ -12,7 +13,7 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from . import recipe
-from .config import CONVNEXT_ENCODER, DIM, ENCODER_DIM, ENCODER_TAPS, STAGE_DIMS, TAPS, VIT_ENCODER, Config
+from .config import CONV_ENCODER, DIM, ENCODER_DIM, ENCODER_TAPS, PATCH, STAGE_DIMS, TAPS, VIT_ENCODER, Config
 from .config import VIT as VIT  # noqa: PLC0414  (re-exported: the prediction code reads it from here)
 
 MEAN, STD = (
@@ -25,6 +26,7 @@ OUTPUT = "3 maps: interior, vector x, vector y (sigmoid), no border"  # in confi
 FINETUNED = "convnext"  # in config.json when the run trained the ConvNeXt: its weights are next to the decoder's (encoder.pt), and the prediction code loads them
 # channels of the maps the decoder fuses, in order (`encode_both`): the ConvNeXt's 1/32, the ViT's taps at 1/16, the ConvNeXt's 1/16, 1/8 and 1/4
 FUSED_DIMS = (STAGE_DIMS[0], *(ENCODER_DIM,) * len(ENCODER_TAPS), *STAGE_DIMS[1:])
+CONV_MAPS = (0, *range(1 + len(ENCODER_TAPS), len(FUSED_DIMS)))  # their positions that are the conv encoder's: the deepest stage, then the three finest
 
 
 def _norm(c: int, groups: int = 32) -> nn.GroupNorm:
@@ -147,7 +149,8 @@ class Hidden(Protocol):
 class ConvNet(Protocol):
     """The parts of the transformers DINOv3 ConvNeXt that are used; transformers does not type them."""
 
-    dtype: torch.dtype
+    @property
+    def dtype(self) -> torch.dtype: ...
 
     def __call__(self, *, pixel_values: Tensor, output_hidden_states: bool) -> Hidden: ...
     def parameters(self) -> Iterator[nn.Parameter]: ...
@@ -201,12 +204,38 @@ def _pretrained_convnext(name: str, dtype: torch.dtype) -> ConvNet:
     return AutoModel.from_pretrained(name, dtype=dtype)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # transformers does not type the model it builds
 
 
-def load_convnext(device: torch.device, repo: str = CONVNEXT_ENCODER, trainable: bool = False) -> ConvNet:
-    """The ConvNeXt: frozen in bf16, or to be trained in fp32 (a bf16 weight cannot take the small steps of a low learning rate: they round away; the
-    forward pass is bf16 either way, under autocast). It has no attention, so no attn_implementation (transformers refuses "sdpa" for it). Always in
-    eval mode: no drop path, and its LayerNorms have no statistics."""
+@dataclass
+class Stages:
+    """What `HrNet` returns: the maps of its four branches, as transformers' `hidden_states`."""
+
+    hidden_states: tuple[Tensor, ...]
+
+
+class HrNet(nn.Module):
+    """A timm HRNet used as the transformers ConvNeXt is (`ConvNet`): its branch outputs, at 1/4, 1/8, 1/16 and 1/32 of the image, with `config.CONV_DIMS` channels (the maps HRNetV2's
+    segmentation head takes; not the classifier's channel-expanding layers)."""
+
+    def __init__(self, name: str, dtype: torch.dtype, pretrained: bool = True) -> None:
+        super().__init__()
+        import timm
+
+        self.net = timm.create_model(name, pretrained=pretrained, features_only=True, feature_location="", out_indices=(1, 2, 3, 4)).to(dtype)
+
+    @property
+    def dtype(self) -> torch.dtype:
+        return next(self.net.parameters()).dtype
+
+    def forward(self, *, pixel_values: Tensor, output_hidden_states: bool) -> Stages:
+        return Stages(tuple(self.net(pixel_values)))
+
+
+def load_convnext(device: torch.device, repo: str = CONV_ENCODER, trainable: bool = False) -> ConvNet:
+    """The conv encoder (`repo`: a DINOv3 ConvNeXt of the hub, or `timm/<name>` for an HRNet): frozen in bf16, or to be trained in fp32 (a bf16 weight cannot take the small steps of a
+    low learning rate: they round away; the forward pass is bf16 either way, under autocast). A ConvNeXt has no attention, so no attn_implementation (transformers refuses "sdpa" for it).
+    Always in eval mode: no drop path, its LayerNorms have no statistics, and an HRNet's BatchNorms keep those of its pretraining."""
     dtype = torch.float32 if trainable else torch.bfloat16
-    return _pretrained_convnext(repo, dtype).to(device).eval().requires_grad_(trainable)
+    net = HrNet(repo.removeprefix("timm/"), dtype) if repo.startswith("timm/") else _pretrained_convnext(repo, dtype)
+    return net.to(device).eval().requires_grad_(trainable)
 
 
 def encode_stages(net: ConvNet, x: Tensor) -> list[Tensor]:
@@ -219,7 +248,9 @@ def encode_stages(net: ConvNet, x: Tensor) -> list[Tensor]:
     return list(reversed(stages))
 
 
-def encode_both(vit: Backbone, net: ConvNet, x: Tensor, grid: int, taps: tuple[int, ...], dim: int, convnext_px: int = 0, vit_input_px: int = 0) -> list[Tensor]:
+def encode_both(
+    vit: Backbone, net: ConvNet, x: Tensor, grid: int, taps: tuple[int, ...], dim: int, convnext_px: int = 0, vit_input_px: int = 0
+) -> list[Tensor]:
     """Normalised images (B, 3, S, S) -> the maps of both encoders in the order the decoder fuses them (FUSED_DIMS): the ConvNeXt's deepest
     stage (1/32), the ViT's taps (1/16, `grid` tokens a side, the shallowest first), then the ConvNeXt's 1/16, 1/8 and 1/4 stages, so each
     map is added to what has been fused at its size or a coarser one. Gradients flow through the ConvNeXt, when it is trainable, and not
@@ -233,8 +264,9 @@ def encode_both(vit: Backbone, net: ConvNet, x: Tensor, grid: int, taps: tuple[i
     if enlarged:
         stages[-1] = F.avg_pool2d(stages[-1], convnext_px // x.shape[-1])
     if vit_input_px and vit_input_px != x.shape[-1]:
-        x, grid = F.interpolate(x, size=(vit_input_px, vit_input_px), mode="bilinear", align_corners=False), vit_input_px // 16
-    return [stages[0], *encode(vit, x, grid, taps, dim).to(torch.bfloat16).unbind(1), *stages[1:]]
+        x, grid = F.interpolate(x, size=(vit_input_px, vit_input_px), mode="bilinear", align_corners=False), vit_input_px // PATCH
+    tokens = encode(vit, x, grid, taps, dim).to(torch.bfloat16)
+    return [stages[0], *tokens.unbind(1), *stages[1:]]
 
 
 def normalise(x: Tensor) -> Tensor:
@@ -264,10 +296,10 @@ class Networks:
         return cls(cfg, device, load_vit(device, ENCODER_TAPS, VIT_ENCODER), load_convnext(device, trainable=True), decoder.to(device))
 
     def logits(self, x: Tensor) -> Tensor:
-        """Logits (B, OUTPUTS, S, S) of a normalised batch (B, 3, S, S), computed in bf16. The encoders see it resized to cfg.vit_px."""
+        """Logits (B, OUTPUTS, I, I) of a normalised batch (B, 3, I, I), I = cfg.input_px: the tile and the `recipe.SURROUND` px around it, which the decoder predicts maps for as well. Computed in bf16.
+        The encoders see the image resized to cfg.vit_px."""
         cfg = self.cfg
-        size = (cfg.img_size, cfg.img_size)
         with torch.autocast(self.device.type, torch.bfloat16):
-            xs = x if cfg.vit_px == cfg.img_size else F.interpolate(x, size=(cfg.vit_px, cfg.vit_px), mode="bilinear", align_corners=False)
+            xs = x if cfg.vit_px == cfg.input_px else F.interpolate(x, size=(cfg.vit_px, cfg.vit_px), mode="bilinear", align_corners=False)
             features = encode_both(self._vit, self._convnext, xs, cfg.grid, ENCODER_TAPS, ENCODER_DIM, recipe.CONVNEXT_PX, recipe.VIT_INPUT_PX)
-            return self._decoder(features, size, x)
+            return self._decoder(features, (cfg.input_px, cfg.input_px), x)

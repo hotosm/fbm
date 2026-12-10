@@ -1,14 +1,21 @@
-"""The training recipe: the numbers of a run that are not flags. v1.1-d is v1.1-c with the ConvNeXt-T on the tile enlarged to 512 px; its stage 2 goes on from the decoder of its stage 1 and trains the ConvNeXt with it.
+"""The training recipe: the numbers of a run that are not flags. v1.1-e is v1.1-d with the tile and 32 px of its surroundings on every side (320 px, no enlargement) for both encoders and the decoder, and an HRNet-W48 in place of the ConvNeXt-T; it goes on from the decoder of the stage 1 of v1.1-d (but for what is made for the ConvNeXt's maps) and trains the HRNet with it.
 
 Change one here to train with another. The worker reads them as `recipe.NAME` when it needs them (not copied into its own
 names), so a test can set one. The published models do not depend on these: `Decoder.from_state` reads a model's widths from its
 weights, and the run that made it recorded the rest in its config.json.
 """
 
-# the encoders: the ViT-L sees the image as it is (256 px), the ConvNeXt-T the image enlarged to CONVNEXT_PX px (its 1/4 stage is averaged down to the decoder's 1/4 trunk, model.encode_both); 0 = as it is
-CONVNEXT_PX = 512
-# v1.1-d+: the ViT-L sees the image enlarged to this many px as well (32 x 32 tokens at 512 instead of 16 x 16); 0 = as it is (v1.1-d)
-VIT_INPUT_PX = 512
+# the conv encoder, trained with the decoder (the ViT-L is frozen): a DINOv3 ConvNeXt (`facebook/dinov3-convnext-...`) or a timm HRNet (`timm/<name>`, its four branch outputs at 1/4 .. 1/32: `config.CONV_DIMS` has the channels)
+CONV_ENCODER: str = "timm/hrnet_w48_ssld.paddle_in1k"
+# the encoders: the ConvNeXt-T sees the image enlarged to CONVNEXT_PX px (its 1/4 stage is averaged down to the decoder's 1/4 trunk, model.encode_both); 0 = as it is. The ViT-L sees the image as it is (VIT_INPUT_PX)
+CONVNEXT_PX = 0
+# v1.1-d+: the ViT-L sees the image enlarged to this many px as well (32 x 32 tokens at 512 instead of 16 x 16); 0 = as it is (v1.1-d, v1.1-e)
+VIT_INPUT_PX = 0
+# v1.1-e: the networks take the tile with this many px of the map around it on every side (320 px for a 256 px tile) and predict maps for all of it: the maps of the tile come with a margin that the
+# neighbours' margins are merged with (`predictions.strided`). The image has no tile under the surroundings of a tile at the edge of its project (black, as in a window of the training), and no labels there
+SURROUND = 32
+# the loss on the surroundings counts less the further out it is: 1 at the border of the tile, falling linearly to this at the edge of the image (the merge takes the neighbours' maps there anyway, `predictions.strided`)
+SURROUND_EDGE_WEIGHT = 0.3
 
 # the decoder (model.Decoder)
 DECODER_HIDDEN = 128  # channels of the trunk where the encoder's maps are fused: a multiple of 32 (GroupNorm's groups)
@@ -21,7 +28,7 @@ INTERIOR_MARGIN = 0.0  # px (of 256); the interior target stops this far inside 
 LAMBDA_INTERIOR = 1.0
 LAMBDA_VECTOR = 4.0
 
-# where the run starts: the decoder of a published model (<org>/<repo>/<path in the repo>), or None for a new one. The ConvNeXt always starts from the pretrained DINOv3.
+# where the run starts: the decoder of a published model (<org>/<repo>/<path in the repo>), or None for a new one; with another conv encoder than the model's, the projections and statistics of its maps start new (`checkpoint.load_published_decoder`). The conv encoder always starts from its pretrained weights.
 INIT_DECODER: str | None = "LundAISociety/hot-models/v1.1-d/stage1/decoder.pt"
 
 # the watershed settings that the validation scores the panoptic quality with, and so picks the best epoch with: in px of the 256 px maps, those the sweep over
@@ -38,9 +45,9 @@ GRAD_ACCUM = 1  # batches per optimizer step, for a machine that cannot fit --ba
 
 # the learning rate over the run (schedule.lr_at)
 LEARNING_RATE = 1e-4  # of AdamW, for the decoder; the peak of the schedule (1e-3 for a new decoder: this one starts from a trained one)
-ENCODER_LR_SCALE = 0.1  # the ConvNeXt's learning rate as a share of the decoder's, on the same schedule; the ViT stays frozen
+ENCODER_LR_SCALE = 0.05  # the conv encoder's learning rate as a share of the decoder's, on the same schedule; the ViT stays frozen. 0.1 for the ConvNeXt of v1.1-d; the HRNet-W48 has twice its weights, from ImageNet
 LR_SCHEDULE: str = "cosine"  # constant, or cosine: a linear warmup to LEARNING_RATE, then a cosine decay to MIN_LR at the last step
-WARMUP_STEPS = 500  # optimizer steps of the warmup, from 1% of LEARNING_RATE up to it
+WARMUP_STEPS = 1500  # optimizer steps of the warmup (about an epoch of 45k tiles at batch 32; 500 for v1.1-d), from 1% of LEARNING_RATE up to it
 MIN_LR = 1e-5  # the learning rate at the last step of the cosine
 
 TRAIN_SPLIT = "train"
@@ -52,4 +59,6 @@ PATIENCE = 3  # epochs without a new highest panoptic quality on VAL_SPLIT after
 
 assert DECODER_HIDDEN >= 32 and DECODER_HIDDEN % 32 == 0 and DECODER_FINE in (1, 2, 4), "the trunk is a multiple of 32 channels and fine 1, 2 or 4"
 assert LR_SCHEDULE in ("constant", "cosine") and WARMUP_STEPS >= 0 and 0 <= MIN_LR <= LEARNING_RATE and WEIGHT_DECAY >= 0 and GRAD_ACCUM >= 1, "see the comments"
-assert 0 < ENCODER_LR_SCALE <= 1, "the ConvNeXt is trained, at most as fast as the decoder"
+assert 0 < SURROUND_EDGE_WEIGHT <= 1, "a weight in (0, 1]"
+assert 0 < ENCODER_LR_SCALE <= 1, "the conv encoder is trained, at most as fast as the decoder"
+assert SURROUND % 32 == 0 and SURROUND >= 0, "the surroundings are whole cells of the ViT (16 px) and of the ConvNeXt's deepest stage (32 px)"

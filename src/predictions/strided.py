@@ -12,13 +12,17 @@ edge is the same shape from both tiles, and its two pieces meet exactly at the e
 Where the project has no tile (a gap between validated tasks, the edge of the project), the window is filled with the nearest pixels of a tile that is there, which the
 model finds less strange than black, and those pixels get weight 0, so they say nothing about the tiles they were copied for.
 
+A model with `surround` px of the map around a tile (v1.1-e) has no stride: its window is a tile with its surroundings (SIZE + 2 * surround px) and predicts maps for all of it. The maps of the tile
+are then the blend of its own window and the neighbours' windows, which reach `surround` px into it: each tile is predicted once, and its margin is merged with the neighbours' as they are predicted.
+Where the project has no tile around a tile the window is black (as in training) and has weight 0.
+
 A window is predicted once: its maps are kept while tiles next to it still need them. The blend needs channels that are linear in the pixels (probabilities, a vector field).
 """
 
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 
 import numpy as np
 from numpy.typing import NDArray
@@ -47,8 +51,20 @@ def kernel(size: int = SIZE, sigma: float = SIGMA) -> NDArray[np.float32]:
     return np.outer(w, w).astype(np.float32)
 
 
-def corners(project_tiles: NDArray[np.int64], x: int, y: int, margin: int = 0) -> list[Corner]:
-    """The windows that touch tile (x, y) of a project and `margin` px around it, as steps of `STRIDE` from the project's first tile column and row, less half a window."""
+def corners(
+    project_tiles: NDArray[np.int64], x: int, y: int, margin: int = 0, window: int = SIZE, present: Collection[tuple[int, int]] = ()
+) -> list[Corner]:
+    """The windows that touch tile (x, y) of a project and `margin` px around it, as steps of `STRIDE` from the project's first tile column and row, less half a window.
+    A window larger than SIZE is a tile with its surroundings: the corners of the tiles in `present` (the project's tiles) whose window touches the tile and its margin."""
+    if window != SIZE:
+        around = (window - SIZE) // 2
+        reach = -(-(margin + around) // SIZE)  # tiles
+        return [
+            (tx * SIZE - around, ty * SIZE - around)
+            for tx in range(x - reach, x + reach + 1)
+            for ty in range(y - reach, y + reach + 1)
+            if (tx, ty) in present
+        ]
     if ALIGNED:
         return [(x * SIZE, y * SIZE)]
     origin = (int(project_tiles[:, 0].min()) * SIZE - SIZE // 2, int(project_tiles[:, 1].min()) * SIZE - SIZE // 2)
@@ -84,7 +100,11 @@ class StridedStream(TileStream):
         self._by_project: dict[int, NDArray[np.int64]] = {
             int(p): np.column_stack([self.x[self.project == p], self.y[self.project == p]]) for p in np.unique(self.project)
         }
-        self._weight = kernel()
+        self._present: dict[int, set[tuple[int, int]]] = {p: {(int(x), int(y)) for x, y in t} for p, t in self._by_project.items()}
+        self.window = SIZE + 2 * model.surround  # px a side of a window, and of the maps it predicts
+        if model.surround:
+            self.stride = "aligned"  # a window per tile; the manifest says so
+        self._weight = kernel(self.window)
         self._windows: OrderedDict[tuple[int, Corner], Window] = OrderedDict()
 
     def _tile_image(self, project: int, x: int, y: int) -> NDArray[np.uint8] | None:
@@ -95,21 +115,22 @@ class StridedStream(TileStream):
         return self.decode(images[i])
 
     def _window_image(self, project: int, corner: Corner) -> tuple[NDArray[np.uint8], NDArray[np.bool_]]:
-        """The picture under a window, with the pixels of missing tiles filled in, and which pixels are a tile's own."""
-        canvas = np.zeros((SIZE, SIZE, 3), np.uint8)
-        valid = np.zeros((SIZE, SIZE), np.bool_)
-        for tx in range(corner[0] // SIZE, (corner[0] + SIZE - 1) // SIZE + 1):
-            for ty in range(corner[1] // SIZE, (corner[1] + SIZE - 1) // SIZE + 1):
+        """The picture under a window, and which pixels are a tile's own. Where the project has no tile the pixels are copied from the nearest tile, which the model finds less strange than
+        black; a model that takes the map around a tile gets it black, as in a training image."""
+        side = self.window
+        left, top = corner
+        canvas = np.zeros((side, side, 3), np.uint8)
+        valid = np.zeros((side, side), np.bool_)
+        for tx in range(left // SIZE, (left + side - 1) // SIZE + 1):
+            for ty in range(top // SIZE, (top + side - 1) // SIZE + 1):
                 image = self._tile_image(project, tx, ty)
                 if image is None:
                     continue
-                x0, y0 = max(corner[0], tx * SIZE), max(corner[1], ty * SIZE)
-                x1, y1 = min(corner[0] + SIZE, (tx + 1) * SIZE), min(corner[1] + SIZE, (ty + 1) * SIZE)
-                canvas[y0 - corner[1] : y1 - corner[1], x0 - corner[0] : x1 - corner[0]] = image[
-                    y0 - ty * SIZE : y1 - ty * SIZE, x0 - tx * SIZE : x1 - tx * SIZE
-                ]
-                valid[y0 - corner[1] : y1 - corner[1], x0 - corner[0] : x1 - corner[0]] = True
-        return fill(canvas, valid), valid
+                x0, y0 = max(left, tx * SIZE), max(top, ty * SIZE)
+                x1, y1 = min(left + side, (tx + 1) * SIZE), min(top + side, (ty + 1) * SIZE)
+                canvas[y0 - top : y1 - top, x0 - left : x1 - left] = image[y0 - ty * SIZE : y1 - ty * SIZE, x0 - tx * SIZE : x1 - tx * SIZE]
+                valid[y0 - top : y1 - top, x0 - left : x1 - left] = True
+        return (canvas, valid) if self.model.surround else (fill(canvas, valid), valid)
 
     def _predict_windows(self, needed: list[tuple[int, Corner]]) -> None:
         for start in range(0, len(needed), WINDOW_BATCH):
@@ -122,14 +143,14 @@ class StridedStream(TileStream):
 
     def _blend(self, project: int, x: int, y: int) -> NDArray[np.float32]:
         """The channels (C, S, S) of one tile with MARGIN px of its neighbours around it, S = SIZE + 2 * MARGIN: the weighted mean of the windows over them."""
-        windows = [(corner, self._windows[(project, corner)]) for corner in corners(self._by_project[project], x, y, MARGIN)]
+        windows = [(corner, self._windows[(project, corner)]) for corner in corners(self._by_project[project], x, y, MARGIN, self.window, self._present[project])]
         side = SIZE + 2 * MARGIN
         left, top = x * SIZE - MARGIN, y * SIZE - MARGIN  # the padded square, in px of the project's picture
         channels = np.zeros((windows[0][1][0].shape[0], side, side), np.float32)
         total = np.zeros((side, side), np.float32)
         for corner, (c, weight) in windows:
             x0, y0 = max(left, corner[0]), max(top, corner[1])
-            x1, y1 = min(left + side, corner[0] + SIZE), min(top + side, corner[1] + SIZE)
+            x1, y1 = min(left + side, corner[0] + self.window), min(top + side, corner[1] + self.window)
             if x1 <= x0 or y1 <= y0:
                 continue
             rows, cols = slice(y0 - corner[1], y1 - corner[1]), slice(x0 - corner[0], x1 - corner[0])  # in the window
@@ -141,14 +162,14 @@ class StridedStream(TileStream):
 
     def _evict(self, project: int, x: int) -> None:
         """Forget the windows that end before tile column `x`: the tiles come in order of column, so nothing needs them again."""
-        for key in [k for k in self._windows if k[0] != project or k[1][0] + SIZE <= x * SIZE - MARGIN]:
+        for key in [k for k in self._windows if k[0] != project or k[1][0] + self.window <= x * SIZE - MARGIN]:
             del self._windows[key]
 
     def _blended(self, tiles: list[tuple[int, int, int]]) -> list[NDArray[np.float32]]:
         """The `_blend` of each of `tiles` (project, x, y), in order of project and column; the windows they need are predicted first."""
         self._evict(tiles[0][0], tiles[0][1])
         self._predict_windows(
-            sorted({(p, c) for p, x, y in tiles for c in corners(self._by_project[p], x, y, MARGIN)} - self._windows.keys())
+            sorted({(p, c) for p, x, y in tiles for c in corners(self._by_project[p], x, y, MARGIN, self.window, self._present[p])} - self._windows.keys())
         )
         return [self._blend(*t) for t in tiles]
 

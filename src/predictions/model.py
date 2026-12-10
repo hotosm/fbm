@@ -62,10 +62,11 @@ class PredictionModel(ABC):
     channel_names: dict[
         str, str
     ] = {}  # what the viewer calls a channel that holds something else than its slot is named for ({"contact": "vector pull"})
-    grid: ClassVar[int] = SIZE  # px per side of a tile at which `instances` finds the buildings
+    grid: int = SIZE  # px per side of a tile at which `instances` finds the buildings
     out_size: int = SIZE  # px per side of the maps the network itself predicts (before they are reduced to SIZE for the file)
+    surround: int = 0  # px of the map around a tile on every side that `predict` takes with it and predicts maps for (v1.1-e): its windows are SIZE + 2 * surround px, merged with the neighbours' (`strided.StridedStream`)
     watershed: Watershed  # how the buildings are found, with the settings that a sweep moves (`predictions.watersheds`)
-    simplify_px: ClassVar[float] = 1.0  # polygon simplification in px of that grid: about 1 removes the staircase of a pixel outline
+    simplify_px: float = 1.0  # polygon simplification in px of that grid: about 1 removes the staircase of a pixel outline (of a 512 px grid: `ByDataset` scales it to its own)
     vector_channels: tuple[str, str] | None = None  # the x and y channels of a vector field, which `predictions.tta` turns with the maps
     tta: int = 1  # copies of each tile whose maps are averaged (`generate-predictions --tta`, default 1; see predictions.tta)
     regularise: regular.Settings | None = (
@@ -86,7 +87,7 @@ class PredictionModel(ABC):
 
     @abstractmethod
     def predict(self, tiles: NDArray[np.uint8]) -> Prediction:
-        """(B, SIZE, SIZE, 3) uint8 RGB tiles -> `Prediction`."""
+        """(B, W, W, 3) uint8 RGB tiles, W = SIZE + 2 * surround: each with the map around it when the model takes some -> `Prediction` of (B, W, W) channels."""
 
     @abstractmethod
     def instances(self, maps: Maps) -> Instances:

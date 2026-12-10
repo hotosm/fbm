@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 import pytest
 import torch
+from hot_worker import recipe
 from hot_worker.config import Config
 from hot_worker.data import (
     SHARP,
@@ -16,6 +17,7 @@ from hot_worker.data import (
     load_split,
     load_windowed,
     make_loader,
+    surround_weights,
     upsample,
 )
 from hot_worker.preprocess import decode_image
@@ -267,3 +269,42 @@ def test_only_the_train_split_is_loaded_for_training(tmp_path: Path) -> None:
     for split in ("validation", "test"):
         with pytest.raises(ValueError, match="only the 'train' split"):
             load_windowed(make_config(tmp_path), split)
+
+
+def test_a_tile_comes_with_the_map_around_it_that_its_split_has(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(recipe, "SURROUND", 32)
+    write_split(tmp_path / "data", "validation", tiles=3)  # three tiles in a row
+    tiles = load_split(replace(make_config(tmp_path), img_size=STORE), "validation")
+    own = [decode_image(jpeg(i), STORE) for i in range(3)]
+    middle, _ = tiles[1]
+    assert middle.shape == (STORE + 64, STORE + 64, 3)
+    picture = middle.numpy()
+    assert np.array_equal(picture[32:-32, 32:-32], own[1])
+    assert np.array_equal(picture[32:-32, :32], own[0][:, -32:]) and np.array_equal(picture[32:-32, -32:], own[2][:, :32])  # the last columns of the left tile, the first of the right
+    assert not picture[:32].any() and not picture[-32:].any()  # no tile above or below
+    assert not tiles[0][0].numpy()[:, :32].any()  # none to the left of the first
+
+
+def test_the_surroundings_of_a_window_are_the_map_around_it_with_its_targets_and_its_middle_is_the_window_without_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    write_split(tmp_path / "data", "train", tiles=3)
+    windowed = load_windowed(make_config(tmp_path), "train")
+    window = Window(TILE[0] + 1.4, TILE[1] + 0.55, 1.2, angle=0.5, mirror=True)  # turned, mirrored and zoomed out: the map around it is turned with it
+    alone = windowed.render(1, window, sharp=False)
+    monkeypatch.setattr(recipe, "SURROUND", SIZE // 2)
+    around = windowed.render(1, window, sharp=False)
+    assert around.image.shape == (2 * SIZE, 2 * SIZE, 3) and alone.image.shape == (SIZE, SIZE, 3)
+    assert around.targets.shape == (3, 2 * SIZE, 2 * SIZE) and around.valid.shape == (2, 2 * SIZE, 2 * SIZE)  # the targets and the loss cover the surroundings too
+    middle = slice(SIZE // 2 + 4, SIZE // 2 + SIZE - 4)  # inside the window, away from its edge (where the labels of an outline are cut)
+    assert np.abs(around.image[middle, middle].astype(int) - alone.image[4:-4, 4:-4].astype(int)).max() <= 1  # the same pixels, up to the rounding of the interpolation
+    assert np.array_equal(around.targets[0, middle, middle], alone.targets[0, 4:-4, 4:-4])
+    assert around.valid.sum() > alone.valid.sum()  # and the surroundings count where there are tiles
+
+
+def test_the_loss_on_the_surroundings_falls_linearly_from_the_tile_to_the_edge() -> None:
+    weights = surround_weights(96, 32, 0.3)
+    assert weights.shape == (96, 96)
+    assert (weights[32:64, 32:64] == 1).all()  # the tile
+    assert weights[0, 48] == pytest.approx(0.3) and weights[48, 95] == pytest.approx(0.3) and weights[0, 0] == pytest.approx(0.3)  # the edge, the corners too
+    assert weights[31, 48] == pytest.approx(1 - 0.7 / 32)  # one px past the tile
+    assert (np.diff(weights[48, :32]) > 0).all() and (np.diff(weights[48, 64:]) < 0).all()  # falling outwards
+    assert (surround_weights(64, 0, 0.3) == 1).all()  # no surroundings: all of it is the tile

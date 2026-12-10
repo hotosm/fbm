@@ -8,6 +8,7 @@ The pixels of a training sample that see no tile count for nothing in the losses
 import faulthandler
 import os
 from collections.abc import Iterable, Sequence
+from dataclasses import replace
 from typing import NamedTuple, TypedDict
 
 import cv2
@@ -40,6 +41,7 @@ from .windows import (
     Ranges,
     Window,
     draw_window,
+    tile_window,
 )
 
 STORE = 256  # tiles are kept at this size, the native one; a validation batch is scaled up on the GPU, a training image is rendered at the size of the model's input
@@ -101,11 +103,17 @@ def _keys(ds: HFDataset, rows: Iterable[int]) -> list[Key]:
 
 
 class Tiles(Dataset[tuple[Tensor, Tensor]]):
-    """One split, tile by tile. A sample is the image (STORE, STORE, 3) uint8 and its target maps (4, S, S) uint8, both made on the fly."""
+    """One split, tile by tile. A sample is the image (STORE + 2 * recipe.SURROUND px a side, 3) uint8: the tile and the map around it that the split has, black elsewhere;
+    and its target maps (4, S, S) uint8, both made on the fly."""
 
     def __init__(self, ds: HFDataset, indices: NDArray[np.intp], cfg: Config) -> None:
+        if recipe.SURROUND and cfg.img_size != STORE:
+            raise ValueError(f"the map around a tile is taken from the stored tiles: img-size must be {STORE}, not {cfg.img_size}")
         self.ds, self.indices, self.cfg = ds, indices, cfg
         self._labels = ds.select_columns(["tile_x", "tile_y", "labels"])  # no images: for the panoptic quality
+        self.keys = _keys(ds, indices) if recipe.SURROUND else []
+        # the tiles of the whole split, not only these: the neighbours of a tile may be outside the sample
+        self.row_of = {key: row for row, key in enumerate(_keys(ds, range(len(ds))))} if recipe.SURROUND else {}
 
     def __len__(self) -> int:
         return len(self.indices)
@@ -113,11 +121,24 @@ class Tiles(Dataset[tuple[Tensor, Tensor]]):
     def __getitem__(self, i: int) -> tuple[Tensor, Tensor]:
         row = _row(self.ds, int(self.indices[i]))
         image = decode_image(row["image"]["bytes"], STORE)
+        if recipe.SURROUND:
+            image = self._with_surroundings(self.keys[i], image)
         targets = tile_targets(row["labels"], (row["tile_x"], row["tile_y"]), self.cfg.img_size, recipe.INTERIOR_MARGIN)
         return (
             torch.from_numpy(image),  # pyright: ignore[reportUnknownMemberType]  # torch's stub leaves from_numpy partly unknown
             torch.from_numpy(targets),  # pyright: ignore[reportUnknownMemberType]  # torch's stub leaves from_numpy partly unknown
         )
+
+    def _with_surroundings(self, key: Key, image: NDArray[np.uint8]) -> NDArray[np.uint8]:
+        """The tile `key` (its `image`) with `recipe.SURROUND` px of the tiles around it that this split has, black where it has none: as the window of a training image sees them."""
+        project, x, y = key
+        side = STORE + 2 * recipe.SURROUND
+        window = replace(tile_window((x, y)), side=side / STORE)
+        images = {(x, y): image}
+        for tile in window.tiles():
+            if tile != (x, y) and (project, *tile) in self.row_of:
+                images[tile] = decode_image(_row(self.ds, self.row_of[(project, *tile)])["image"]["bytes"], STORE)
+        return render_image(window, images, side, STORE)
 
     def labels_of(self, first: int, count: int) -> list[tuple[Sequence[Label], TileXY]]:
         """The labels and the tile coordinates of tiles first .. first + count - 1 of this split."""
@@ -138,10 +159,19 @@ class Context:
         return None if row is None else decode_image(_row(self.ds, row)["image"]["bytes"], SHARP)
 
 
+def surround_weights(size: int, surround: int, edge: float) -> NDArray[np.float32]:
+    """(size, size) share of the loss of each pixel of an image with `surround` px of the map around its tile on every side: 1 on the tile, falling linearly with the distance from it
+    (the larger of the two axes: square rings) to `edge` at the outermost pixels."""
+    index = np.arange(size)
+    beyond = np.maximum(np.maximum(surround - index, index + 1 - (size - surround)), 0)  # px past the tile along one axis
+    ring = np.maximum.outer(beyond, beyond) if surround else np.zeros((size, size), np.int64)
+    return (1 - (1 - edge) * ring / max(surround, 1)).astype(np.float32)
+
+
 class Sample(NamedTuple):
-    image: NDArray[np.uint8]  # (S, S, 3)
-    targets: NDArray[np.uint8]  # (3, S, S)
-    valid: NDArray[np.float32]  # (2, S, S), each pixel's share of the interior and vector loss: 1 where the window sees a tile, 0 elsewhere
+    image: NDArray[np.uint8]  # (I, I, 3), I = cfg.input_px: the window and the map around it (`recipe.SURROUND` px on every side)
+    targets: NDArray[np.uint8]  # (3, I, I)
+    valid: NDArray[np.float32]  # (2, I, I), each pixel's share of the interior and vector loss: 1 where the window sees a tile, 0 elsewhere
     weights: NDArray[np.float32]  # (2,) the project's loss weights
     sharp: bool  # whether the image is from the context
 
@@ -206,15 +236,16 @@ class WindowedTiles(Dataset[tuple[Tensor, Tensor, Tensor, Tensor]]):
 
     def render(self, project: int, window: Window, sharp: bool) -> Sample:
         """What `window` sees of the project: the tiles of this split under it, as an image and as targets."""
-        size = self.cfg.img_size
-        seen = {tile for tile in window.tiles() if (project, *tile) in self.row_of}
-        rows: dict[TileXY, Row] = {tile: _row(self.ds, self.row_of[(project, *tile)]) for tile in seen}
+        size = self.cfg.input_px
+        around = replace(window, side=window.side * size / self.cfg.img_size)  # the same window with the map around it (`recipe.SURROUND` px on every side): its middle is `window`
+        shown = {tile for tile in around.tiles() if (project, *tile) in self.row_of}
+        rows: dict[TileXY, Row] = {tile: _row(self.ds, self.row_of[(project, *tile)]) for tile in shown}
         images, per_tile = self._images(project, rows, sharp)
-        image = render_image(window, images, size, per_tile)
+        image = render_image(around, images, size, per_tile)
         labels = {tile: row["labels"] for tile, row in rows.items()}
-        targets = window_targets(window, labels, size, recipe.INTERIOR_MARGIN)
+        targets = window_targets(around, labels, size, recipe.INTERIOR_MARGIN)  # the model predicts the map around the window too, where there are labels
         weights = np.array(self.weights.get(project, NEUTRAL), np.float32)
-        valid = valid_mask(window, seen, size)
+        valid = valid_mask(around, shown, size) * surround_weights(size, recipe.SURROUND, recipe.SURROUND_EDGE_WEIGHT)  # less the further from the window
         return Sample(image, targets, valid, weights, per_tile == SHARP)
 
     def _images(self, project: int, rows: dict[TileXY, Row], sharp: bool) -> tuple[dict[TileXY, NDArray[np.uint8]], int]:

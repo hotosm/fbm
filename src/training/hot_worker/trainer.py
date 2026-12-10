@@ -224,7 +224,7 @@ class Trainer:
     def _step(self, batch: Batch) -> tuple[Tensor, int]:
         """Forward and backward of one batch; returns the loss and the batch size."""
         images, targets, valid, weights = (t.to(self.device, non_blocking=True) for t in batch)
-        x = self.augment(upsample(images, self.cfg.img_size))
+        x = self.augment(upsample(images, self.cfg.input_px))
         logits = self.nets.logits(normalise(x))
         loss = self.loss(logits.float(), targets.float() / 255, weights, valid)
         (loss / recipe.GRAD_ACCUM).backward()

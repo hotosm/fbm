@@ -71,9 +71,9 @@ class Watershed(ABC):
     def from_pairs(cls, pairs: Sequence[str]) -> Self:
         """The watershed with the settings given as `NAME=VALUE`."""
 
-    def stored(self, maps: Batch) -> Batch:
-        """The channels to store, (B, outputs, SIZE, SIZE), from the decoder's sigmoid maps (B, outputs, S, S)."""
-        return np.concatenate([pool(maps[:, i : i + 1], how) for i, how in enumerate(self.pooling)], axis=1)
+    def stored(self, maps: Batch, size: int = SIZE) -> Batch:
+        """The channels to store, (B, outputs, size, size), from the decoder's sigmoid maps (B, outputs, S, S): `size` is SIZE for a tile, more for a window with the map around it."""
+        return np.concatenate([pool(maps[:, i : i + 1], how, size) for i, how in enumerate(self.pooling)], axis=1)
 
     def decoded(self, stored: NDArray[np.float32], size: int) -> NDArray[np.uint8]:
         """What `instances` sees of stored channels (C, s, s) in [0, 1]: each enlarged to (size, size) px by bilinear interpolation, as 8 bit."""

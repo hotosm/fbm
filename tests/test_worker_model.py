@@ -1,8 +1,10 @@
+import pytest
 import torch
+from hot_worker import recipe
 from hot_worker.augment import Augment
-from hot_worker.config import ENCODER_DIM, ENCODER_TAPS
+from hot_worker.config import ENCODER_DIM, ENCODER_TAPS, Config
 from hot_worker.loss import Loss
-from hot_worker.model import DIM, FUSED_DIMS, OUTPUTS, Decoder, encode_both, encode_stages
+from hot_worker.model import DIM, FUSED_DIMS, OUTPUTS, Decoder, HrNet, Networks, encode_both, encode_stages
 from transformers import DINOv3ConvNextConfig, DINOv3ConvNextModel
 from worker_data import FakeConvNet, FakeVit
 
@@ -171,6 +173,17 @@ def test_the_vit_can_see_the_image_enlarged() -> None:
     assert maps[0].shape[-1] == size // 32 and maps[-1].shape[-1] == size // 4  # the ConvNeXt's maps are the same
 
 
+def test_the_networks_predict_maps_for_the_tile_and_the_surroundings_the_encoders_see(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(recipe, "SURROUND", 32)
+    monkeypatch.setattr(recipe, "VIT_INPUT_PX", 0)
+    monkeypatch.setattr(recipe, "CONVNEXT_PX", 0)
+    cfg = Config(dataset="x", img_size=64)
+    assert cfg.input_px == 128 and cfg.vit_px == 128 and cfg.grid == 8  # the ViT's tokens cover the surroundings as well
+    nets = Networks(cfg, torch.device("cpu"), FakeVit(128 // 16), FakeConvNet(), Decoder(dim=FUSED_DIMS, normalise=True), compiled=False)
+    with torch.no_grad():
+        assert nets.logits(torch.randn(2, 3, 128, 128)).shape == (2, OUTPUTS, 128, 128)  # a map for every pixel of the picture
+
+
 def test_gradients_reach_the_convnext_and_not_the_vit() -> None:
     size = 64
     image = torch.randn(2, 3, size, size)
@@ -188,3 +201,10 @@ def test_a_convnext_gives_its_four_stages_deepest_first() -> None:
     net = DINOv3ConvNextModel(config).eval().bfloat16()
     maps = encode_stages(net, torch.randn(2, 3, 64, 64))  # pyright: ignore[reportArgumentType]  # the Protocol of the ones that are used
     assert [tuple(m.shape) for m in maps] == [(2, 64, 2, 2), (2, 32, 4, 4), (2, 16, 8, 8), (2, 8, 16, 16)]
+
+
+def test_an_hrnet_gives_its_four_branches_deepest_first_like_a_convnext_gives_its_stages() -> None:
+    net = HrNet("hrnet_w18_small_v2", torch.float32, pretrained=False).eval()  # widths 18, 36, 72, 144
+    maps = encode_stages(net, torch.randn(2, 3, 64, 64))
+    assert [tuple(m.shape) for m in maps] == [(2, 144, 2, 2), (2, 72, 4, 4), (2, 36, 8, 8), (2, 18, 16, 16)]
+    assert net.dtype == torch.float32

@@ -10,7 +10,7 @@ config.json, system.json, perf.jsonl  the settings, the machine, and measurement
 
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -98,8 +98,13 @@ def load_best(out: Path, decoder: Weighted, encoder: Weighted, device: torch.dev
     encoder.load_state_dict(torch.load(out / "dinov3_encoder_best.pt", map_location=device))
 
 
-def load_published_decoder(decoder: Weighted, spec: str, device: torch.device) -> None:
-    """The weights of a decoder on the hub into `decoder`: `spec` is `<org>/<repo>/<path in the repo>`, the decoder.pt of a model of hot-models."""
+def load_published_decoder(decoder: Weighted, spec: str, device: torch.device, fresh: Collection[int] = ()) -> None:
+    """The weights of a decoder on the hub into `decoder`: `spec` is `<org>/<repo>/<path in the repo>`, the decoder.pt of a model of hot-models. The projection and the input
+    statistics of the maps at the positions `fresh` stay as they are: they are the conv encoder's, and this decoder was trained with another one (the other weights fit as they are, or this raises)."""
     org, repo, *path = spec.split("/")
-    decoder.load_state_dict(torch.load(hf_hub_download(f"{org}/{repo}", "/".join(path)), map_location=device))
+    published: dict[str, torch.Tensor] = torch.load(hf_hub_download(f"{org}/{repo}", "/".join(path)), map_location=device)
+    skipped = tuple(f"{part}.{i}." for part in ("projections", "input_norms") for i in fresh)
+    state = decoder.state_dict()
+    state.update({key: value for key, value in published.items() if not key.startswith(skipped)})
+    decoder.load_state_dict(state)
 

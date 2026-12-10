@@ -348,6 +348,23 @@ def _distance(x: NDArray[np.floating], y: NDArray[np.floating], segments: NDArra
     return best
 
 
+CENTRE_RIDGE = 0.95  # a pixel belongs to the ridge of a building when it is this share of the deepest distance from the outline: the vectors point at the middle of the ridge
+
+
+def building_centre(
+    xs: NDArray[np.floating], ys: NDArray[np.floating], inner: NDArray[np.bool_], dist: NDArray[np.float32], peak: float
+) -> tuple[float, float]:
+    """The point that the vectors of a building point at, in the pixels' coordinates `xs`, `ys` (a window around it): the middle of its deepest pixels, the ridge. A rectangle has a ridge along its long
+    side, so its deepest pixel is any of them; the middle of the ridge is the middle of the building. A ridge that bends round (an L, a U) has its middle outside the building: then the ridge pixel nearest to it."""
+    ridge = inner & (dist >= CENTRE_RIDGE * peak)
+    cx, cy = float(xs[ridge].mean()), float(ys[ridge].mean())
+    row, col = round(cy - ys[0, 0]), round(cx - xs[0, 0])
+    if 0 <= row < inner.shape[0] and 0 <= col < inner.shape[1] and inner[row, col]:
+        return cx, cy
+    nearest = np.argmin(np.where(ridge, (xs - cx) ** 2 + (ys - cy) ** 2, np.inf))
+    return float(xs.reshape(-1)[nearest]), float(ys.reshape(-1)[nearest])
+
+
 def _point_to_centre(
     depth: NDArray[np.float32],
     vector: NDArray[np.float32],
@@ -363,15 +380,14 @@ def _point_to_centre(
     inner = inside.reshape(shape) & np.isfinite(dist)
     if not inner.any():
         return
-    peak = dist[inner].max()
+    peak = float(dist[inner].max())
     if peak <= 0:
         return
     relative_depth = np.where(inner, dist / peak, 0).astype(np.float32)  # 1 at the pixel farthest from the outline
     take = relative_depth > depth[window]  # a pixel inside two buildings goes to the one it is deeper in
     depth[window] = np.where(take, relative_depth, depth[window])
-    # towards the farthest pixel; the cut of the tile border is no outline, so the centre of a cut building leans towards the cut
-    far = np.argmax(np.where(inner, dist, -1))
-    cx, cy = xs.reshape(-1)[far], ys.reshape(-1)[far]
+    # towards the centre of the building; the cut of the tile border is no outline, so the centre of a cut building leans towards the cut
+    cx, cy = building_centre(xs, ys, inner, dist, peak)
     dx, dy = cx - xs, cy - ys
     norm = np.hypot(dx, dy)
     norm[norm == 0] = 1

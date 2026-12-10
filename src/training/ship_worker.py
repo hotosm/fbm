@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12,<3.13"
-# dependencies = ["torch>=2.8", "torchvision", "transformers==5.19.0", "datasets>=4.0", "huggingface_hub", "numpy", "opencv-python-headless", "shapely", "geopandas", "polymetrics>=0.2.2", "pillow", "rasterio", "affine", "pyarrow", "scipy", "scikit-image", "segmentation-models-pytorch==0.3.4", "efficientnet-pytorch", "timm", "pretrainedmodels"]
+# dependencies = ["torch>=2.8", "torchvision", "transformers==5.19.0", "timm>=1.0", "datasets>=4.0", "huggingface_hub", "numpy", "opencv-python-headless", "shapely", "geopandas", "polymetrics>=0.2.2", "pillow", "rasterio", "affine", "pyarrow", "scipy", "scikit-image", "segmentation-models-pytorch==0.3.4", "efficientnet-pytorch", "timm", "pretrainedmodels"]
 #
 # [[tool.uv.index]]
 # name = "pytorch-cu128"

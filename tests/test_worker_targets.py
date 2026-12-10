@@ -1,8 +1,9 @@
 from collections.abc import Sequence
 
 import numpy as np
-from hot_worker.preprocess import Label, pixel_polygons, tile_targets
+from hot_worker.preprocess import Label, building_centre, pixel_polygons, tile_targets
 from numpy.typing import NDArray
+from scipy import ndimage
 from worker_data import SIZE, TILE, label_box
 
 
@@ -52,3 +53,20 @@ def test_pixel_polygons_are_in_pixels_with_holes_filled() -> None:
     assert abs(polygon.area - 400) < 1e-3
     assert np.allclose(polygon.bounds, (10, 10, 30, 30), atol=1e-3)
     assert pixel_polygons(None, TILE, SIZE) == []
+
+
+def test_the_vectors_of_a_long_building_point_at_its_middle_not_at_an_end_of_its_ridge() -> None:
+    result = maps([label_box(10, 20, 50, 30)]).astype(np.float32) / 255 * 2 - 1  # 40 px wide, 10 px high: the deepest pixels are a ridge along it
+    vx, vy = result[1], result[2]
+    assert vx[25, 14] > 0.9 and abs(vy[25, 14]) < 0.2  # near the left end: along the building, towards the middle
+    assert vx[25, 46] < -0.9 and abs(vy[25, 46]) < 0.2  # near the right end: the same from the other side
+    assert vx[25, 27] > 0 > vx[25, 33]  # and the two sides meet at the middle (x = 30)
+
+
+def test_the_centre_of_a_bent_building_is_a_pixel_of_it() -> None:
+    mask = np.zeros((40, 40), bool)
+    mask[5:35, 5:12] = mask[5:35, 28:35] = mask[28:35, 5:35] = True  # a U
+    dist = ndimage.distance_transform_edt(np.pad(mask, 1))[1:-1, 1:-1].astype(np.float32)
+    xs, ys = np.meshgrid(np.arange(40) + 0.5, np.arange(40) + 0.5)
+    cx, cy = building_centre(xs, ys, mask, dist, float(dist.max()))
+    assert mask[int(cy), int(cx)]
