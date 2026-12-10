@@ -32,22 +32,21 @@ class PodSpec:
     cuda: Sequence[str]  # CUDA versions the host must support; empty is any
     min_driver: int  # of the GPU driver, as the wheels of the job need it
 
-    def body(self, run: str, public_key: str) -> dict[str, JSON]:
+    def body(self, run: str, public_key: str, gpu: str, cloud: str, vcpus: int) -> dict[str, JSON]:
+        """The pod create request of the v2 API: one GPU type per pod, and no `mounts`, so no persistent storage."""
         return {
             "name": run,
-            "imageName": self.image,
-            "computeType": "GPU",
-            "cloudType": self.clouds[0],
-            "gpuTypeIds": list(self.gpus),
-            "gpuTypePriority": "custom",
-            "gpuCount": 1,
-            "containerDiskInGb": self.disk_gb,
-            "volumeInGb": 0,
-            "minVCPUPerGPU": self.min_vcpus[0],
-            "minRAMPerGPU": self.min_ram_gb,
+            "image": self.image,
+            "cloud": cloud,
+            "gpu": {
+                "id": gpu,
+                "count": 1,
+                "minVcpuCountPerGpu": vcpus,
+                "minRamPerGpu": self.min_ram_gb,
+                **({"allowedCudaVersions": list(self.cuda)} if self.cuda else {}),
+            },
+            "disk": self.disk_gb,
             "ports": ["22/tcp"],
-            "supportPublicIp": True,
-            **({"allowedCudaVersions": list(self.cuda)} if self.cuda else {}),
             "env": {"PUBLIC_KEY": public_key},
         }
 
@@ -150,13 +149,14 @@ class RunPodCloud:
         return self.runpod.teardown(self.run)
 
     def _create(self, cloud: str) -> tuple[int, JSON]:
-        """A pod in `cloud`, with as many vCPUs per GPU as an instance can be found with."""
-        body = self.spec.body(self.run, self.public_key())
+        """A pod in `cloud`, with as many vCPUs per GPU as an instance can be found with, of the first GPU type that has one."""
         status, reply = 0, None
         for vcpus in self.spec.min_vcpus:
-            status, reply = self.runpod.request("POST", "/pods", {**body, "cloudType": cloud, "minVCPUPerGPU": vcpus}, timeout=300)
-            if status in (200, 201) or "available" not in str(reply):
-                break
+            for gpu in self.spec.gpus:
+                body = self.spec.body(self.run, self.public_key(), gpu, cloud, vcpus)
+                status, reply = self.runpod.request("POST", "/pods", body, timeout=300)
+                if status in (200, 201) or "available" not in str(reply):
+                    return status, reply
             self.say(f"  no {cloud.lower()} instance of these GPUs with {vcpus} vCPU per GPU")
         return status, reply
 

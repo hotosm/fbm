@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from training import job
+from training.js import JSON
 from training.orchestrate import Attempt, Budget, Chunk, Machine, Plan, Timeline, execute
 from training.runpod import PodLost, pod_of, to_fetch
 
@@ -187,7 +188,11 @@ def test_only_plain_names_directly_in_out_are_fetched_and_unchanged_files_are_no
 def test_a_pod_without_an_id_is_an_error_not_an_empty_name() -> None:
     with pytest.raises(TypeError):
         pod_of({"name": "trn-x"})
-    assert pod_of({"id": "p", "name": "trn-x", "portMappings": {"22": 1234, "x": "y"}})["portMappings"] == {"22": 1234}
+    raw: dict[str, JSON] = {"id": "p", "name": "trn-x", "status": "RUNNING", "cost": 0.34, "gpu": {"vcpuCount": 16, "memory": 64}}
+    assert pod_of({**raw, "ssh": {"proxy": None, "direct": {"host": "1.2.3.4", "port": 1234}}}) == {
+        "id": "p", "name": "trn-x", "status": "RUNNING", "costPerHr": 0.34, "vcpuCount": 16, "memoryInGb": 64, "publicIp": "1.2.3.4", "portMappings": {"22": 1234},
+    }
+    assert pod_of({**raw, "ssh": {"proxy": None, "direct": None}})["portMappings"] == {}  # no ssh port yet
 
 
 def test_pod_lost_is_an_exception() -> None:

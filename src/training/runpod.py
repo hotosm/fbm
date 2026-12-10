@@ -9,6 +9,7 @@ import shlex
 import subprocess
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping
 from datetime import datetime
@@ -18,7 +19,7 @@ from typing import Literal, TypedDict, overload
 from training.js import JSON, num, string
 
 REST = "https://api.runpod.io/v2"
-GRAPHQL = "https://api.runpod.io/graphql"
+GONE = ("EXITED", "ERROR", "TERMINATED")  # the statuses of a pod that is no longer running or about to
 PREFIX = "trn-"  # of the name of every pod a run rents
 RETRIES = 8  # tries of a request when the connection fails: about 5 minutes
 POD_ENV = (  # ssh sessions on a pod do not inherit the container's environment: this puts its pod id and API key back
@@ -41,31 +42,34 @@ class Pod(TypedDict):
 
     id: str
     name: str
-    desiredStatus: str | None
+    status: str | None  # PROVISIONING, STARTING, RUNNING, EXITED, ERROR or TERMINATED
     costPerHr: float | None
     vcpuCount: float | None
     memoryInGb: float | None
-    publicIp: str
-    portMappings: dict[str, int]  # container port -> public port
+    publicIp: str  # of the direct ssh endpoint
+    portMappings: dict[str, int]  # container port -> public port, of the direct ssh endpoint only
 
 
 def pod_of(raw: JSON) -> Pod:
-    """A pod from RunPod's answer. A missing id or name is an error: an empty one would make a teardown `DELETE /pods/`."""
+    """A pod from the API's answer. A missing id or name is an error: an empty one would make a teardown `DELETE /pods/`."""
     if not isinstance(raw, dict):
         raise TypeError(f"RunPod: a pod came back as {raw!r}")
-    ports = raw.get("portMappings")
     identity, name = raw.get("id"), raw.get("name")
     if not isinstance(identity, str) or not isinstance(name, str):
         raise TypeError(f"RunPod: a pod without a text id and name: {raw!r}")
+    ssh, gpu = raw.get("ssh"), raw.get("gpu")
+    direct = ssh.get("direct") if isinstance(ssh, dict) else None  # null until the pod has its `22/tcp` mapping
+    host = string(direct.get("host")) if isinstance(direct, dict) else None
+    port = direct.get("port") if isinstance(direct, dict) else None
     return {
         "id": identity,
         "name": name,
-        "desiredStatus": string(raw.get("desiredStatus")),
-        "costPerHr": num(raw.get("costPerHr")),
-        "vcpuCount": num(raw.get("vcpuCount")),
-        "memoryInGb": num(raw.get("memoryInGb")),
-        "publicIp": string(raw.get("publicIp")) or "",
-        "portMappings": {k: v for k, v in ports.items() if isinstance(v, int)} if isinstance(ports, dict) else {},
+        "status": string(raw.get("status")),
+        "costPerHr": num(raw.get("cost")),
+        "vcpuCount": num(gpu.get("vcpuCount")) if isinstance(gpu, dict) else None,
+        "memoryInGb": num(gpu.get("memory")) if isinstance(gpu, dict) else None,
+        "publicIp": host or "",
+        "portMappings": {"22": port} if host and isinstance(port, int) else {},
     }
 
 
@@ -114,22 +118,25 @@ class RunPod:
         except ValueError:
             return code, raw.decode(errors="replace")[:300]
 
-    def graphql(self, query: str) -> JSON:
-        call = urllib.request.Request(GRAPHQL, data=json.dumps({"query": query}).encode(), headers=self._headers())
-        with urllib.request.urlopen(call, timeout=30) as reply:
-            return json.loads(reply.read())["data"]
-
     def pods(self) -> list[Pod]:
-        code, listing = self.request("GET", "/pods")
-        pods = listing.get("pods") if isinstance(listing, dict) else listing  # the v2 API wraps the list with its pagination
-        if code != 200 or not isinstance(pods, list):
-            raise RuntimeError(f"RunPod: listing pods failed ({code}): {pods}")
-        return [pod_of(p) for p in pods]
+        """Every pod: the listing is paginated, and its pages are followed."""
+        found: list[Pod] = []
+        cursor = ""
+        while True:
+            code, listing = self.request("GET", "/pods" + (f"?cursor={cursor}" if cursor else ""))
+            pods = listing.get("pods") if isinstance(listing, dict) else None
+            if code != 200 or not isinstance(listing, dict) or not isinstance(pods, list):
+                raise RuntimeError(f"RunPod: listing pods failed ({code}): {listing}")
+            found += [pod_of(p) for p in pods]
+            page = listing.get("pagination")
+            cursor = string(page.get("nextCursor")) or "" if isinstance(page, dict) and page.get("hasNextPage") else ""
+            if not cursor:
+                return found
 
     def pod(self, pod_id: str) -> Pod | None:
         """The pod, or None when RunPod says it is gone; an API hiccup raises."""
         code, pod = self.request("GET", f"/pods/{pod_id}")
-        if code == 404 or (isinstance(pod, dict) and pod.get("desiredStatus") not in (None, "RUNNING")):
+        if code == 404 or (isinstance(pod, dict) and pod.get("status") in GONE):
             return None
         if not isinstance(pod, dict):
             raise TypeError(f"RunPod: pod {pod_id} came back as {pod!r} ({code})")
@@ -160,17 +167,12 @@ class RunPod:
         return False
 
     def lowest_price(self, gpu: str, secure: bool) -> tuple[float | None, str | None]:
-        """(the lowest on-demand price per hour, the stock status) of one GPU of a type."""
-        query = (
-            f'query {{ gpuTypes(input: {{id: "{gpu}"}}) {{ memoryInGb lowestPrice(input: {{gpuCount: 1, secureCloud: {str(secure).lower()}}}) '
-            "{ uninterruptablePrice stockStatus } } }"
-        )
-        types = self.graphql(query)
-        types = types.get("gpuTypes") if isinstance(types, dict) else None
-        found = types[0].get("lowestPrice") if isinstance(types, list) and types and isinstance(types[0], dict) else None
-        if not isinstance(found, dict):
+        """(the list price per hour, the stock level) of one GPU of a type, from the catalog."""
+        code, found = self.request("GET", f"/catalog/gpus/{urllib.parse.quote(gpu)}?include=AVAILABILITY&product=POD")
+        if code != 200 or not isinstance(found, dict):
             return None, None
-        return num(found.get("uninterruptablePrice")), string(found.get("stockStatus"))
+        price = found.get("price")
+        return num(price.get("secure" if secure else "community")) if isinstance(price, dict) else None, string(found.get("availability"))
 
     def leftovers(self) -> list[Pod]:
         """The pods of runs (by their names), billing or not."""
@@ -312,7 +314,7 @@ def reap(runpod: RunPod) -> None:
         return
     for pod in pods:
         print(
-            f"  {pod['name']}  {pod.get('costPerHr')}$/h  {pod.get('desiredStatus')}",
+            f"  {pod['name']}  {pod.get('costPerHr')}$/h  {pod.get('status')}",
             "  ->",
             "deleted" if runpod.teardown(pod["name"]) else "STILL THERE",
         )

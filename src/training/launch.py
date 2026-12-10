@@ -301,7 +301,7 @@ def main() -> None:
     if not re.fullmatch(r"[\w.-]+", args.name):
         die(f"{args.name!r} is not a folder name: letters, digits, . _ -")
     if args.dry_run:
-        log("dry run: " + json.dumps(spec().body(run, "<per-run key>")))
+        log("dry run: " + json.dumps(spec().body(run, "<per-run key>", GPUS[0], CLOUDS[0], MIN_VCPU)))
         log("script:\n" + job.render(stages(worker_args(dataset, run, extra, MAX_HOURS), args.name, "<commit>")))
         return
     pinned = Pinned(
