@@ -17,7 +17,7 @@ from typing import Literal, TypedDict, overload
 
 from training.js import JSON, num, string
 
-REST = "https://rest.runpod.io/v1"
+REST = "https://api.runpod.io/v2"
 GRAPHQL = "https://api.runpod.io/graphql"
 PREFIX = "trn-"  # of the name of every pod a run rents
 RETRIES = 8  # tries of a request when the connection fails: about 5 minutes
