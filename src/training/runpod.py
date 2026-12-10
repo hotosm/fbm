@@ -120,7 +120,8 @@ class RunPod:
             return json.loads(reply.read())["data"]
 
     def pods(self) -> list[Pod]:
-        code, pods = self.request("GET", "/pods")
+        code, listing = self.request("GET", "/pods")
+        pods = listing.get("pods") if isinstance(listing, dict) else listing  # the v2 API wraps the list with its pagination
         if code != 200 or not isinstance(pods, list):
             raise RuntimeError(f"RunPod: listing pods failed ({code}): {pods}")
         return [pod_of(p) for p in pods]
