@@ -30,6 +30,7 @@ CONVNEXT_ENCODER = "facebook/dinov3-convnext-tiny-pretrain-lvd1689m"
 HRNET_ENCODER = "timm/hrnet_w48_ssld.paddle_in1k"
 # channels of the four maps of each conv encoder at 1/32, 1/16, 1/8 and 1/4 of the image, the deepest first (the ConvNeXt-T's stages; the HRNet's branches: its width, 2x, 4x, 8x)
 CONV_DIMS = {CONVNEXT_ENCODER: (768, 384, 192, 96), HRNET_ENCODER: (384, 192, 96, 48)}
+RESNET_DIMS = (512, 256, 128, 64)  # channels of the four maps of a ResNet-18 at 1/32, 1/16, 1/8 and 1/4 of the image, the deepest first
 CONV_ENCODER = recipe.CONV_ENCODER
 STAGE_DIMS = CONV_DIMS[CONV_ENCODER]
 ENCODERS = (VIT_ENCODER, CONV_ENCODER)  # the encoders of a run (the ViT frozen); the DINOv3 ones are gated: the HF token must have accepted the licence of each
@@ -94,9 +95,14 @@ class Config:
         return torch.device(self.device or ("cuda" if torch.cuda.is_available() else "cpu"))
 
     @property
+    def heavy_px(self) -> int:
+        """px a side of what the ViT and the conv encoder see: the tile and `recipe.HEAVY_SURROUND` px around it (the ResNet sees all of `input_px`)."""
+        return self.img_size + 2 * recipe.HEAVY_SURROUND
+
+    @property
     def vit_px(self) -> int:
-        """px the encoders see: the image of `input_px` px, resized as `vit_size` is to `img_size`."""
-        return (self.vit_size or self.img_size) * self.input_px // self.img_size
+        """px the encoders see: the image of `heavy_px` px, resized as `vit_size` is to `img_size`."""
+        return (self.vit_size or self.img_size) * self.heavy_px // self.img_size
 
     @property
     def grid(self) -> int:

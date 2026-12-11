@@ -25,6 +25,8 @@ from predictions.watersheds import WATERSHEDS, Vector, Watershed, kind_of
 if TYPE_CHECKING:
     from torch import Tensor
 
+    from training.hot_worker.model import ResNet
+
 
 def encoder_file(weights: Weights) -> Path:
     """The weights of a trained ConvNeXt, next to the decoder's: `decoder` in the file's name becomes `encoder` (decoder.pt, dinov3_decoder_best.pt), in the same
@@ -93,6 +95,9 @@ class ByDataset(PredictionModel):
         self.watershed: Watershed = default.with_settings({**published, **given})
         self.simplify_px = PredictionModel.simplify_px * self.grid / REFERENCE_GRID  # the same distance on the ground as 1 px of a 512 px map: at 1 px of a 256 px map the outlines lose 0.007 PQ
         self.surround = _int(self.card, "surround")  # v1.1-e: the network takes the tile with this many px of the map around it on every side, and predicts maps for all of it
+        heavy = self.card.get("heavy_surround")
+        self.heavy_surround = heavy if isinstance(heavy, int) and not isinstance(heavy, bool) else self.surround  # v1.1-g: the ViT and the conv encoder see the tile and this many px of it; the ResNet sees all of it
+        self.resnet: ResNet | None = None
         self.channels = self.watershed.channels  # every map of the decoder is stored: the buildings can be found again from the files
         self.channel_names = self.watershed.channel_names
         self.vector_channels = self.watershed.vector
@@ -126,8 +131,14 @@ class ByDataset(PredictionModel):
         if spec.pair is not None:
             vit_spec, convnext_spec = spec.pair
             vit, convnet = net.load_vit(self.device, vit_spec.taps, vit_spec.repo), net.load_convnext(self.device, convnext_spec.repo)
-            if self.card.get("finetuned_encoder") == net.FINETUNED:  # the ConvNeXt was trained: the decoder needs its weights
-                convnet.load_state_dict(torch.load(encoder_file(self.weights), map_location=self.device))
+            finetuned = self.card.get("finetuned_encoder")
+            if finetuned in (net.FINETUNED, net.FINETUNED_WITH_RESNET):  # the ConvNeXt was trained (with a ResNet): the decoder needs its weights
+                trained = torch.load(encoder_file(self.weights), map_location=self.device)
+                convnet.load_state_dict(net.part_of(trained, "convnext") if finetuned == net.FINETUNED_WITH_RESNET else trained)
+                resnet_name = self.card.get("resnet")
+                if finetuned == net.FINETUNED_WITH_RESNET and isinstance(resnet_name, str):
+                    self.resnet = net.load_resnet(self.device, resnet_name, pretrained=False).requires_grad_(False)
+                    self.resnet.load_state_dict(net.part_of(trained, "resnet"))
             # the maps of both, in the order the decoder fuses them
             convnext_px = _int(self.card, "convnext_px")  # v1.1-d: the ConvNeXt sees the image enlarged to this many px
             vit_input_px = _int(self.card, "vit_input_px")  # v1.1-d+: the ViT sees the image enlarged to this many px as well
@@ -153,17 +164,25 @@ class ByDataset(PredictionModel):
     def predict(self, tiles: NDArray[np.uint8]) -> Prediction:
         import torch
 
+        from training.hot_worker import model as net
+
         F = torch.nn.functional
         size, surround = self.out_size, self.surround
         side = size + 2 * surround  # the tile and its surroundings
         assert tiles.shape[1] == SIZE + 2 * surround, f"the model takes tiles with {surround} px of the map around them: {tiles.shape[1]} px a side, not {SIZE + 2 * surround}"
-        vit_px = self.vit_size * side // size
+        heavy_side = size + 2 * self.heavy_surround  # what the ViT and the conv encoder see
+        outer = (side - heavy_side) // 2
+        vit_px = self.vit_size * heavy_side // size
         with torch.no_grad(), torch.autocast(self.device.type, torch.bfloat16):
             x = torch.from_numpy(tiles).to(self.device).permute(0, 3, 1, 2).float() / 255  # pyright: ignore[reportUnknownMemberType]  # torch leaves the ndarray unannotated
             xn = (F.interpolate(x, size=(side, side), mode="bilinear", align_corners=False) - self.mean) / self.std
-            # as in training (Networks.logits): the encoder sees the image at img_size resized to vit_size
-            xs = xn if vit_px == side else F.interpolate(xn, size=(vit_px,) * 2, mode="bilinear", align_corners=False)
-            p = torch.sigmoid(self.decoder(self.encode(xs), (side, side), xn).float())
+            # as in training (Networks.logits): the encoders see the central part of the image at img_size resized to vit_size, the ResNet all of it
+            seen = xn[..., outer : side - outer, outer : side - outer]
+            xs = seen if vit_px == heavy_side else F.interpolate(seen, size=(vit_px,) * 2, mode="bilinear", align_corners=False)
+            features = self.encode(xs)
+            pads = net.pads_of(features, outer, heavy_side) if outer and isinstance(features, list) else []
+            extras: list[Tensor] = self.resnet(xn) if self.resnet is not None else []
+            p = torch.sigmoid(self.decoder(features, (side, side), xn, extras, pads).float())
         if size != self.grid:  # a model trained with --img-size 256: the watershed and the file expect self.grid (512) px maps
             p = F.interpolate(p, size=(side * self.grid // size,) * 2, mode="bilinear", align_corners=False)
         stored = self.watershed.stored(p.cpu().numpy(), side * SIZE // size)

@@ -2,9 +2,9 @@ import pytest
 import torch
 from hot_worker import recipe
 from hot_worker.augment import Augment
-from hot_worker.config import ENCODER_DIM, ENCODER_TAPS, Config
+from hot_worker.config import ENCODER_DIM, ENCODER_TAPS, RESNET_DIMS, Config
 from hot_worker.loss import Loss
-from hot_worker.model import DIM, FUSED_DIMS, OUTPUTS, Decoder, HrNet, Networks, encode_both, encode_stages
+from hot_worker.model import DIM, FUSED_DIMS, OUTPUTS, Decoder, Encoders, HrNet, Networks, ResNet, encode_both, encode_stages, pads_of
 from transformers import DINOv3ConvNextConfig, DINOv3ConvNextModel
 from worker_data import FakeConvNet, FakeVit
 
@@ -175,6 +175,7 @@ def test_the_vit_can_see_the_image_enlarged() -> None:
 
 def test_the_networks_predict_maps_for_the_tile_and_the_surroundings_the_encoders_see(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(recipe, "SURROUND", 32)
+    monkeypatch.setattr(recipe, "HEAVY_SURROUND", 32)  # as v1.1-e: the encoders see the surroundings too
     monkeypatch.setattr(recipe, "VIT_INPUT_PX", 0)
     monkeypatch.setattr(recipe, "CONVNEXT_PX", 0)
     cfg = Config(dataset="x", img_size=64)
@@ -208,3 +209,37 @@ def test_an_hrnet_gives_its_four_branches_deepest_first_like_a_convnext_gives_it
     maps = encode_stages(net, torch.randn(2, 3, 64, 64))
     assert [tuple(m.shape) for m in maps] == [(2, 144, 2, 2), (2, 72, 4, 4), (2, 36, 8, 8), (2, 18, 16, 16)]
     assert net.dtype == torch.float32
+
+
+def test_the_resnet_gives_four_maps_of_the_window_deepest_first() -> None:
+    maps = ResNet("resnet18", pretrained=False)(torch.randn(1, 3, 320, 320))
+    assert [tuple(m.shape[1:]) for m in maps] == [(dim, 320 // stride, 320 // stride) for dim, stride in zip(RESNET_DIMS, (32, 16, 8, 4), strict=True)]
+
+
+def test_a_decoder_with_the_resnets_maps_starts_as_one_without_them_and_pads_the_maps_of_the_tile() -> None:
+    sizes = (16, 16, 16, 16, 16, 32, 64, 64)  # the maps of a 256 px tile: the ConvNeXt at 512 px, the ViT's taps
+    features = [torch.randn(1, dim, size, size) for dim, size in zip(FUSED_DIMS, sizes, strict=True)]
+    pads = pads_of(features, 32, 256)  # a 320 px window: 32 px on every side
+    assert pads == [2, 2, 2, 2, 2, 4, 8, 8]
+    extras = [torch.randn(1, dim, 320 // stride, 320 // stride) for dim, stride in zip(RESNET_DIMS, (32, 16, 8, 4), strict=True)]
+    plain = Decoder(dim=FUSED_DIMS, normalise=True).eval()
+    with_resnet = Decoder(dim=FUSED_DIMS, normalise=True, extra_dims=RESNET_DIMS).eval()
+    with_resnet.load_state_dict({**with_resnet.state_dict(), **plain.state_dict()})  # the extra projections stay at zero
+    image = torch.randn(1, 3, 320, 320)
+    with torch.no_grad():
+        a, b = plain(features, (320, 320), image, pads=pads), with_resnet(features, (320, 320), image, extras, pads)
+        assert a.shape == (1, OUTPUTS, 320, 320) and torch.allclose(a, b)
+        state = with_resnet.state_dict()
+        state["extra_projections.3.weight"] = torch.randn_like(state["extra_projections.3.weight"])  # trained: the finest map of the ResNet counts
+        with_resnet.load_state_dict(state)
+        assert not torch.allclose(a, with_resnet(features, (320, 320), image, extras, pads))
+    again = Decoder.from_state(with_resnet.state_dict())  # the extra maps are read back from the weights
+    assert [again.state_dict()[f"extra_projections.{i}.weight"].shape[1] for i in range(4)] == list(RESNET_DIMS)
+
+
+def test_the_encoders_are_saved_as_one_state_dict_and_read_back_by_part() -> None:
+    first, second = Encoders(FakeConvNet(), ResNet("resnet18", pretrained=False)), Encoders(FakeConvNet(), ResNet("resnet18", pretrained=False))
+    state = first.state_dict()
+    assert {key.split(".")[0] for key in state} == {"convnext", "resnet"}
+    second.load_state_dict(state)
+    assert all(torch.equal(a, b) for a, b in zip(state.values(), second.state_dict().values(), strict=True))

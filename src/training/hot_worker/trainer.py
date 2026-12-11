@@ -84,7 +84,7 @@ class Trainer:
         self.test = test
         self.log = log
         self.device = nets.device
-        groups = [(nets.decoder, 1.0), (nets.convnext, recipe.ENCODER_LR_SCALE)]  # each trained module with its share of the learning rate
+        groups = [(nets.decoder, 1.0), (nets.convnext, recipe.ENCODER_LR_SCALE), *([(nets.resnet, recipe.RESNET_LR_SCALE)] if nets.resnet else [])]  # each trained module with its share of the learning rate
         self.optimizer = torch.optim.AdamW(
             [{"params": list(module.parameters()), "lr": recipe.LEARNING_RATE * scale, "scale": scale} for module, scale in groups],
             weight_decay=recipe.WEIGHT_DECAY,
@@ -114,7 +114,7 @@ class Trainer:
             is_best = history.val_pq[-1] > best
             best = max(best, history.val_pq[-1])
             best_metrics = {"epoch": epoch + 1, "val_loss": val_loss, **metrics} if is_best else None
-            save_epoch(self.cfg.out, epoch + 1, self.nets.decoder, self.nets.convnext, self.optimizer, history, best_metrics, self._opt_step)
+            save_epoch(self.cfg.out, epoch + 1, self.nets.decoder, self.nets.encoders, self.optimizer, history, best_metrics, self._opt_step)
             self.log(f"saved epoch {epoch + 1}")  # launch.py copies the results off the machine when it sees this
             if self.cfg.max_minutes and self.log.elapsed() / 60 + max(epoch_seconds) / 60 > self.cfg.max_minutes:
                 self.log("time budget reached, stopping")
@@ -127,7 +127,7 @@ class Trainer:
         """Tune the watershed settings with the best epoch's weights on a sample of the training tiles, each counted by the weight of
         its project, and check them against the defaults on another sample. The result goes into metrics.json."""
         out = self.cfg.out
-        load_best(out, self.nets.decoder, self.nets.convnext, self.device)
+        load_best(out, self.nets.decoder, self.nets.encoders, self.device)
         tune_at, check_at = draw_samples(len(self.train), TUNE_TILES, self.cfg.seed)
         found = sweep(self._sample(tune_at), lambda: self._sample(check_at), self.cfg.procs, self.log, VectorWatershed().at_size(self.cfg.img_size))
         self.log.perf(kind="tune", s=round(found.seconds, 1), evals=len(found.trail), pq=round(found.tuned_pq, 4), checked_pq=round(found.checked_pq, 4))
@@ -141,7 +141,7 @@ class Trainer:
         """Score the test split with the best epoch's weights, at the default watershed settings and at the tuned ones (when `tune_best`
         found them), and put the result in metrics.json under `test`. Nothing is chosen with it: it is read once, after the epoch and the settings are."""
         out = self.cfg.out
-        load_best(out, self.nets.decoder, self.nets.convnext, self.device)
+        load_best(out, self.nets.decoder, self.nets.encoders, self.device)
         recorded = json.loads((out / "metrics.json").read_text())
         loss, metrics = self.validator.run(self.test)
         result: dict[str, object] = {"epoch": recorded["epoch"], "tiles": len(self.test), "loss": loss, **metrics}
@@ -163,7 +163,7 @@ class Trainer:
         return Sample(self.validator.maps_of(tiles), tiles.labels_of(0, len(tiles)), weights)
 
     def _resume(self) -> tuple[int, History, float]:
-        first, self._opt_step, history = load_resume(self.cfg.out, self.nets.decoder, self.nets.convnext, self.optimizer, self.device)
+        first, self._opt_step, history = load_resume(self.cfg.out, self.nets.decoder, self.nets.encoders, self.optimizer, self.device)
         torch.manual_seed(self.cfg.seed + first)  # pyright: ignore[reportUnknownMemberType]  # not the draws of an uninterrupted run, but fresh ones for the epochs still to run
         torch.cuda.manual_seed_all(self.cfg.seed + first)
         self._seed = self.cfg.seed + first

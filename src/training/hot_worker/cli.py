@@ -13,7 +13,7 @@ from .config import CONVNEXT_ENCODER, ENCODER, Config, parse_args
 from .data import Tiles, WindowedTiles, load_split, load_windowed
 from .hardware import system_info
 from .loss import Loss
-from .model import CONV_MAPS, FINETUNED, OUTPUT, Networks
+from .model import CONV_MAPS, FINETUNED, FINETUNED_WITH_RESNET, OUTPUT, Networks
 from .runlog import RunLog
 from .trainer import EXIT_SLOW_HOST, SlowHost, Trainer, seed_everything
 from .validate import Validator
@@ -29,7 +29,7 @@ def run(cfg: Config, log: RunLog) -> None:
     torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = True
     torch.backends.cudnn.benchmark = True
     seed_everything(cfg.seed)  # before the decoder is created: its initial weights, and the augmentation draws on the GPU
-    write_json(cfg.out / "config.json", {**asdict(cfg), "encoder": ENCODER, "output": OUTPUT, "finetuned_encoder": FINETUNED, "convnext_px": recipe.CONVNEXT_PX, "vit_input_px": recipe.VIT_INPUT_PX, "surround": recipe.SURROUND})  # the prediction code reads these from it
+    write_json(cfg.out / "config.json", {**asdict(cfg), "encoder": ENCODER, "output": OUTPUT, "finetuned_encoder": FINETUNED_WITH_RESNET if recipe.RESNET else FINETUNED, "convnext_px": recipe.CONVNEXT_PX, "vit_input_px": recipe.VIT_INPUT_PX, "surround": recipe.SURROUND, "heavy_surround": recipe.HEAVY_SURROUND, "resnet": recipe.RESNET})  # the prediction code reads these from it
     write_json(cfg.out / "system.json", system_info(cfg, device))
     train_tiles = load_windowed(cfg, recipe.TRAIN_SPLIT)  # before the encoder: a wrong dataset fails at once
     val_tiles, test_tiles = load_split(cfg, recipe.VAL_SPLIT), load_split(cfg, recipe.TEST_SPLIT)  # also before the encoder
@@ -47,9 +47,11 @@ def train(cfg: Config, log: RunLog, nets: Networks, train_tiles: WindowedTiles, 
     validator = Validator(cfg, nets, loss, log)
     trainer = Trainer(cfg, nets, loss, Augment(nets.device), validator, train_tiles, val_tiles, test_tiles, log)
     decoder, convnext = (sum(p.numel() for p in module.parameters()) for module in (nets.decoder, nets.convnext))
+    resnet = sum(p.numel() for p in nets.resnet.parameters()) if nets.resnet else 0
     log(
         f"training: {len(train_tiles)} tiles, validating on {len(val_tiles)} tiles, testing on {len(test_tiles)}, "
         f"params {decoder / 1e6:.2f}M (decoder) + {convnext / 1e6:.2f}M (conv encoder, at {recipe.ENCODER_LR_SCALE:g} x the learning rate)"
+        + (f" + {resnet / 1e6:.2f}M (ResNet, at {recipe.RESNET_LR_SCALE:g} x)" if resnet else "")
     )
     log_inputs(cfg, log, train_tiles)
     trainer.fit()

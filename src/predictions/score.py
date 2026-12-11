@@ -72,10 +72,10 @@ TILE_SCORES = pa.schema(
 
 def _pixel_counts(cell: bytes, labels: list[BaseGeometry], x: int, y: int) -> tuple[int, int, int]:
     """(tp, fp, fn) pixels of the mask against the rasterised labels, inside the scored part of the tile."""
-    predicted = unpack(cell).reshape(SIZE, SIZE)[MARGIN:-MARGIN, MARGIN:-MARGIN] >= MASK_LEVEL
+    predicted = unpack(cell).reshape(SIZE, SIZE)[MARGIN : SIZE - MARGIN, MARGIN : SIZE - MARGIN] >= MASK_LEVEL
     shapes = [shapely.transform(g, lambda c: pixels(c, x, y, SIZE)) for g in labels]
     truth = (
-        np.asarray(rasterize(shapes, out_shape=(SIZE, SIZE), dtype="uint8"), dtype=bool)[MARGIN:-MARGIN, MARGIN:-MARGIN]
+        np.asarray(rasterize(shapes, out_shape=(SIZE, SIZE), dtype="uint8"), dtype=bool)[MARGIN : SIZE - MARGIN, MARGIN : SIZE - MARGIN]
         if shapes
         else np.zeros_like(predicted)
     )
