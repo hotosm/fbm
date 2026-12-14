@@ -1,6 +1,5 @@
 from pathlib import Path
 
-import cv2
 import numpy as np
 import pytest
 from hot_worker.metrics import shared_array
@@ -46,7 +45,7 @@ def test_the_keep_rule_keeps_the_pieces_that_match() -> None:
     from hot_worker.tune import fit_keep_rule, keep_below, keep_score
 
     rng = np.random.default_rng(0)
-    pieces = []
+    pieces: list[Pieces] = []
     for _ in range(40):  # small pieces: the ones whose second feature is high match a building
         f = rng.uniform(0, 1, (6, 5))
         pieces.append(Pieces((3, 1, 2, 2.4), f, np.where(f[:, 1] > 0.5, 0.7, 0.0)))
@@ -59,16 +58,14 @@ def test_the_keep_rule_keeps_the_pieces_that_match() -> None:
     assert rule["keep_max"] > abs(rule["keep_ring"])
 
 
-@pytest.mark.parametrize("kind", ["contact", "depth", "vector", "interior-vector"])
+@pytest.mark.parametrize("kind", ["contact", "depth", "vector"])
 def test_the_sweep_runs_for_every_kind_of_watershed(kind: str, tmp_path: Path) -> None:
     labels = [label_box(40, 40, 120, 120), label_box(160, 140, 230, 220)]
-    interior, vector_x, vector_y = tile_targets(labels, TILE, 512, 1.0)
-    perimeter = cv2.morphologyEx(interior, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))  # for the kinds with a perimeter map
-    stack = {
-        "interior-vector": [interior, vector_x, vector_y],
-        "vector": [interior, perimeter, vector_x, vector_y],
-    }.get(kind, [interior, perimeter, interior])  # contact and depth: the interior again as the third map
+    targets = tile_targets(labels, TILE, 512, 2.0, 1.0)
     maps = shared_array(np.uint8, (3, WATERSHEDS[kind].outputs, 512, 512))
+    stack = (
+        list(targets) if kind == "vector" else [targets[0], targets[1], targets[0]]
+    )  # contact and depth: the interior again as the third map
     maps[:] = np.stack(stack)
     sample = Sample(maps, [(labels, TILE)] * 3, np.ones(3))
     watershed = WATERSHEDS[kind]()

@@ -18,7 +18,7 @@ from hot_worker.windows import Window
 from worker_data import TILE, StoredLabel
 
 PX = 64  # the made-up buildings are given in pixels of a 64 px tile
-MARGIN = 1.0
+RADIUS, MARGIN = 2.0, 1.0
 
 
 def lonlat(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
@@ -84,9 +84,9 @@ def test_a_window_over_a_missing_tile_cuts_the_buildings_at_its_edge() -> None:
     labels = tile_labels()
     window = Window(MISSING[0], MISSING[1] + 0.5, 1.0)  # half over the tile before the missing one, half over it
     seen = {tile: labels[tile] for tile in window.tiles() if tile in labels}
-    maps = window_targets(window, seen, 64, MARGIN)
+    maps = window_targets(window, seen, 64, RADIUS, MARGIN)
     cut = cut_segments(window, seen.keys(), 64)
     assert any(np.allclose(segment[[0, 2]], 32) for segment in cut[4:])  # the edge of the missing tile, down the middle
-    # the building that reaches into the missing tile has no outline where it is cut, in the middle of the image: its interior goes on to the cut
+    # the building that reaches into the missing tile has no outline where it is cut, in the middle of the image
     row = 118 - PX  # its middle; the window shows the tiles at 64 px, from the top of the row of tiles that has the missing one
-    assert maps[0, row, 28:32].min() == 255
+    assert maps[0, row, 28:32].min() == 255 and maps[1, row, 31] == 0

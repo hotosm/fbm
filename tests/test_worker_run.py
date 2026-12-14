@@ -7,15 +7,14 @@ import pytest
 import torch
 from hot_worker import recipe
 from hot_worker.cli import train
-from hot_worker.config import Config
+from hot_worker.config import ENCODER_DIM, Config
 from hot_worker.data import SHARP, Tiles, WindowedTiles, load_split, load_windowed
-from hot_worker.model import FUSED_DIMS, Decoder, Networks
+from hot_worker.model import Decoder, Networks
 from hot_worker.runlog import RunLog
 from hot_worker.trainer import SlowHost, Trainer, seed_everything
 from worker_data import (
     SIZE,
     TILE,
-    FakeConvNet,
     FakeVit,
     StoredLabel,
     solid,
@@ -24,7 +23,7 @@ from worker_data import (
 )
 
 EXPECTED_FILES = {
-    "dinov3_decoder_last.pt", "dinov3_decoder_best.pt", "dinov3_encoder_best.pt", "metrics.json", "loss_history.json", "resume.pt", "pq_sweep_weighted.json", "perf.jsonl",
+    "dinov3_decoder_last.pt", "dinov3_decoder_best.pt", "epoch1.pt", "epoch2.pt", "metrics.json", "loss_history.json", "resume.pt", "pq_sweep_weighted.json", "perf.jsonl",
 }  # fmt: skip
 
 
@@ -65,7 +64,7 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[MakeRun, Pat
         )  # fmt: skip
         cfg = replace(settings, **changes)
         seed_everything(0)
-        nets = Networks(cfg, torch.device("cpu"), FakeVit(cfg.grid), FakeConvNet(), Decoder(dim=FUSED_DIMS, normalise=True), compiled=False)
+        nets = Networks(cfg, torch.device("cpu"), FakeVit(cfg.grid), Decoder(dim=ENCODER_DIM), compiled=False)
         return cfg, nets, RunLog(out)
 
     return make, out
@@ -79,10 +78,8 @@ def test_a_run_writes_its_files_and_the_metrics_of_the_best_epoch(setup: tuple[M
     history = json.loads((out / "loss_history.json").read_text())
     assert len(history["train_loss"]) == len(history["val_loss"]) == 2 and all(v > 0 for v in history["train_loss"])
     metrics = json.loads((out / "metrics.json").read_text())
-    assert metrics["epoch"] in (1, 2) and metrics["panoptic"]["pq"] == max(
-        history["val_pq"]
-    )  # the best epoch is the one with the highest panoptic quality
-    assert {"interior", "vector", "loss_parts", "timing", "panoptic", "panoptic_tuned_weighted"} <= metrics.keys()
+    assert metrics["epoch"] in (1, 2) and metrics["val_loss"] == min(history["val_loss"])
+    assert {"interior", "border", "vector", "loss_parts", "timing", "panoptic", "panoptic_tuned_weighted"} <= metrics.keys()
     weighted = metrics["panoptic_tuned_weighted"]
     assert {"thresholds", "tuned_on", "checked_on"} <= weighted.keys() and {"defaults", "tuned"} <= weighted["checked_on"].keys()
     kinds = {json.loads(line)["kind"] for line in (out / "perf.jsonl").read_text().splitlines()}
@@ -111,27 +108,22 @@ def test_a_run_learns_something(setup: tuple[MakeRun, Path], monkeypatch: pytest
     assert history["train_loss"][-1] < history["train_loss"][0]
 
 
-def test_the_best_epoch_has_the_highest_panoptic_quality_and_a_run_stops_when_it_stops_improving(
-    setup: tuple[MakeRun, Path], monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_run_stops_when_the_validation_loss_stops_improving(setup: tuple[MakeRun, Path], monkeypatch: pytest.MonkeyPatch) -> None:
     from hot_worker.validate import Metrics, Validator
 
     monkeypatch.setattr(recipe, "PATIENCE", 2)
-    quality = iter([0.40, 0.55, 0.50, 0.52, 0.9])  # the highest at epoch 2, then two epochs without a new one: the 0.9 is never reached
-    losses = iter([1.0, 2.0, 0.1, 0.1, 0.1])  # the loss is lowest at epoch 3: it does not choose
+    losses = iter([1.0, 0.5, 0.6, 0.7, 0.2])  # the lowest at epoch 2, then two epochs without a new one: the 0.2 is never reached
     validate = Validator.run
 
     def run(self: Validator, tiles: Tiles) -> tuple[float, Metrics]:
-        metrics = validate(self, tiles)[1]
-        metrics["panoptic"]["pq"] = next(quality)
-        return next(losses), metrics
+        return next(losses), validate(self, tiles)[1]
 
     monkeypatch.setattr(Validator, "run", run)
     make, out = setup
     cfg, nets, log = make(epochs=5)
     train(cfg, log, nets, *splits(cfg))
-    assert json.loads((out / "loss_history.json").read_text())["val_pq"] == [0.40, 0.55, 0.50, 0.52]
-    assert json.loads((out / "metrics.json").read_text())["epoch"] == 2  # the best epoch, not the last nor the one with the lowest loss
+    assert json.loads((out / "loss_history.json").read_text())["val_loss"] == [1.0, 0.5, 0.6, 0.7]
+    assert json.loads((out / "metrics.json").read_text())["epoch"] == 2  # the best epoch, not the last
 
 
 def test_a_run_can_be_resumed_where_it_stopped(setup: tuple[MakeRun, Path]) -> None:
@@ -140,7 +132,7 @@ def test_a_run_can_be_resumed_where_it_stopped(setup: tuple[MakeRun, Path]) -> N
     train(cfg, log, nets, *splits(cfg))
     cfg, nets, log = make(epochs=2, resume=True)
     train(cfg, log, nets, *splits(cfg))
-    assert len(json.loads((out / "loss_history.json").read_text())["val_loss"]) == 2 and (out / "resume.pt").exists()
+    assert len(json.loads((out / "loss_history.json").read_text())["val_loss"]) == 2 and (out / "epoch2.pt").exists()
 
 
 def test_a_machine_that_is_too_slow_is_given_up_on(setup: tuple[MakeRun, Path]) -> None:
@@ -156,72 +148,7 @@ def test_the_weights_are_those_of_the_decoder(setup: tuple[MakeRun, Path]) -> No
     cfg, nets, log = make(epochs=1)
     train(cfg, log, nets, *splits(cfg))
     saved = torch.load(out / "dinov3_decoder_last.pt")
-    assert saved.keys() == Decoder(dim=FUSED_DIMS, normalise=True).state_dict().keys()
-    assert torch.load(out / "dinov3_encoder_best.pt").keys() == FakeConvNet().state_dict().keys()  # the ConvNeXt's, which the decoder needs
-
-
-def test_the_convnext_is_trained_with_its_share_of_the_learning_rate_and_the_vit_is_not(
-    setup: tuple[MakeRun, Path], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(recipe, "ENCODER_LR_SCALE", 0.25)
-    make, _ = setup
-    cfg, nets, log = make(epochs=1)
-    before = {k: v.clone() for k, v in nets.convnext.state_dict().items()}
-    vit_before = {k: v.clone() for k, v in nets._vit.state_dict().items()}  # pyright: ignore[reportPrivateUsage]  # the frozen one is not exposed
-    from hot_worker.augment import Augment
-    from hot_worker.loss import Loss
-    from hot_worker.validate import Validator
-
-    loss = Loss()
-    trainer = Trainer(cfg, nets, loss, Augment(nets.device, compiled=False), Validator(cfg, nets, loss, log), *splits(cfg), log)
-    decoder_group, convnext_group = trainer.optimizer.param_groups
-    assert convnext_group["lr"] == pytest.approx(0.25 * decoder_group["lr"]) and convnext_group["scale"] == 0.25
-    trainer._train_epoch(0, 0)  # pyright: ignore[reportPrivateUsage]  # the epoch loop is what is measured, without a run around it
-    assert convnext_group["lr"] == pytest.approx(0.25 * decoder_group["lr"])  # on the same schedule, after the steps too
-    assert any(not torch.equal(before[k], v) for k, v in nets.convnext.state_dict().items())
-    assert all(torch.equal(vit_before[k], v) for k, v in nets._vit.state_dict().items())  # pyright: ignore[reportPrivateUsage]
-
-
-def test_the_validation_scores_the_panoptic_quality_at_the_settings_of_the_recipe(
-    setup: tuple[MakeRun, Path], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from collections.abc import Sequence
-
-    from hot_worker.loss import Loss
-    from hot_worker.metrics import Job, PanopticPool
-    from hot_worker.validate import Validator
-
-    monkeypatch.setitem(recipe.VALIDATION_SETTINGS, "footprint_interior", 0.37)
-    scored: set[float] = set()
-    submit = PanopticPool.submit
-
-    def spy(self: PanopticPool, jobs: Sequence[Job]) -> object:
-        scored.update(job[3].thresholds()["footprint_interior"] for job in jobs)
-        return submit(self, jobs)
-
-    monkeypatch.setattr(PanopticPool, "submit", spy)
-    make, _ = setup
-    cfg, nets, log = make()
-    Validator(cfg, nets, Loss(), log).run(load_split(cfg, recipe.VAL_SPLIT))
-    assert scored == {0.37}  # not the default of the watershed
-
-
-def test_a_run_starts_from_the_decoder_it_is_given(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from hot_worker import checkpoint
-
-    published = Decoder(dim=FUSED_DIMS, normalise=True)
-    torch.save(published.state_dict(), tmp_path / "decoder.pt")
-    asked: list[tuple[str, str]] = []
-
-    def download(repo: str, name: str) -> str:
-        asked.append((repo, name))
-        return str(tmp_path / "decoder.pt")
-
-    monkeypatch.setattr(checkpoint, "hf_hub_download", download)
-    new = Decoder(dim=FUSED_DIMS, normalise=True)
-    checkpoint.load_published_decoder(new, "LundAISociety/hot-models/v1.1-b/decoder.pt", torch.device("cpu"))
-    assert asked == [("LundAISociety/hot-models", "v1.1-b/decoder.pt")]
-    assert all(torch.equal(v, published.state_dict()[k]) for k, v in new.state_dict().items())
+    assert saved.keys() == Decoder(dim=ENCODER_DIM).state_dict().keys()
 
 
 def test_the_trainer_reports_its_loss_as_a_float(setup: tuple[MakeRun, Path]) -> None:

@@ -86,15 +86,6 @@ def test_the_run_keeps_the_hardware_and_the_speed_it_trained_at(tmp_path: Path) 
     }
 
 
-def test_the_encoder_of_a_run_that_trained_it_goes_into_the_folder_and_a_run_without_one_has_none(tmp_path: Path) -> None:
-    out = made_run(tmp_path)
-    build(out, tmp_path / "v9.9-plain", LAUNCH)
-    assert not (tmp_path / "v9.9-plain" / "encoder.pt").exists()
-    (out / "dinov3_encoder_best.pt").write_bytes(b"convnext")
-    build(out, tmp_path / "v9.9-tuned", LAUNCH)
-    assert (tmp_path / "v9.9-tuned" / "encoder.pt").read_bytes() == b"convnext"
-
-
 def test_the_config_loses_the_settings_of_the_machine(tmp_path: Path) -> None:
     folder = tmp_path / "v9.9-test"
     build(made_run(tmp_path), folder, LAUNCH)
@@ -104,7 +95,7 @@ def test_the_config_loses_the_settings_of_the_machine(tmp_path: Path) -> None:
 def test_the_postprocess_names_the_tuned_settings_as_the_other_models_do() -> None:
     assert postprocess(METRICS, 256) == {
         "format": 1,
-        "third_output": "interior-vector",
+        "third_output": "vector",
         "grid_px": 256,
         "settings_used": {"FOOTPRINT_INTERIOR": 0.5, "FLOW_STEPS": 40, "MIN_INSTANCE_AREA": 30},
     }

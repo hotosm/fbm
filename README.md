@@ -23,7 +23,6 @@ model trained on them learns those mistakes, and it cannot be fairly measured ag
 | --- | --- |
 | Interactive visualization | [hot-map.heimdal.dev](https://hot-map.heimdal.dev) |
 | Dataset | [LundAISociety/hot-building-segmentation](https://huggingface.co/datasets/LundAISociety/hot-building-segmentation) on Hugging Face |
-| Golden set | [LundAISociety/golden-set](https://huggingface.co/spaces/LundAISociety/golden-set) on Hugging Face, where reviewers correct labels by hand |
 | Models | [LundAISociety/hot-models](https://huggingface.co/LundAISociety/hot-models) on Hugging Face, one folder per model |
 | Predictions | [LundAISociety/hot-building-predictions](https://huggingface.co/datasets/LundAISociety/hot-building-predictions) on Hugging Face, the strided channels of every model per tile |
 | Scores | [LundAISociety/hot-metrics](https://huggingface.co/datasets/LundAISociety/hot-metrics) on Hugging Face, the benchmarks, the schema of the metrics and every model's results |

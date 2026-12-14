@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 import torch
 from hot_worker import recipe
-from hot_worker.checkpoint import History, load_best, load_resume, save_epoch
+from hot_worker.checkpoint import History, load_resume, save_epoch
 from hot_worker.config import Config, parse_args
 from hot_worker.data import load_windowed
 from hot_worker.hardware import gpu_stats, host_stats, memory_limit
@@ -23,8 +23,7 @@ def test_the_defaults_of_the_command_line_are_those_of_the_config() -> None:
 
 def test_the_defaults_are_the_recipe_of_the_best_model() -> None:
     cfg = parse_args(["d"])
-    assert (recipe.LR_SCHEDULE, recipe.TRAIN_SPLIT) == ("cosine", "train")
-    assert 0 < recipe.ENCODER_LR_SCALE <= 1 and recipe.LEARNING_RATE <= 1e-3  # goes on from a trained decoder
+    assert (recipe.LR_SCHEDULE, recipe.LEARNING_RATE, recipe.TRAIN_SPLIT) == ("cosine", 1e-3, "train")
     assert cfg.context == "LundAISociety/hot-building-segmentation-highres"
 
 
@@ -62,33 +61,28 @@ def test_the_machine_stats_are_empty_or_numbers_on_a_cpu() -> None:
 
 
 def test_a_saved_epoch_can_be_resumed(tmp_path: Path) -> None:
-    decoder, encoder = nn.Linear(3, 2), nn.Linear(3, 4)
-    optimizer = torch.optim.Adam([*decoder.parameters(), *encoder.parameters()])
-    (decoder(torch.ones(1, 3)).sum() + encoder(torch.ones(1, 3)).sum()).backward()
+    model = nn.Linear(3, 2)
+    optimizer = torch.optim.Adam(model.parameters())
+    model(torch.ones(1, 3)).sum().backward()
     optimizer.step()  # pyright: ignore[reportUnknownMemberType]  # torch types Optimizer.step's closure as Unknown
     history = History(train_loss=[3.0], val_loss=[2.5], val_pq=[0.1], samples_per_s=[10.0])
-    save_epoch(tmp_path, 1, decoder, encoder, optimizer, history, best={"epoch": 1, "val_loss": 2.5}, step=1734)
+    save_epoch(tmp_path, 1, model, optimizer, history, best={"epoch": 1, "val_loss": 2.5}, step=1734)
     assert {p.name for p in tmp_path.iterdir()} == {
-        "dinov3_decoder_last.pt", "dinov3_decoder_best.pt", "dinov3_encoder_best.pt", "metrics.json", "loss_history.json", "resume.pt",
+        "dinov3_decoder_last.pt", "epoch1.pt", "dinov3_decoder_best.pt", "metrics.json", "loss_history.json", "resume.pt",
     }  # fmt: skip
 
-    fresh_decoder, fresh_encoder = nn.Linear(3, 2), nn.Linear(3, 4)
-    fresh = torch.optim.Adam([*fresh_decoder.parameters(), *fresh_encoder.parameters()])
-    epoch, step, restored = load_resume(tmp_path, fresh_decoder, fresh_encoder, fresh, torch.device("cpu"))
+    fresh = nn.Linear(3, 2)
+    epoch, step, restored = load_resume(tmp_path, fresh, torch.optim.Adam(fresh.parameters()), torch.device("cpu"))
     assert epoch == 1 and step == 1734 and restored == history
-    assert all(torch.equal(a, b) for a, b in zip(decoder.parameters(), fresh_decoder.parameters(), strict=True))
-    assert all(torch.equal(a, b) for a, b in zip(encoder.parameters(), fresh_encoder.parameters(), strict=True))
-    other_decoder, other_encoder = nn.Linear(3, 2), nn.Linear(3, 4)
-    load_best(tmp_path, other_decoder, other_encoder, torch.device("cpu"))  # the best epoch's pair
-    assert torch.equal(other_encoder.weight, encoder.weight) and torch.equal(other_decoder.weight, decoder.weight)
+    assert all(torch.equal(a, b) for a, b in zip(model.parameters(), fresh.parameters(), strict=True))
 
 
 def test_an_epoch_that_is_not_the_best_leaves_the_best_files_alone(tmp_path: Path) -> None:
-    decoder, encoder = nn.Linear(3, 2), nn.Linear(3, 4)
-    optimizer = torch.optim.Adam([*decoder.parameters(), *encoder.parameters()])
-    save_epoch(tmp_path, 2, decoder, encoder, optimizer, History(), best=None, step=0)
-    assert not (tmp_path / "dinov3_decoder_best.pt").exists() and not (tmp_path / "dinov3_encoder_best.pt").exists()
-    assert not (tmp_path / "metrics.json").exists() and (tmp_path / "resume.pt").exists()
+    model = nn.Linear(3, 2)
+    optimizer = torch.optim.Adam(model.parameters())
+    save_epoch(tmp_path, 2, model, optimizer, History(), best=None, step=0)
+    assert not (tmp_path / "dinov3_decoder_best.pt").exists() and not (tmp_path / "metrics.json").exists()
+    assert (tmp_path / "epoch2.pt").exists() and (tmp_path / "resume.pt").exists()
 
 
 def test_a_loss_history_from_before_the_schedule_is_read(tmp_path: Path) -> None:

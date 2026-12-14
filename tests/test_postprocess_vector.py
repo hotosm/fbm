@@ -25,20 +25,6 @@ def test_vectors_split_two_touching_buildings() -> None:
     assert (instances[interior == 0] == 0).all()
 
 
-def test_without_a_perimeter_map_the_buildings_are_the_interior() -> None:
-    interior, _, vectors = two_touching_discs()
-    instances = instance_map(interior, None, vectors)
-    assert instances.max() == 2 and instances[48, 28] != instances[48, 68]
-    assert ((instances > 0) == (interior > DEFAULT.footprint_interior)).all()  # the building domain is the interior alone
-
-
-def test_without_a_perimeter_map_the_perimeter_feature_is_zero() -> None:
-    interior, _, vectors = two_touching_discs()
-    instances = instance_map(interior, None, vectors)
-    features = piece_features(instances, interior, None, vectors * 2 - 1, np.array([1, 2]))
-    assert (features[:, KEEP_FEATURES.index("perimeter")] == 0).all() and (features[:, KEEP_FEATURES.index("max")] == 1).all()
-
-
 def test_no_buildings_give_an_empty_map() -> None:
     empty = np.zeros((64, 64), np.float32)
     assert not instance_map(empty, empty, np.zeros((2, 64, 64), np.float32)).any()
