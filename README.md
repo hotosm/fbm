@@ -41,7 +41,6 @@ model trained on them learns those mistakes, and it cannot be fairly measured ag
 | `src/finetune` | the fine-tuning benchmark (`finetune-benchmark`): fine-tunes a published decoder on N labels of each test project and scores it on the rest of the project, against N = 0 |
 | `src/inference` | the postprocessing that turns model output into building instances, shared by training and predictions |
 | `scripts` | the ONNX export of the model that `generate-predictions image` runs |
-| `create-golden-set` | the editor for the golden set, a validation set whose labels a human corrected |
 
 The web app behind the visualization is in the hot-map project.
 

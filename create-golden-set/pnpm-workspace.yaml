@@ -1,3 +1,0 @@
-# unrs-resolver only has a postinstall fallback; its prebuilt binary ships as an optional dependency, so the script stays blocked
-allowBuilds:
-  unrs-resolver: false
