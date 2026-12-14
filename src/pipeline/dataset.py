@@ -24,4 +24,3 @@ def rasterise(geoms: Iterable[BaseGeometry | None], shape: tuple[int, int], tran
     if not geoms:
         return np.zeros(shape, dtype=bool)
     return np.asarray(rasterize(geoms, out_shape=shape, transform=transform), dtype=bool)
-

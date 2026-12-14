@@ -85,7 +85,9 @@ def test_a_geometry_is_moved_into_the_pixels_of_the_window() -> None:
     tile = box(tile_lon(10), tile_lat(21), tile_lon(11), tile_lat(20))  # the tile (10, 20) in lon/lat
     pixels = geometry_to_pixels(tile, tile_window((10, 20)), SIZE)
     assert np.allclose(pixels.bounds, (0, 0, SIZE, SIZE), atol=1e-6)
-    shifted = geometry_to_pixels(tile, Window(10.75, 20.5, 1.0), SIZE)  # the window is 1/4 tile to the right: the tile moves 1/4 of the image left
+    shifted = geometry_to_pixels(
+        tile, Window(10.75, 20.5, 1.0), SIZE
+    )  # the window is 1/4 tile to the right: the tile moves 1/4 of the image left
     assert np.allclose(shifted.bounds, (-SIZE / 4, 0, 3 * SIZE / 4, SIZE), atol=1e-6)
 
 

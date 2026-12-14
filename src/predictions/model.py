@@ -14,7 +14,7 @@ Add a model by subclassing `PredictionModel` in `predictions/models/`, filling i
 
 import argparse
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import ClassVar, NamedTuple, Self
 
 import numpy as np
@@ -59,7 +59,7 @@ class Instances(NamedTuple):
 class PredictionModel(ABC):
     key: ClassVar[str]  # the name on the command line
     channels: tuple[str, ...]  # the channels it stores, a subset of format.CHANNELS, in the order `predict` and `instances` use
-    channel_names: dict[
+    channel_names: Mapping[
         str, str
     ] = {}  # what the viewer calls a channel that holds something else than its slot is named for ({"contact": "vector pull"})
     grid: ClassVar[int] = SIZE  # px per side of a tile at which `instances` finds the buildings

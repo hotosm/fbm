@@ -80,9 +80,7 @@ def shift_project(tiles: Mapping[Key, Sequence[Piece]], shift_px: tuple[float, f
     return out
 
 
-def _surfaces(
-    om: NDArray[np.bool_], pm: NDArray[np.bool_], k: int
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+def _surfaces(om: NDArray[np.bool_], pm: NDArray[np.bool_], k: int) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Overlap and union, in pixels, of the predictions `pm` with the labels `om` (padded by k px) moved by every shift of up to k px,
     at [dy + k, dx + k] for the labels moved dx px right and dy px down."""
     h, w = pm.shape
@@ -102,7 +100,11 @@ def measure(tiles: Iterable[Tile], predictions: PredictionSet, k: int = SEARCH_P
         if not tile.buildings:
             continue
         meta = tile.meta
-        om = rasterise([b.geometry for b in tile.buildings], (meta.height + 2 * k, meta.width + 2 * k), meta.transform @ rasterio.Affine.translation(-k, -k))
+        om = rasterise(
+            [b.geometry for b in tile.buildings],
+            (meta.height + 2 * k, meta.width + 2 * k),
+            meta.transform @ rasterio.Affine.translation(-k, -k),
+        )
         o, u = _surfaces(om, predictions.mask(meta), k)
         overlap += o
         union += u
@@ -127,7 +129,9 @@ def main() -> None:
         for name in MEASURE_SETS:
             surface = measure(tiles, PredictionSet(name, revision="main"))
             east, north = best_shift(surface)
-            print(f"  {name:20} best shift east {east:+d} px, north {north:+d} px: IoU {surface[k, k]:.3f} -> {surface[k - north, k + east]:.3f}")
+            print(
+                f"  {name:20} best shift east {east:+d} px, north {north:+d} px: IoU {surface[k, k]:.3f} -> {surface[k - north, k + east]:.3f}"
+            )
 
 
 if __name__ == "__main__":

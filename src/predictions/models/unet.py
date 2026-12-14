@@ -61,9 +61,7 @@ class UNet(PredictionModel):
         )
         net = _unet()
         state = torch.load(hf_hub_download(self.repo, "best.pth", revision=self.revision), map_location="cpu", weights_only=False)
-        net.load_state_dict(
-            state["model"] if "model" in state else state
-        )  # the file is a plain state dict, though the model card says otherwise
+        net.load_state_dict(state.get("model", state))  # the file is a plain state dict, though the model card says otherwise
         self.net = net.to(self.device).eval()
         self.mean = torch.tensor([0.485, 0.456, 0.406], device=self.device).view(1, 3, 1, 1)
         self.std = torch.tensor([0.229, 0.224, 0.225], device=self.device).view(1, 3, 1, 1)

@@ -32,5 +32,7 @@ def load_project_weights(cfg: "Config") -> dict[int, Weights]:
             return {}
     projects = json.loads(path.read_text())["projects"]
     if not any("weight" in p for p in projects.values()):
-        warnings.warn(f"the manifest of {cfg.dataset} has no project weights (a version before v1.0): every project counts in full", stacklevel=2)
+        warnings.warn(
+            f"the manifest of {cfg.dataset} has no project weights (a version before v1.0): every project counts in full", stacklevel=2
+        )
     return {int(project): (p["weight"], p["weight"], p["weight"]) for project, p in projects.items() if p.get("weight", 1.0) != 1.0}

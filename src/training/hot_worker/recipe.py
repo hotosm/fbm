@@ -33,7 +33,13 @@ TRAIN_SPLIT = "train"
 # the splits: the epoch with the lowest loss on VAL_SPLIT is the best one, and TEST_SPLIT is scored once with it, at the end
 VAL_SPLIT = "validation"
 TEST_SPLIT = "test"
-PATIENCE = 3  # epochs without a new lowest loss on VAL_SPLIT after which the run stops; the best epoch is kept, whatever the training loss does
+PATIENCE = (
+    3  # epochs without a new lowest loss on VAL_SPLIT after which the run stops; the best epoch is kept, whatever the training loss does
+)
 
-assert DECODER_HIDDEN >= 32 and DECODER_HIDDEN % 32 == 0 and DECODER_FINE in (1, 2, 4), "the trunk is a multiple of 32 channels and fine 1, 2 or 4"
-assert LR_SCHEDULE in ("constant", "cosine") and WARMUP_STEPS >= 0 and 0 <= MIN_LR <= LEARNING_RATE and WEIGHT_DECAY >= 0 and GRAD_ACCUM >= 1, "see the comments"
+assert DECODER_HIDDEN >= 32 and DECODER_HIDDEN % 32 == 0 and DECODER_FINE in (1, 2, 4), (
+    "the trunk is a multiple of 32 channels and fine 1, 2 or 4"
+)
+assert (
+    LR_SCHEDULE in ("constant", "cosine") and WARMUP_STEPS >= 0 and 0 <= MIN_LR <= LEARNING_RATE and WEIGHT_DECAY >= 0 and GRAD_ACCUM >= 1
+), "see the comments"

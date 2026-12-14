@@ -34,7 +34,9 @@ from pipeline.tile import SIZE, Z
 from predictions import regular
 
 ROOT = Path(__file__).resolve().parents[2]
-MODEL = ROOT.parent / "hot-models" / "v0.4.1-lr-wide" / "onnx" / "model_fp32.onnx"  # a clone of hot-models next to this one, where export_web_onnx.py writes it
+MODEL = (
+    ROOT.parent / "hot-models" / "v0.4.1-lr-wide" / "onnx" / "model_fp32.onnx"
+)  # a clone of hot-models next to this one, where export_web_onnx.py writes it
 CHIP = SIZE
 Z19_M = 2 * math.pi * 6378137 / (CHIP * 2**Z)  # metres per pixel of a zoom 19 tile at the equator; times cos(latitude) elsewhere
 
@@ -54,7 +56,9 @@ def read(path: Path) -> tuple[NDArray[np.uint8], rasterio.Affine | None, CRS | N
 
 def ground_gsd(transform: rasterio.Affine, crs: CRS, w: int, h: int) -> tuple[float, float]:
     """Metres per pixel on the ground at the image's centre, and its latitude."""
-    (lon0, lon1), (lat0, lat1) = warp_points(crs, "EPSG:4326", *zip(transform * (w / 2, h / 2), transform * (w / 2 + 1, h / 2), strict=True))
+    (lon0, lon1), (lat0, lat1) = warp_points(
+        crs, "EPSG:4326", *zip(transform * (w / 2, h / 2), transform * (w / 2 + 1, h / 2), strict=True)
+    )
     return 6378137 * math.hypot(math.radians(lon1 - lon0) * math.cos(math.radians(lat0)), math.radians(lat1 - lat0)), lat0
 
 
@@ -90,14 +94,20 @@ def buildings(maps: NDArray[np.uint8]) -> list[tuple[BaseGeometry, float]]:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="generate-predictions image", description="The buildings in an RGB image (png/jpg, or a GeoTIFF) as GeoJSON")
+    parser = argparse.ArgumentParser(
+        prog="generate-predictions image", description="The buildings in an RGB image (png/jpg, or a GeoTIFF) as GeoJSON"
+    )
     parser.add_argument("image", type=Path)
     parser.add_argument("--out", type=Path, default=None, help="GeoJSON (default: <image>.geojson)")
-    parser.add_argument("--gsd", type=float, default=None, help="metres per pixel of a png/jpg, to resample it to what the model was trained on")
+    parser.add_argument(
+        "--gsd", type=float, default=None, help="metres per pixel of a png/jpg, to resample it to what the model was trained on"
+    )
     args = parser.parse_args(argv)
     if not MODEL.exists():
-        raise SystemExit(f"no model at {MODEL}: export one with\n  uv run --with torch --with transformers --with onnx --with onnxscript "
-                         f"--with onnxconverter-common python scripts/export_web_onnx.py v0.4.1-lr-wide {MODEL.parent.parent}")
+        raise SystemExit(
+            f"no model at {MODEL}: export one with\n  uv run --with torch --with transformers --with onnx --with onnxscript "
+            f"--with onnxconverter-common python scripts/export_web_onnx.py v0.4.1-lr-wide {MODEL.parent.parent}"
+        )
 
     rgb, transform, crs = read(args.image)
     h, w, _ = rgb.shape
@@ -113,7 +123,10 @@ def main(argv: list[str] | None = None) -> None:
         scale = 1.0
     if scale != 1.0:
         rgb = np.asarray(Image.fromarray(rgb).resize((round(w * scale), round(h * scale)), Image.Resampling.LANCZOS))
-    print(f"{args.image.name}: {w}x{h} px" + (f", {gsd:.3f} m/px, resampled x{scale:.2f} to {rgb.shape[1]}x{rgb.shape[0]}" if scale != 1.0 else ""))
+    print(
+        f"{args.image.name}: {w}x{h} px"
+        + (f", {gsd:.3f} m/px, resampled x{scale:.2f} to {rgb.shape[1]}x{rgb.shape[0]}" if scale != 1.0 else "")
+    )
 
     t = time.perf_counter()
     session = ort.InferenceSession(str(MODEL), providers=["CPUExecutionProvider"])
@@ -135,4 +148,3 @@ def main(argv: list[str] | None = None) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps({"type": "FeatureCollection", "features": features}))
     print(f"-> {out}" + ("" if a is not None else " (pixel coordinates)"))
-

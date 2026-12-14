@@ -43,17 +43,19 @@ def train(cfg: Config, log: RunLog, nets: Networks, train_tiles: WindowedTiles, 
     validator = Validator(cfg, nets, loss, log)
     trainer = Trainer(cfg, nets, loss, Augment(nets.device), validator, train_tiles, val_tiles, test_tiles, log)
     parameters = sum(p.numel() for p in nets.decoder.parameters())
-    log(f"training: {len(train_tiles)} tiles, validating on {len(val_tiles)} tiles, testing on {len(test_tiles)}, params {parameters / 1e6:.2f}M")
+    log(
+        f"training: {len(train_tiles)} tiles, validating on {len(val_tiles)} tiles, testing on {len(test_tiles)}, params {parameters / 1e6:.2f}M"
+    )
     log_inputs(cfg, log, train_tiles)
     trainer.fit()
     try:
         trainer.tune_best()
-    except Exception:  # the trained weights are worth more than the sweep
+    except Exception:  # noqa: BLE001  # the trained weights are worth more than the sweep
         traceback.print_exc()
         log("tune_best failed, continuing")
     try:
         trainer.test_best()
-    except Exception:
+    except Exception:  # noqa: BLE001  # as for the sweep
         traceback.print_exc()
         log("test_best failed, continuing")
 
@@ -85,6 +87,6 @@ def main() -> None:
     except SlowHost as error:
         log(error)
         sys.exit(EXIT_SLOW_HOST)
-    except BaseException:  # any failure, ^C included: keep whatever was trained before it
+    except BaseException:  # noqa: BLE001  # any failure, ^C included: keep whatever was trained before it
         traceback.print_exc()
         sys.exit(1)

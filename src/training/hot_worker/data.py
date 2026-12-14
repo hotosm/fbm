@@ -143,7 +143,9 @@ class Context:
 class Sample(NamedTuple):
     image: NDArray[np.uint8]  # (S, S, 3)
     targets: NDArray[np.uint8]  # (4, S, S)
-    valid: NDArray[np.float32]  # (3, S, S), each pixel's share of the interior, border and vector loss: 1 where the window sees a tile, 0 elsewhere
+    valid: NDArray[
+        np.float32
+    ]  # (3, S, S), each pixel's share of the interior, border and vector loss: 1 where the window sees a tile, 0 elsewhere
     weights: NDArray[np.float32]  # (3,) the project's loss weights
     sharp: bool  # whether the image is from the context
 

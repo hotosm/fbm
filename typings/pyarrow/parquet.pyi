@@ -30,7 +30,15 @@ class FileMetaData:
     def row_group(self, i: int) -> RowGroupMetaData: ...
 
 class ParquetFile:
-    def __init__(self, source: Source, *, metadata: FileMetaData | None = None, memory_map: bool = False, buffer_size: int = 0, pre_buffer: bool = True) -> None: ...
+    def __init__(
+        self,
+        source: Source,
+        *,
+        metadata: FileMetaData | None = None,
+        memory_map: bool = False,
+        buffer_size: int = 0,
+        pre_buffer: bool = True,
+    ) -> None: ...
     @property
     def metadata(self) -> FileMetaData: ...
     @property
@@ -38,7 +46,9 @@ class ParquetFile:
     @property
     def schema_arrow(self) -> Schema: ...
     def read(self, columns: Sequence[str] | None = None, use_threads: bool = True, use_pandas_metadata: bool = False) -> Table: ...
-    def read_row_group(self, i: int, columns: Sequence[str] | None = None, use_threads: bool = True, use_pandas_metadata: bool = False) -> Table: ...
+    def read_row_group(
+        self, i: int, columns: Sequence[str] | None = None, use_threads: bool = True, use_pandas_metadata: bool = False
+    ) -> Table: ...
 
 class ParquetWriter:
     def __init__(

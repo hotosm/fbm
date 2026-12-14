@@ -77,4 +77,3 @@ def load_resume(
     decoder.load_state_dict(state["dec"])
     optimizer.load_state_dict(state["opt"])
     return state["epoch"], state["step"], History.read(out / "loss_history.json")
-

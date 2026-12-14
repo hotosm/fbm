@@ -76,8 +76,6 @@ class Detector(Protocol):
     def __call__(self, tile: AuditTile) -> list[Issue]: ...
 
 
-
-
 # ---------------------------------------------------------------- loading
 
 
@@ -150,10 +148,6 @@ class Predictions:
             if not g.is_empty:
                 out.append(Shape(g, bool(self._clipped[i]), float(self._score[i])))
         return out
-
-
-
-
 
 
 def project_rows(ds: Dataset, project: int) -> list[int]:
@@ -230,5 +224,3 @@ def border_factor(area: BaseGeometry) -> float:
     near = BORDER_FLOOR + (1.0 - BORDER_FLOOR) * clamp(distance / 12.0)
     sliver = 1.0 if distance > 0.5 else SLIVER_FLOOR + (1.0 - SLIVER_FLOOR) * clamp(area.area / SLIVER_AREA)
     return near * sliver
-
-

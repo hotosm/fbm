@@ -44,7 +44,10 @@ class Config:
     seed: int = option(0, "the weights, the shuffling and the augmentation draws; the GPU kernels are still not deterministic")
     epochs: int = option(15, "epochs")
     batch_size: int = option(32, "samples per step")
-    img_size: int = option(256, "px; the size of the image, the decoder's output and the targets (and of what the ViT sees, unless --vit-size). 256 is the native tile")
+    img_size: int = option(
+        256,
+        "px; the size of the image, the decoder's output and the targets (and of what the ViT sees, unless --vit-size). 256 is the native tile",
+    )
     vit_size: int = option(0, "px the ViT sees (a multiple of 16), the image resized from --img-size; 0 = --img-size")
     context: str | None = option(
         "LundAISociety/hot-building-segmentation-highres",
@@ -109,9 +112,13 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
         if hint is bool:
             parser.add_argument(flag, dest=f.name, action=argparse.BooleanOptionalAction, default=f.default, help=text)
         else:
-            kind: Callable[[str], object] = next(t for t in (*get_args(hint), hint) if t is not type(None))  # `Path | None` is read as a Path
+            kind: Callable[[str], object] = next(
+                t for t in (*get_args(hint), hint) if t is not type(None)
+            )  # `Path | None` is read as a Path
             if kind not in (str, int, float, Path):
-                raise TypeError(f"Config.{f.name}: --{f.name.replace('_', '-')} has the type {hint}, which argparse cannot read from a string")
+                raise TypeError(
+                    f"Config.{f.name}: --{f.name.replace('_', '-')} has the type {hint}, which argparse cannot read from a string"
+                )
             if type(None) in get_args(hint):
                 kind = _or_none(kind)
             parser.add_argument(flag, dest=f.name, type=kind, default=f.default, help=text)

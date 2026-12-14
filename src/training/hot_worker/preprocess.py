@@ -37,7 +37,6 @@ Z = 19  # z19 slippy-map tiles, as in pipeline.tile
 EPS_PX = 1e-3  # a ring segment within this of a cut segment is the cut, not an outline
 
 
-
 class Label(TypedDict):
     """A row of the `labels` column."""
 
@@ -279,7 +278,9 @@ def window_targets(
     return rasterise(rings, cut_segments(window, labels.keys(), size), size, border_radius, interior_margin)
 
 
-def tile_targets(labels: Sequence[Label] | None, tile_xy: TileXY, size: int, border_radius: float, interior_margin: float) -> NDArray[np.uint8]:
+def tile_targets(
+    labels: Sequence[Label] | None, tile_xy: TileXY, size: int, border_radius: float, interior_margin: float
+) -> NDArray[np.uint8]:
     """The target maps of a tile as it is stored: (4, size, size) uint8, interior, border and the two vector maps, as 0..255."""
     return rasterise(rings_of(pixel_polygons(labels, tile_xy, size)), image_edge(size), size, border_radius, interior_margin)
 

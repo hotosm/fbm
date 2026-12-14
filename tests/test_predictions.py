@@ -275,7 +275,9 @@ def test_every_registered_model_declares_valid_channels_and_a_grid() -> None:
     assert {"by-dataset", "unet"} <= set(REGISTRY)
     for cls in REGISTRY.values():
         assert cls.grid >= SIZE and cls.simplify_px >= 0
-        for channels in [w.channels for w in WATERSHEDS.values()] if cls is ByDataset else [cls.channels]:  # a by-dataset model stores what its watershed's decoder predicts
+        for channels in (
+            [w.channels for w in WATERSHEDS.values()] if cls is ByDataset else [cls.channels]
+        ):  # a by-dataset model stores what its watershed's decoder predicts
             assert channels and set(channels) <= set(CHANNELS)
 
 
@@ -286,7 +288,9 @@ def test_a_watershed_stores_every_map_of_its_decoder_and_a_vector_as_two_channel
     maps = np.random.default_rng(0).random((2, 4, 512, 512)).astype(np.float32)
     vector = WATERSHEDS["vector"].from_pairs([])
     stored = vector.stored(maps)
-    assert stored.shape == (2, 4, SIZE, SIZE) and np.allclose(stored[:, 0], maps[:, 0].reshape(2, SIZE, 2, SIZE, 2).mean(axis=(2, 4)), atol=1e-6)
+    assert stored.shape == (2, 4, SIZE, SIZE) and np.allclose(
+        stored[:, 0], maps[:, 0].reshape(2, SIZE, 2, SIZE, 2).mean(axis=(2, 4)), atol=1e-6
+    )
     assert np.allclose(stored[:, 1], maps[:, 1].reshape(2, SIZE, 2, SIZE, 2).max(axis=(2, 4)))  # thin lines keep their peak
     decoded = vector.decoded(stored[0], 2 * SIZE)
     assert decoded.dtype == np.uint8 and decoded.shape == (4, 2 * SIZE, 2 * SIZE)
@@ -303,13 +307,21 @@ def test_the_weights_of_a_trained_convnext_are_next_to_the_decoders(tmp_path: Pa
 
     monkeypatch.setattr(by_dataset, "hf_hub_download", download)
     hub = Weights(tmp_path / "snapshot" / "v1.1-c" / "decoder.pt", "LundAISociety/hot-models", "abc123", "v1.1-c")
-    assert encoder_file(hub) == tmp_path / "v1.1-c/encoder.pt" and asked == [("LundAISociety/hot-models", "v1.1-c/encoder.pt", "abc123")]  # the commit of the decoder
+    assert encoder_file(hub) == tmp_path / "v1.1-c/encoder.pt" and asked == [
+        ("LundAISociety/hot-models", "v1.1-c/encoder.pt", "abc123")
+    ]  # the commit of the decoder
 
 
 def test_the_card_the_training_writes_names_both_encoders_and_the_watershed_without_the_perimeter() -> None:
-    card: dict[str, Json] = {"encoder": ENCODER, "output": OUTPUT, "finetuned_encoder": FINETUNED}  # what the worker writes into config.json
+    card: dict[str, Json] = {
+        "encoder": ENCODER,
+        "output": OUTPUT,
+        "finetuned_encoder": FINETUNED,
+    }  # what the worker writes into config.json
     assert kind_of(output_text(card)) == "interior-vector" and WATERSHEDS["interior-vector"].outputs == OUTPUTS
-    assert kind_of("") == "vector" and kind_of("3 channels at 512 px: interior seeds, building perimeter, contact dams (sigmoid)") == "contact"
+    assert (
+        kind_of("") == "vector" and kind_of("3 channels at 512 px: interior seeds, building perimeter, contact dams (sigmoid)") == "contact"
+    )
     spec = encoder_of(card)
     assert spec.pair is not None and tuple(e.repo for e in spec.pair) == ENCODERS
     assert spec.dim == STAGE_DIMS[0]  # the first map the decoder takes, which ByDataset checks against the weights
@@ -442,7 +454,9 @@ def test_a_strided_run_of_a_model_that_looks_at_one_pixel_at_a_time_stores_the_t
     table = pq.read_table(report.channels_file)
     images = np.concatenate([b.images for b in TileStream(dataset).batches([(0, 7)], 7)])
     expected = to_levels(Squares().predict(images).channels["mask"]).reshape(7, -1)
-    for cell, own in zip(table["mask"].to_pylist(), expected, strict=True):  # tiles with gaps around them are blended from windows with filled pixels, which weigh nothing
+    for cell, own in zip(
+        table["mask"].to_pylist(), expected, strict=True
+    ):  # tiles with gaps around them are blended from windows with filled pixels, which weigh nothing
         assert np.abs(unpack(cell).astype(int) - own.astype(int)).max() <= 1
     raw_meta = pq.read_schema(report.channels_file).metadata
     assert raw_meta is not None and raw_meta[b"stride"] == str(STRIDE).encode()

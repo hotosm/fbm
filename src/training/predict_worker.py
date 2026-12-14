@@ -40,7 +40,9 @@ def main() -> None:
     out = Path(sys.argv[1])
     config = json.loads((out / "config.json").read_text())
     metrics: dict[str, dict[str, dict[str, float]]] = json.loads((out / "metrics.json").read_text())
-    thresholds = (metrics.get(SETTINGS) or metrics.get(FALLBACK) or {}).get("thresholds", {})  # a run without a sweep predicts with the model's defaults
+    thresholds = (metrics.get(SETTINGS) or metrics.get(FALLBACK) or {}).get(
+        "thresholds", {}
+    )  # a run without a sweep predicts with the model's defaults
     importlib.import_module("predictions.models")  # registers the models
     from predictions.model import REGISTRY
 
@@ -54,8 +56,13 @@ def main() -> None:
         dataset = open_dataset(source)
         stream = StridedStream(dataset, model)
         report = run(model, stream, out, "strided", source, BATCH, int(config["procs"]), config["device"] or None, pool)
-    shutil.rmtree(out / ".work", ignore_errors=True)  # the finished parts, which the two files now hold; they would be copied off the pod too
-    print(f"strided predictions: {report.tiles} tiles, {report.polygons} polygons, {report.seconds / 60:.1f} min -> {report.channels_file.parent}", flush=True)
+    shutil.rmtree(
+        out / ".work", ignore_errors=True
+    )  # the finished parts, which the two files now hold; they would be copied off the pod too
+    print(
+        f"strided predictions: {report.tiles} tiles, {report.polygons} polygons, {report.seconds / 60:.1f} min -> {report.channels_file.parent}",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

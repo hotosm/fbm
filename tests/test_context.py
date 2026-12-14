@@ -174,7 +174,11 @@ def dataset_with_two_projects(tmp_path: Path) -> Dataset:
     """Project 1 has drone imagery (z21 at 0.075 m/px), project 2 is no sharper than the tiles (0.3 m/px)."""
     from pipeline.layout import open_dataset
 
-    rows: list[tuple[int, int, int, bytes, list[StoredLabel]]] = [(1, 10, 20, solid((9, 9, 9)), []), (1, 11, 20, solid((9, 9, 9)), []), (2, 30, 40, solid((9, 9, 9)), [])]
+    rows: list[tuple[int, int, int, bytes, list[StoredLabel]]] = [
+        (1, 10, 20, solid((9, 9, 9)), []),
+        (1, 11, 20, solid((9, 9, 9)), []),
+        (2, 30, 40, solid((9, 9, 9)), []),
+    ]
     write_tiles(tmp_path / "ds", "train", rows)
     manifest = {
         "format": 2,
@@ -203,7 +207,9 @@ def dataset_with_two_projects(tmp_path: Path) -> Dataset:
     return open_dataset(str(tmp_path / "ds"))
 
 
-def test_a_run_writes_one_file_per_project_with_sharper_imagery_and_goes_on_where_it_stopped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_run_writes_one_file_per_project_with_sharper_imagery_and_goes_on_where_it_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
 
     def native_resolution(cog: str) -> float:
         return 0.15 if cog.endswith("a/0/b.tif") else 0.3  # 0.3 m/px at z19: the second is as sharp as the tile

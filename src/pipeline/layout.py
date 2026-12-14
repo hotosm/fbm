@@ -49,7 +49,6 @@ PAGE_BYTES = 256 * 1024  # a data page holds about fifteen tiles, so one tile is
 CLIP_TOLERANCE = 1e-9  # degrees; the source cut buildings to the tile exactly, give or take float noise
 
 
-
 # ---------------------------------------------------------------- types of what is stored
 
 
@@ -226,7 +225,15 @@ def build_table(rows: Sequence[TileInput]) -> pa.Table:
 
 
 def project_entry(name: str, country: str, organisation: str, imagery_url: str, weight: float = 1.0) -> ProjectEntry:
-    return {"name": name.strip(), "country": country, "organisation": organisation, "imagery_url": imagery_url, "tiles": 0, "bbox": None, "weight": weight}
+    return {
+        "name": name.strip(),
+        "country": country,
+        "organisation": organisation,
+        "imagery_url": imagery_url,
+        "tiles": 0,
+        "bbox": None,
+        "weight": weight,
+    }
 
 
 def add_tile_to_project(project: ProjectEntry, x: int, y: int) -> None:
@@ -271,7 +278,15 @@ def write_manifest(
         for path in sorted((out / "tiles").glob(f"{split}-*.parquet")):
             keys = pq.read_table(path, columns=list(KEY))
             rows = [keys.slice(i, 1).to_pylist()[0] for i in (0, len(keys) - 1)]
-            files.append({"path": f"tiles/{path.name}", "split": split, "rows": len(keys), "first": [rows[0][k] for k in KEY], "last": [rows[1][k] for k in KEY]})
+            files.append(
+                {
+                    "path": f"tiles/{path.name}",
+                    "split": split,
+                    "rows": len(keys),
+                    "first": [rows[0][k] for k in KEY],
+                    "last": [rows[1][k] for k in KEY],
+                }
+            )
     dataset: DatasetInfo = {
         "version": version,
         "label": label,
@@ -293,7 +308,14 @@ def write_manifest(
 
 
 def write_version(
-    tables: Mapping[str, pa.Table], projects: Mapping[int, ProjectEntry], out: Path, *, version: float, label: str, repo: str, commit: str | None = None,
+    tables: Mapping[str, pa.Table],
+    projects: Mapping[int, ProjectEntry],
+    out: Path,
+    *,
+    version: float,
+    label: str,
+    repo: str,
+    commit: str | None = None,
     derived_from: DerivedFrom | None = None,
 ) -> Manifest:
     """Write the tables of each split (sorted by tile key) as tile files of at most PART_ROWS rows, plus a manifest, in `out`."""

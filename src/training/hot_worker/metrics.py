@@ -18,9 +18,10 @@ import rasterio.features
 import shapely
 import torch
 from numpy.typing import NDArray
-from postprocess_vector import instance_map, piece_features
 from shapely.strtree import STRtree
 from torch import Tensor
+
+from postprocess_vector import instance_map, piece_features
 
 from .preprocess import Label, TileXY, pixel_polygons
 from .watershed import Flowing, Watershed
@@ -118,7 +119,9 @@ def inside(instances: NDArray[np.int32], margin: int) -> NDArray[np.int32]:
     return instances[margin : instances.shape[0] - margin, margin : instances.shape[1] - margin] if margin else instances
 
 
-def match_buildings(maps: NDArray[np.float32], labels: Sequence[Label], tile_xy: TileXY, watershed: Watershed, margin: int = 0) -> TileCounts:
+def match_buildings(
+    maps: NDArray[np.float32], labels: Sequence[Label], tile_xy: TileXY, watershed: Watershed, margin: int = 0
+) -> TileCounts:
     """Instances from the predicted maps (4, S, S) in [0, 1], matched one to one with the labelled buildings at IoU > 0.5. With a `margin`, the maps are
     the tile with that many px of its neighbours around it, and the buildings are found on all of it and cut to the tile."""
     _, ious, wanted = matched_instances(inside(watershed.instances(maps), margin), labels, tile_xy)
@@ -135,7 +138,9 @@ class Pieces(NamedTuple):
     ious: NDArray[np.float64]  # (small instances,)
 
 
-def tile_pieces(maps: NDArray[np.float32], labels: Sequence[Label], tile_xy: TileXY, watershed: Flowing, below: int, margin: int = 0) -> Pieces:
+def tile_pieces(
+    maps: NDArray[np.float32], labels: Sequence[Label], tile_xy: TileXY, watershed: Flowing, below: int, margin: int = 0
+) -> Pieces:
     """The instances of `watershed` (with the keep rule off) split at `below` px, for fitting the keep rule. With a `margin` (see `match_buildings`) the matches
     are of the buildings cut to the tile, and a building's size and features are those of the whole building."""
     instances = instance_map(maps[0], maps[1], maps[2:4], replace(watershed.flow, keep_max_area=0))

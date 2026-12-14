@@ -83,7 +83,9 @@ def fetch_url(url: str) -> bytes | None:
     """GET `url`, tried ATTEMPTS times with waits in between; None when the server says there is no tile."""
     for attempt in range(ATTEMPTS):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "dataset-hot/1.0"}), timeout=60) as response:  # some tile servers refuse the default one
+            with urllib.request.urlopen(
+                urllib.request.Request(url, headers={"User-Agent": "dataset-hot/1.0"}), timeout=60
+            ) as response:  # some tile servers refuse the default one
                 return None if response.status == 204 else response.read()
         except urllib.error.HTTPError as error:
             if error.code == 404:
@@ -125,6 +127,7 @@ def sharp_image(template: str, x: int, y: int, fetch: Fetch, zoom: int = ZOOM) -
 
 def write_project(path: Path, project_id: int, tiles: Sequence[tuple[int, int]], template: str, fetch: Fetch, workers: int) -> int:
     """The sharp images of `tiles` of a project in a parquet file, written whole or not at all; the tiles that have one."""
+
     def one(tile: tuple[int, int]) -> bytes | None:
         return sharp_image(template, tile[0], tile[1], fetch)
 

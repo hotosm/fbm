@@ -35,5 +35,10 @@ def fetch(spec: str) -> Weights:
 
 def git_commit(path: Path) -> str:
     """The last commit that touched `path` (a file or folder in a git checkout), or "unknown"."""
-    out = subprocess.run(["git", "-C", str(path.parent if path.is_file() else path), "log", "-1", "--format=%H", "--", str(path.resolve())], capture_output=True, text=True)
+    out = subprocess.run(
+        ["git", "-C", str(path.parent if path.is_file() else path), "log", "-1", "--format=%H", "--", str(path.resolve())],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     return out.stdout.strip() or "unknown"

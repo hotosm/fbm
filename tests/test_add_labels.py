@@ -12,19 +12,9 @@ def models(*shapes: Shape) -> list[list[Shape]]:
     return [list(shapes) for _ in range(4)]
 
 
-
-
 def test_a_square_is_fitted_with_a_centre_a_side_and_an_angle() -> None:
     fit = fit_square(square(120, 80, 22, 30))
     assert fit.iou > 0.97 and abs(fit.size - 22) < 1 and round(fit.angle) % 90 == 30
-
-
-
-
-
-
-
-
 
 
 def test_only_a_clearly_square_building_without_a_label_gets_a_square() -> None:

@@ -57,8 +57,16 @@ def run_onnx(path: Path, image: NDArray[np.uint8]) -> NDArray[np.uint8]:
     return session.run(None, {"image": image})[0]  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType, reportReturnType]  # the stub's outputs are a union with sparse tensors, lists, dicts
 
 
-def eager32(module: nn.Module, query: Tensor, key: Tensor, value: Tensor, attention_mask: Tensor | None, scaling: float | None = None,
-            dropout: float = 0.0, **kwargs: object) -> tuple[Tensor, Tensor]:
+def eager32(
+    module: nn.Module,
+    query: Tensor,
+    key: Tensor,
+    value: Tensor,
+    attention_mask: Tensor | None,
+    scaling: float | None = None,
+    dropout: float = 0.0,
+    **kwargs: object,
+) -> tuple[Tensor, Tensor]:
     """DINOv3's eager attention with the scores in fp32: in fp16, q.k of layer 0 overflows (q reaches ~2000)."""
     scale: float = query.size(-1) ** -0.5 if scaling is None else scaling
     w = torch.matmul(query.float() * scale, key.float().transpose(2, 3))
@@ -97,8 +105,12 @@ class Full(nn.Module):
         xn = (F.interpolate(x, size=(n, n), mode="bilinear", align_corners=False) - self.mean) / self.std
         xs = xn if self.vit_size == n else F.interpolate(xn, size=(self.vit_size,) * 2, mode="bilinear", align_corners=False)
         g = self.vit_size // 16
-        hidden = self.vit(pixel_values=xs, output_hidden_states=True).hidden_states  # a truncated ViT (load_vit) has only the blocks up to the last tap
-        feats = Layers(self.vit.norm(hidden[i + 1])[:, 1 + net.REGISTERS :].reshape(1, g, g, self.dim).permute(0, 3, 1, 2) for i in self.taps)
+        hidden = self.vit(
+            pixel_values=xs, output_hidden_states=True
+        ).hidden_states  # a truncated ViT (load_vit) has only the blocks up to the last tap
+        feats = Layers(
+            self.vit.norm(hidden[i + 1])[:, 1 + net.REGISTERS :].reshape(1, g, g, self.dim).permute(0, 3, 1, 2) for i in self.taps
+        )
         p = torch.sigmoid(self.decoder(feats, (n, n), xn))
         if n != 512:  # hot-map's map-inspector watershed reads 512 px maps
             p = F.interpolate(p, size=(512, 512), mode="bilinear", align_corners=False)
@@ -131,23 +143,41 @@ def main() -> None:
     dummy = torch.randint(0, 255, (1, 256, 256, 3), dtype=torch.uint8)
     fp32 = onnx / "model_fp32.onnx"
     if not fp32.exists():
-        torch.onnx.export(model, (dummy,), str(fp32), input_names=["image"], output_names=["maps"], opset_version=17, dynamo=False,  # pyright: ignore[reportUnknownMemberType]  # export has a partly unknown signature
-                          dynamic_axes={"image": {1: "h", 2: "w"}})
+        torch.onnx.export(  # pyright: ignore[reportUnknownMemberType]  # export has a partly unknown signature
+            model,
+            (dummy,),
+            str(fp32),
+            input_names=["image"],
+            output_names=["maps"],
+            opset_version=17,
+            dynamo=False,
+            dynamic_axes={"image": {1: "h", 2: "w"}},
+        )
     fp16 = onnx / "model_fp16.onnx"
     if not fp16.exists():  # traced in half precision (attention scores in fp32): the uint8 input and output stay as they are
         from transformers import AttentionInterface
 
         AttentionInterface.register("eager32", eager32)  # pyright: ignore[reportUnknownMemberType]  # register takes an untyped callable
         vit.config._attn_implementation = "eager32"  # pyright: ignore[reportPrivateUsage]  # the switch that picks the attention function
-        torch.onnx.export(Full(vit, decoder, cfg).half().eval(), (dummy,), str(fp16), input_names=["image"], output_names=["maps"], opset_version=17,  # pyright: ignore[reportUnknownMemberType]  # as above
-                          dynamo=False, dynamic_axes={"image": {1: "h", 2: "w"}})
+        torch.onnx.export(  # pyright: ignore[reportUnknownMemberType]  # as above
+            Full(vit, decoder, cfg).half().eval(),
+            (dummy,),
+            str(fp16),
+            input_names=["image"],
+            output_names=["maps"],
+            opset_version=17,
+            dynamo=False,
+            dynamic_axes={"image": {1: "h", 2: "w"}},
+        )
 
     from onnxruntime.quantization import QuantType, quantize_dynamic  # pyright: ignore[reportUnknownVariableType]  # quantize_dynamic is partly unknown
 
     if not (onnx / "model_int8.onnx").exists():
         quantize_dynamic(str(fp32), str(onnx / "model_int8.onnx"), weight_type=QuantType.QInt8, op_types_to_quantize=["MatMul", "Gemm"])
     if not (onnx / "model_int8conv.onnx").exists():
-        quantize_dynamic(str(fp32), str(onnx / "model_int8conv.onnx"), weight_type=QuantType.QUInt8, op_types_to_quantize=["MatMul", "Gemm", "Conv"])
+        quantize_dynamic(
+            str(fp32), str(onnx / "model_int8conv.onnx"), weight_type=QuantType.QUInt8, op_types_to_quantize=["MatMul", "Gemm", "Conv"]
+        )
 
     model.float()
     vit.config._attn_implementation = "eager"  # pyright: ignore[reportPrivateUsage]  # back to the plain attention

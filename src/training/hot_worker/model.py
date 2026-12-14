@@ -87,7 +87,9 @@ class Decoder(nn.Module):
         super().__init__()
         c1, c2, c3 = 64 * fine, 32 * fine, 16 * fine
         dims = (dim,) * taps if isinstance(dim, int) else tuple(dim)
-        self.input_norms = nn.ModuleList(nn.BatchNorm2d(d, affine=False) if normalise else nn.Identity() for d in dims)  # no weights in the models without it
+        self.input_norms = nn.ModuleList(
+            nn.BatchNorm2d(d, affine=False) if normalise else nn.Identity() for d in dims
+        )  # no weights in the models without it
         self.projections = nn.ModuleList(nn.Conv2d(d, hidden, 1, bias=False) for d in dims)
         self.fusion_blocks = nn.ModuleList(ConvBlock(hidden, hidden) for _ in dims)  # a block after each tap
         self.trunk = nn.Sequential(ConvBlock(hidden, hidden), ConvBlock(hidden, hidden))
@@ -107,7 +109,9 @@ class Decoder(nn.Module):
         hidden = state["projections.0.weight"].shape[0]
         fine = state["stem1.0.weight"].shape[0] // 16  # c3 = 16 * fine
         normalise = "input_norms.0.running_mean" in state
-        decoder = cls(dim=dims, hidden=hidden, fine=fine, out=state["head.weight"].shape[0], normalise=normalise)  # 4 maps, or 3 in the models that predict contact dams or a depth
+        decoder = cls(
+            dim=dims, hidden=hidden, fine=fine, out=state["head.weight"].shape[0], normalise=normalise
+        )  # 4 maps, or 3 in the models that predict contact dams or a depth
         decoder.load_state_dict(state)
         return decoder
 

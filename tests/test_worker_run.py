@@ -79,7 +79,9 @@ def test_a_run_writes_its_files_and_the_metrics_of_the_best_epoch(setup: tuple[M
     history = json.loads((out / "loss_history.json").read_text())
     assert len(history["train_loss"]) == len(history["val_loss"]) == 2 and all(v > 0 for v in history["train_loss"])
     metrics = json.loads((out / "metrics.json").read_text())
-    assert metrics["epoch"] in (1, 2) and metrics["panoptic"]["pq"] == max(history["val_pq"])  # the best epoch is the one with the highest panoptic quality
+    assert metrics["epoch"] in (1, 2) and metrics["panoptic"]["pq"] == max(
+        history["val_pq"]
+    )  # the best epoch is the one with the highest panoptic quality
     assert {"interior", "vector", "loss_parts", "timing", "panoptic", "panoptic_tuned_weighted"} <= metrics.keys()
     weighted = metrics["panoptic_tuned_weighted"]
     assert {"thresholds", "tuned_on", "checked_on"} <= weighted.keys() and {"defaults", "tuned"} <= weighted["checked_on"].keys()
@@ -180,7 +182,9 @@ def test_the_convnext_is_trained_with_its_share_of_the_learning_rate_and_the_vit
     assert all(torch.equal(vit_before[k], v) for k, v in nets._vit.state_dict().items())  # pyright: ignore[reportPrivateUsage]
 
 
-def test_the_validation_scores_the_panoptic_quality_at_the_settings_of_the_recipe(setup: tuple[MakeRun, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_validation_scores_the_panoptic_quality_at_the_settings_of_the_recipe(
+    setup: tuple[MakeRun, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
     from collections.abc import Sequence
 
     from hot_worker.loss import Loss
@@ -229,7 +233,9 @@ def test_the_trainer_reports_its_loss_as_a_float(setup: tuple[MakeRun, Path]) ->
 
     train_tiles, val_tiles, test_tiles = splits(cfg)
     loss = Loss()
-    trainer = Trainer(cfg, nets, loss, Augment(nets.device, compiled=False), Validator(cfg, nets, loss, log), train_tiles, val_tiles, test_tiles, log)
+    trainer = Trainer(
+        cfg, nets, loss, Augment(nets.device, compiled=False), Validator(cfg, nets, loss, log), train_tiles, val_tiles, test_tiles, log
+    )
     stats = trainer._train_epoch(0, 0)  # pyright: ignore[reportPrivateUsage]  # the epoch loop is what is measured, without a run around it
     assert stats.steps == 2 and stats.seen == 8 and stats.loss > 0 and stats.samples_per_s > 0
 
@@ -238,7 +244,9 @@ def test_a_run_with_project_weights_and_a_context_trains_on_both(setup: tuple[Ma
     make, out = setup
     data = out.parent / "data"
     write_split(data, "train", tiles=8, project_id=3)
-    rows: list[tuple[int, int, int, bytes, list[StoredLabel]]] = [(3, TILE[0] + i, TILE[1], solid((10 * i, 100, 200), SHARP), []) for i in range(8)]  # the sharp images of the tiles
+    rows: list[tuple[int, int, int, bytes, list[StoredLabel]]] = [
+        (3, TILE[0] + i, TILE[1], solid((10 * i, 100, 200), SHARP), []) for i in range(8)
+    ]  # the sharp images of the tiles
     write_tiles(out.parent / "context", "train", rows)
     (data / "manifest.json").write_text(json.dumps({"projects": {"3": {"name": "n", "weight": 0.3}}}))
     cfg, nets, log = make(context=str(out.parent / "context"), sharp_share=1.0, epochs=1, max_angle=40.0)

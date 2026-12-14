@@ -38,7 +38,10 @@ def finish_version(
             table = pq.read_table(path, columns=list(KEY))
             for project_id, x, y in zip(*(table.column(k).to_pylist() for k in KEY), strict=True):
                 info = src.projects[project_id]
-                p = projects.setdefault(project_id, project_entry(info["name"], info["country"], info["organisation"], info["imagery_url"], info.get("weight", 1.0)))
+                p = projects.setdefault(
+                    project_id,
+                    project_entry(info["name"], info["country"], info["organisation"], info["imagery_url"], info.get("weight", 1.0)),
+                )
                 add_tile_to_project(p, x, y)
     version = src.version + 1 if version is None else version
     manifest = write_manifest(
@@ -91,7 +94,8 @@ def write_card(hf_dir: Path, manifest: Manifest) -> None:
         "Building footprints from OpenStreetMap on very high resolution imagery from OpenAerialMap, as 256 px tiles at zoom 19",
         "([hotosm/vhr-building-segmentation](https://huggingface.co/datasets/hotosm/vhr-building-segmentation), reorganised).",
         "",
-        f"This is **version {d['version']}**" + (f", made from version {derived['version']} by the steps {', '.join(derived['steps'])}." if derived else ", the original data."),
+        f"This is **version {d['version']}**"
+        + (f", made from version {derived['version']} by the steps {', '.join(derived['steps'])}." if derived else ", the original data."),
         "",
         "## Layout",
         "",

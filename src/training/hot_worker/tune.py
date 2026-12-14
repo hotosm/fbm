@@ -12,6 +12,7 @@ from typing import NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
+
 from postprocess_vector import KEEP_FEATURES, REFERENCE_GRID
 
 from .metrics import PanopticPool, Pieces, summary
@@ -183,5 +184,7 @@ def sweep(tune_sample: Sample, check: Callable[[], Sample], procs: int, log: Run
         del tune_sample
         before, after = score_weighted(check(), [defaults(watershed, size), thresholds], procs, watershed)
     record = {"thresholds": thresholds, "tuned_on": best, "checked_on": {"defaults": before, "tuned": after}, **record}
-    log(f"sweep: PQ {trail[0]['pq']:.4f} at the defaults -> {best['pq']:.4f} at {thresholds}; on the check tiles: {before['pq']:.4f} -> {after['pq']:.4f}")
+    log(
+        f"sweep: PQ {trail[0]['pq']:.4f} at the defaults -> {best['pq']:.4f} at {thresholds}; on the check tiles: {before['pq']:.4f} -> {after['pq']:.4f}"
+    )
     return Sweep(thresholds, record, trail, time.time() - started, best["pq"], after["pq"])

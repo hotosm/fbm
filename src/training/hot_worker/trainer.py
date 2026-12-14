@@ -72,7 +72,16 @@ def seed_everything(seed: int) -> None:
 
 class Trainer:
     def __init__(
-        self, cfg: Config, nets: Networks, loss: Loss, augment: Augment, validator: Validator, train: WindowedTiles, val: Tiles, test: Tiles, log: RunLog
+        self,
+        cfg: Config,
+        nets: Networks,
+        loss: Loss,
+        augment: Augment,
+        validator: Validator,
+        train: WindowedTiles,
+        val: Tiles,
+        test: Tiles,
+        log: RunLog,
     ) -> None:
         self.cfg = cfg
         self.nets = nets
@@ -84,7 +93,9 @@ class Trainer:
         self.test = test
         self.log = log
         self.device = nets.device
-        self.optimizer = torch.optim.AdamW(nets.decoder.parameters(), lr=recipe.LEARNING_RATE, weight_decay=recipe.WEIGHT_DECAY, fused=self.device.type == "cuda")
+        self.optimizer = torch.optim.AdamW(
+            nets.decoder.parameters(), lr=recipe.LEARNING_RATE, weight_decay=recipe.WEIGHT_DECAY, fused=self.device.type == "cuda"
+        )
         self._seed = cfg.seed
         self._loader = self._new_loader()
         self._total_steps = cfg.epochs * (len(self._loader) // recipe.GRAD_ACCUM)  # of the learning-rate schedule
@@ -124,8 +135,16 @@ class Trainer:
         out = self.cfg.out
         self.nets.decoder.load_state_dict(torch.load(out / "dinov3_decoder_best.pt", map_location=self.device))
         tune_at, check_at = draw_samples(len(self.train), TUNE_TILES, self.cfg.seed)
-        found = sweep(self._sample(tune_at), lambda: self._sample(check_at), self.cfg.procs, self.log, VectorWatershed().at_size(self.cfg.img_size))
-        self.log.perf(kind="tune", s=round(found.seconds, 1), evals=len(found.trail), pq=round(found.tuned_pq, 4), checked_pq=round(found.checked_pq, 4))
+        found = sweep(
+            self._sample(tune_at), lambda: self._sample(check_at), self.cfg.procs, self.log, VectorWatershed().at_size(self.cfg.img_size)
+        )
+        self.log.perf(
+            kind="tune",
+            s=round(found.seconds, 1),
+            evals=len(found.trail),
+            pq=round(found.tuned_pq, 4),
+            checked_pq=round(found.checked_pq, 4),
+        )
         metrics = json.loads((out / "metrics.json").read_text())
         metrics["panoptic_tuned_weighted"] = found.record
         write_json(out / "metrics.json", metrics)

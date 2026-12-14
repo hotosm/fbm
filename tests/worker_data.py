@@ -21,7 +21,6 @@ TILE = (300000, 200000)
 _ids = itertools.count(1)
 
 
-
 class StoredLabel(Label):
     """A label as the dataset stores it: with the flag that says its geometry was cut at the tile edge."""
 
@@ -98,7 +97,9 @@ def write_split(folder: Path, split: str, tiles: int, project_id: int = 1) -> No
     rows: list[tuple[int, int, int, bytes, list[StoredLabel]]] = []
     for i in range(tiles):
         x, y = TILE[0] + i, TILE[1]
-        rows.append((project_id, x, y, jpeg(i), [label_box(4.25, 4.25, 28.25, 28.25, (x, y)), label_box(36.25, 36.25, 60.25, 60.25, (x, y))]))  # off the pixel grid: an edge on it puts the first pixel centre inside exactly at the interior margin (0.5), and a rounding error decides
+        rows.append(
+            (project_id, x, y, jpeg(i), [label_box(4.25, 4.25, 28.25, 28.25, (x, y)), label_box(36.25, 36.25, 60.25, 60.25, (x, y))])
+        )  # off the pixel grid: an edge on it puts the first pixel centre inside exactly at the interior margin (0.5), and a rounding error decides
     write_tiles(folder, split, rows)
 
 
@@ -152,5 +153,7 @@ class FakeConvNet(nn.Module):
         self.project = nn.ModuleList(nn.Conv2d(3, dim, 1) for dim in reversed(STAGE_DIMS))  # the shallowest stage first, as in transformers
 
     def forward(self, pixel_values: torch.Tensor, output_hidden_states: bool = True) -> FakeHidden:
-        stages = tuple(project(F.avg_pool2d(pixel_values.float(), stride)) for project, stride in zip(self.project, (4, 8, 16, 32), strict=True))
+        stages = tuple(
+            project(F.avg_pool2d(pixel_values.float(), stride)) for project, stride in zip(self.project, (4, 8, 16, 32), strict=True)
+        )
         return FakeHidden((pixel_values, *stages))

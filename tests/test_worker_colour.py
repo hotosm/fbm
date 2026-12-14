@@ -1,4 +1,3 @@
-
 import torch
 from hot_worker.augment import Augment
 from hot_worker.colour import (

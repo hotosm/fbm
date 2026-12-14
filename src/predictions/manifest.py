@@ -38,7 +38,17 @@ class Manifest(TypedDict):
     predictions: dict[str, PredictionEntry]
 
 
-def add_prediction(path: Path, *, dataset_key: str, dataset: DatasetEntry, model_id: str, model: PredictionModel, trained_on: str, prediction_id: str, label: str) -> None:
+def add_prediction(
+    path: Path,
+    *,
+    dataset_key: str,
+    dataset: DatasetEntry,
+    model_id: str,
+    model: PredictionModel,
+    trained_on: str,
+    prediction_id: str,
+    label: str,
+) -> None:
     """Add the dataset, the model and the prediction to the manifest at `path` (made if it is not there). Published entries are never changed: an id that exists is an error.
     `trained_on` is the key of a dataset in the manifest: the dataset run on, or another one you added to `datasets` by hand (a model trained on something that is not a version)."""
     manifest: Manifest = json.loads(path.read_text()) if path.exists() else {"format": 1, "datasets": {}, "models": {}, "predictions": {}}
@@ -53,9 +63,23 @@ def add_prediction(path: Path, *, dataset_key: str, dataset: DatasetEntry, model
     manifest["models"][model_id] = {"repo": provenance["repo"], "revision": provenance["revision"], "trained_on": trained_on}
     files = f"predictions/{prediction_id}/channels.parquet", f"predictions/{prediction_id}/polygons.parquet"
     if model.channel_names:  # its place in the entry is between `channels` and `file`
-        manifest["predictions"][prediction_id] = {"label": label, "model": model_id, "dataset": dataset_key, "channels": list(model.channels),
-                                                  "channel_names": dict(model.channel_names), "file": files[0], "polygons": files[1]}
+        manifest["predictions"][prediction_id] = {
+            "label": label,
+            "model": model_id,
+            "dataset": dataset_key,
+            "channels": list(model.channels),
+            "channel_names": dict(model.channel_names),
+            "file": files[0],
+            "polygons": files[1],
+        }
     else:
-        manifest["predictions"][prediction_id] = {"label": label, "model": model_id, "dataset": dataset_key, "channels": list(model.channels), "file": files[0], "polygons": files[1]}
+        manifest["predictions"][prediction_id] = {
+            "label": label,
+            "model": model_id,
+            "dataset": dataset_key,
+            "channels": list(model.channels),
+            "file": files[0],
+            "polygons": files[1],
+        }
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(manifest, indent=2) + "\n")

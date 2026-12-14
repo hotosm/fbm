@@ -79,7 +79,9 @@ def test_the_weights_make_a_weighted_mean_so_the_same_weight_everywhere_changes_
     plain = loss.parts(logits, target)
     quarter = loss.parts(logits, target, torch.full((2, 2), 0.25))
     assert torch.allclose(quarter[1], plain[1], atol=1e-6)  # the vector: exact
-    assert torch.allclose(quarter[0], plain[0], atol=5e-3)  # bce + dice: only the smoothing of the dice sees the scale (more on a tiny batch)
+    assert torch.allclose(
+        quarter[0], plain[0], atol=5e-3
+    )  # bce + dice: only the smoothing of the dice sees the scale (more on a tiny batch)
 
 
 def test_with_weight_zero_on_one_sample_the_loss_is_that_of_the_others() -> None:
@@ -138,7 +140,9 @@ def test_the_normalised_inputs_are_in_the_weights_and_the_decoder_is_rebuilt_wit
     decoder = Decoder(dim=STAGE_DIMS, normalise=True)
     decoder.train()(stages(4, 64), (64, 64), torch.randn(4, 3, 64, 64))  # the statistics are collected in training
     state = decoder.state_dict()
-    assert {"input_norms.0.running_mean", "input_norms.3.running_var"} <= state.keys() and not any(k.endswith("input_norms.0.weight") for k in state)
+    assert {"input_norms.0.running_mean", "input_norms.3.running_var"} <= state.keys() and not any(
+        k.endswith("input_norms.0.weight") for k in state
+    )
     again = Decoder.from_state(state)
     assert [again.state_dict()[f"projections.{i}.weight"].shape[1] for i in range(4)] == list(STAGE_DIMS)
     assert torch.equal(again.state_dict()["input_norms.0.running_mean"], state["input_norms.0.running_mean"])
@@ -155,7 +159,13 @@ def test_both_encoders_give_the_maps_the_decoder_fuses_in_order() -> None:
     image = torch.randn(2, 3, size, size)
     maps = [m.float() for m in encode_both(FakeVit(size // 16), FakeConvNet(), image, size // 16, ENCODER_TAPS, ENCODER_DIM)]
     assert [m.shape[1] for m in maps] == list(FUSED_DIMS)
-    assert [m.shape[-1] for m in maps] == [size // 32, *[size // 16] * len(ENCODER_TAPS), size // 16, size // 8, size // 4]  # each at its size or finer than the one before
+    assert [m.shape[-1] for m in maps] == [
+        size // 32,
+        *[size // 16] * len(ENCODER_TAPS),
+        size // 16,
+        size // 8,
+        size // 4,
+    ]  # each at its size or finer than the one before
     decoder = Decoder(dim=FUSED_DIMS, normalise=True)
     decoder.train()(maps, (size, size), image)  # the statistics of the normalised inputs are collected
     again = Decoder.from_state(decoder.state_dict()).eval()  # strict: every key and shape matches

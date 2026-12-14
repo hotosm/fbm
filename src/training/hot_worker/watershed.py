@@ -9,6 +9,7 @@ from typing import ClassVar, Protocol, Self, runtime_checkable
 
 import numpy as np
 from numpy.typing import NDArray
+
 from postprocess_vector import DEFAULT, TUNABLE, Settings, instance_map
 
 

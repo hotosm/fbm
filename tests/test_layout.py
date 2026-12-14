@@ -145,7 +145,11 @@ def predictions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PredictionSe
     from predictions.format import polygon_table
 
     predicted = square(X, Y, (0.4, 0.6), (0.4, 0.6)).geometry
-    keys = {"project_id": pa.array([1, 1], pa.int32()), "tile_id": pa.array([tile_id(X, Y), tile_id(X + 1, Y)]), "split": pa.array(["train", "train"])}
+    keys = {
+        "project_id": pa.array([1, 1], pa.int32()),
+        "tile_id": pa.array([tile_id(X, Y), tile_id(X + 1, Y)]),
+        "split": pa.array(["train", "train"]),
+    }
     table = polygon_table(keys, np.array([[X, Y], [X + 1, Y]]), [[(1, shapely.to_wkb(predicted), 0.9, False)], []])
     path = tmp_path / "polygons.parquet"
     pq.write_table(table, path)
@@ -239,12 +243,22 @@ def test_a_run_moves_only_the_labels_of_the_projects_with_a_shift(tmp_path: Path
     from pipeline.steps.global_shift import SHIFTS
 
     building = square(X, Y, (0.4, 0.6), (0.4, 0.6))
-    projects = {project: project_entry(f"Project {project}", "Colombia", "HOT", "https://tiles.example/{z}/{x}/{y}") for project in (*SHIFTS, 100)}
+    projects = {
+        project: project_entry(f"Project {project}", "Colombia", "HOT", "https://tiles.example/{z}/{x}/{y}") for project in (*SHIFTS, 100)
+    }
     rows: list[TileInput] = []
     for project, info in projects.items():
         for i in range(3):
             add_tile_to_project(info, X + i, Y)
-            rows.append({"project_id": project, "tile_x": X + i, "tile_y": Y, "image": jpeg(i, 32), "labels": to_pieces([replace_geometry(building, X + i, Y)], X + i, Y)})
+            rows.append(
+                {
+                    "project_id": project,
+                    "tile_x": X + i,
+                    "tile_y": Y,
+                    "image": jpeg(i, 32),
+                    "labels": to_pieces([replace_geometry(building, X + i, Y)], X + i, Y),
+                }
+            )
     src = tmp_path / "v1"
     write_version({"train": build_table(rows)}, projects, src, version=1.0, label="v1.0", repo="x/y")
 
@@ -253,10 +267,16 @@ def test_a_run_moves_only_the_labels_of_the_projects_with_a_shift(tmp_path: Path
     old, new = Dataset(root=src), Dataset(root=out)
     assert check_version(out) == []
     assert manifest["dataset"]["version"] == 1.1 and len(new) == len(old) and new.projects.keys() == old.projects.keys()
-    assert manifest["dataset"].get("derived_from") == {"version": 1.0, "steps": ["global_shift"]}  # a source with no history is where it starts
+    assert manifest["dataset"].get("derived_from") == {
+        "version": 1.0,
+        "steps": ["global_shift"],
+    }  # a source with no history is where it starts
     before = {t.meta.key: t for t in old.tiles(range(len(old)))}
     after = {t.meta.key: t for t in new.tiles(range(len(new)))}
-    images = {name: {(r["project_id"], r["tile_x"], r["tile_y"]): r["image"] for r in ds.rows(range(len(ds)))} for name, ds in (("old", old), ("new", new))}
+    images = {
+        name: {(r["project_id"], r["tile_x"], r["tile_y"]): r["image"] for r in ds.rows(range(len(ds)))}
+        for name, ds in (("old", old), ("new", new))
+    }
     assert images["new"] == images["old"]  # the images are copied as stored
     for key, tile in after.items():
         if key[0] in SHIFTS:
@@ -274,5 +294,3 @@ def replace_geometry(b: Building, x: int, y: int) -> Building:
     west, _, _, north = tile_bounds(X, Y)
     west2, _, _, north2 = tile_bounds(x, y)
     return Building(b.osm_id, shapely.affinity.translate(b.geometry, west2 - west, north2 - north))
-
-
